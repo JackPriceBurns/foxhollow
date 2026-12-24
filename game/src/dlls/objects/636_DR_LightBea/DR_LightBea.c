@@ -1,3 +1,15 @@
+/*
+ * DR_LightBea (DLL 636) - a lightning-beam effect that arcs from this
+ * object to a target while its placement game bit (0x20) is set.
+ *
+ * The target is either another placed object (resolved by id via
+ * dll_2E_getCurveActionTarget when the placement target byte at 0x19 is non-zero) or
+ * the player. While active, render keeps the beam's endpoints synced to
+ * the live source/target positions, advances its lifetime counter and
+ * frees the beam once it expires. The extra state (0xc bytes) holds the
+ * lightningCreate handle at offset 0 and the active/free bit flags at
+ * offset 4.
+ */
 #include "main/audio/sfx.h"
 #include "main/dll/dll_002E_moveLib.h"
 #include "main/gamebits.h"

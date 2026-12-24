@@ -27,10 +27,14 @@ u8 gTitleScreenInitDvdErrorLatched;
 #define TITLESCREENINIT_TEXT_DVD_ERROR 0x565
 
 Texture* gTitleScreenInitLoadingTextures[4];
-extern f32 lbl_803E1CF0;
-extern f32 gTitleScreenInitAlphaMax;
-extern f32 gTitleScreenInitFadeFrames;
-extern f32 lbl_803E1D00;
+
+static void drawLoadingTexture(Texture* texture, int alpha)
+{
+    drawTexture(texture, (f32)(u32)((int)(0x280 - (u32)texture->width) >> 1),
+                (f32)(u32)((int)(0x1e0 - (u32)texture->height) >> 1), alpha, 0x119);
+}
+
+const f32 gTitleScreenInitTextureLodZero[] = {0.0f};
 
 void runLoadingScreens(void)
 {
@@ -48,7 +52,7 @@ void runLoadingScreens(void)
         u8 alpha;
         if (gTitleScreenInitLoadingFrameCounter < 0x1e)
         {
-            alpha = ((gTitleScreenInitAlphaMax * gTitleScreenInitLoadingFrameCounter) / gTitleScreenInitFadeFrames);
+            alpha = ((255.0f * gTitleScreenInitLoadingFrameCounter) / 30.0f);
         }
         else if (gTitleScreenInitLoadingFrameCounter < 0xd2)
         {
@@ -56,8 +60,7 @@ void runLoadingScreens(void)
         }
         else
         {
-            alpha = ((gTitleScreenInitAlphaMax * (f32)(0xf0 - gTitleScreenInitLoadingFrameCounter)) /
-                     gTitleScreenInitFadeFrames);
+            alpha = ((255.0f * (f32)(0xf0 - gTitleScreenInitLoadingFrameCounter)) / 30.0f);
         }
 
         textureSlot = gTitleScreenInitLoadingTextures[0];
@@ -82,8 +85,7 @@ void runLoadingScreens(void)
         int alpha;
         if (gTitleScreenInitLoadingFrameCounter < 0x10e)
         {
-            alpha = (int)((gTitleScreenInitAlphaMax * (f32)(gTitleScreenInitLoadingFrameCounter - 0xf0)) /
-                          gTitleScreenInitFadeFrames);
+            alpha = (int)((255.0f * (f32)(gTitleScreenInitLoadingFrameCounter - 0xf0)) / 30.0f);
         }
         else if (gTitleScreenInitLoadingFrameCounter < 0x1c2)
         {
@@ -91,21 +93,16 @@ void runLoadingScreens(void)
         }
         else
         {
-            alpha = (int)((gTitleScreenInitAlphaMax * (f32)(0x1e0 - gTitleScreenInitLoadingFrameCounter)) /
-                          gTitleScreenInitFadeFrames);
+            alpha = (int)((255.0f * (f32)(0x1e0 - gTitleScreenInitLoadingFrameCounter)) / 30.0f);
         }
-        drawTexture(gTitleScreenInitLoadingTextures[1],
-                    (f32)(u32)((int)(0x280 - (u32)(gTitleScreenInitLoadingTextures[1])->width) >> 1),
-                    (f32)(u32)((int)(0x1e0 - (u32)(gTitleScreenInitLoadingTextures[1])->height) >> 1), alpha,
-                    0x119);
+        drawLoadingTexture(gTitleScreenInitLoadingTextures[1], alpha);
     }
     else if (gTitleScreenInitLoadingFrameCounter < 0x258)
     {
         int alpha;
         if (gTitleScreenInitLoadingFrameCounter < 0x1fe)
         {
-            alpha = (int)((gTitleScreenInitAlphaMax * (f32)(gTitleScreenInitLoadingFrameCounter - 0x1e0)) /
-                          gTitleScreenInitFadeFrames);
+            alpha = (int)((255.0f * (f32)(gTitleScreenInitLoadingFrameCounter - 0x1e0)) / 30.0f);
         }
         else if (gTitleScreenInitLoadingFrameCounter < 0x23a)
         {
@@ -113,13 +110,9 @@ void runLoadingScreens(void)
         }
         else
         {
-            alpha = (int)((gTitleScreenInitAlphaMax * (f32)(0x258 - gTitleScreenInitLoadingFrameCounter)) /
-                          gTitleScreenInitFadeFrames);
+            alpha = (int)((255.0f * (f32)(0x258 - gTitleScreenInitLoadingFrameCounter)) / 30.0f);
         }
-        drawTexture(gTitleScreenInitLoadingTextures[2],
-                    (f32)(u32)((int)(0x280 - (u32)(gTitleScreenInitLoadingTextures[2])->width) >> 1),
-                    (f32)(u32)((int)(0x1e0 - (u32)(gTitleScreenInitLoadingTextures[2])->height) >> 1), alpha,
-                    0x119);
+        drawLoadingTexture(gTitleScreenInitLoadingTextures[2], alpha);
     }
 
     dvdErrorActive = gDvdErrorPauseActive;
@@ -159,7 +152,7 @@ static inline void initLoadingScreenTexturesBody(void)
         textureHeader = *textureSlot;
         textureHeader->tmemAddr = 0;
         textureHeader->preloaded = 0;
-        texObj = (GXTexObj*)textureHeader->gxTexObj;
+        texObj = &textureHeader->gxTexObj;
         textureWidth = textureHeader->width;
         textureHeight = textureHeader->height;
         if (textureWidth == 0)
@@ -172,8 +165,8 @@ static inline void initLoadingScreenTexturesBody(void)
         }
         GXInitTexObj(texObj, (u8*)textureHeader + sizeof(Texture), textureWidth, textureHeight,
                      textureHeader->format, textureHeader->wrapS, textureHeader->wrapT, 0);
-        GXInitTexObjLOD(texObj, textureHeader->minFilter, textureHeader->magFilter, lbl_803E1CF0, lbl_803E1CF0,
-                        lbl_803E1CF0, 0, 0, 0);
+        GXInitTexObjLOD(texObj, textureHeader->minFilter, textureHeader->magFilter, gTitleScreenInitTextureLodZero[0],
+                        gTitleScreenInitTextureLodZero[0], gTitleScreenInitTextureLodZero[0], 0, 0, 0);
         GXInitTexObjUserData(texObj, textureHeader);
         textureFormat = GXGetTexObjFmt(texObj);
         textureWidth = GXGetTexObjWidth(texObj);
@@ -191,6 +184,8 @@ void initLoadingScreenTextures(void)
     initLoadingScreenTexturesBody();
 }
 
+const f32 gTitleScreenInitUnusedZero = 0.0f;
+
 void TitleScreenInit_render(void)
 {
 }
@@ -204,7 +199,7 @@ int TitleScreenInit_frameStart(void)
     if (gTitleScreenInitFrameStartPending != 0)
     {
         gTitleScreenInitFrameStartPending = 0;
-        lbl_803DD5F4 = lbl_803E1D00;
+        lbl_803DD5F4 = 0.0f;
         loadUiDll(4);
     }
     return 0;
@@ -217,7 +212,7 @@ void TitleScreenInit_release(void)
 void TitleScreenInit_initialise(void)
 {
     gTitleScreenInitFrameStartPending = 1;
-    lbl_803DD5F4 = lbl_803E1D00;
+    lbl_803DD5F4 = 0.0f;
     mapUnload(TITLESCREENINIT_MAP_PRIOR, 0x10000000);
     setForceLoadImmediately();
     loadMapAndParent(TITLESCREENINIT_MAP_TITLE);

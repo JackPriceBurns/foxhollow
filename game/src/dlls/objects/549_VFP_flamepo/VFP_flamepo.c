@@ -1,6 +1,6 @@
 /* VFP_flamepo (DLL 0x0225) */
 #include "dlls/object_descriptor.h"
-#include "main/dll/dll_00C4_tricky.h"
+#include "dlls/objects/196_Tricky.h"
 #include "main/gamebits.h"
 #include "main/objprint_render.h"
 #include "main/objtype.h"
@@ -83,7 +83,8 @@ void VFP_flamepoint_update(GameObject* obj)
                 {
                     if (obj->anim.resetHitboxFlags & INTERACT_FLAG_IN_RANGE)
                     {
-                        TRICKY_INTERFACE(tricky)->sideCommandEnable(tricky, obj, 1, 4);
+                        TRICKY_INTERFACE(tricky)->sideCommandEnable(tricky, obj, TRICKY_COMMAND_KIND_PRIORITY,
+                                                                   TRICKY_COMMAND_TYPE_FLAME);
                     }
                     obj->anim.resetHitboxFlags &= ~INTERACT_FLAG_DISABLED;
                     objUpdateHitVolumeTransforms(obj);

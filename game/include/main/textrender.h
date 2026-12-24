@@ -2,12 +2,31 @@
 #define MAIN_TEXTRENDER_H_
 
 #include "types.h"
+#include "main/gametext_lookup.h"
+#include "main/subtitle.h"
 
-struct GameTextDef;
 struct GameTextBox;
 
+typedef enum GameTextCommand {
+    GAMETEXT_COMMAND_TICK_REVEAL = 1,
+    GAMETEXT_COMMAND_RENDER_BY_ID = 2,
+    GAMETEXT_COMMAND_SET_COLOR = 3,
+    GAMETEXT_COMMAND_SET_WINDOW_POSITION = 4,
+    GAMETEXT_COMMAND_SHOW_TIME_STRING = 5,
+    GAMETEXT_COMMAND_APPEND_STRING = 6,
+    GAMETEXT_COMMAND_SHOW_STRING_AT = 7,
+    GAMETEXT_COMMAND_SET_WINDOW = 8,
+    GAMETEXT_COMMAND_CALL_DRAW_FUNC = 9,
+    GAMETEXT_COMMAND_SET_CURSOR = 10,
+    GAMETEXT_COMMAND_RESET_CURSOR = 11,
+    GAMETEXT_COMMAND_SET_SHADOW_ENABLED = 12,
+    GAMETEXT_COMMAND_SET_SHADOW_OFFSET = 13,
+    GAMETEXT_COMMAND_SET_SHADOW_COLOR = 14,
+    GAMETEXT_COMMAND_SET_CHARSET = 15,
+} GameTextCommand;
+
 typedef struct GameTextSlot {
-    int opcode;
+    GameTextCommand opcode;
     intptr_t arg0;
     intptr_t arg1;
     int arg2;
@@ -20,10 +39,9 @@ extern GameTextSlot* const gGameTextCommandSlots;
 
 #define gGameTextCommandCount lbl_803DC9C8
 
-void subtitleStop(void);
 void subtitleStart(int x);
-void gameTextMeasureString(u8* str, f32 scale, f32* outW, f32* outZero, f32* outMaxAdv, f32* outMaxH, int glyphLang);
-void subtitleUpdateAndDraw(int mode);
+void gameTextMeasureString(u8* str, f32 scale, f32* outWidth, f32* outZero, f32* outMaxFontWidth, f32* outMaxLineHeight,
+                           int fontId);
 int subtitleIsActive(void);
 int setSubtitlesEnabled(int enabled);
 void* gameTextGetPhrase(int textId, int phraseIndex);
@@ -31,12 +49,10 @@ void* gameTextGetStr(int textId);
 void gameTextResetCursor(int flags);
 void gameTextSetCursor(u16 x, u16 y, int flags);
 void gameTextSetDrawFunc(void* drawFunc);
-void gameTextSetWindow(u8* textBox);
+void gameTextSetWindow(struct GameTextBox* textBox);
 void gameTextSetWindowById(int boxId);
 f32 gameTextGetTimer(void);
 void gameTextRun(void);
-void* gameTextGet(int textId);
-void mainLoopDoGameText(void);
 void gameTextLoadDir(int dirId);
 int gameTextSaveDir(int x);
 void gameTextLoadForCurMap(int sourceId);

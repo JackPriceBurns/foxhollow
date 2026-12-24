@@ -15,6 +15,7 @@
 #define DOOR_LOCK_INPUT_PORT                         0
 #define DOOR_LOCK_CMENU_EXPLANATION_SEQUENCE         1
 #define DOOR_LOCK_SEQUENCE_WORLD_SPACE_MODE          0
+#define DOOR_LOCK_SKIP_UNLOCK_IDENT                  0x4B13A
 #define DOOR_LOCK_GAME_BIT_NONE                      -1
 #define DOOR_LOCK_SEQUENCE_ID_NONE                   -1
 #define DOOR_LOCK_QUEUED_SEQUENCE_ID_NONE            0
@@ -137,9 +138,14 @@ void DoorLock_update(GameObject* obj) {
             if (triggerGameBit != DOOR_LOCK_GAME_BIT_NONE && mainGetBit(triggerGameBit) == 0) {
                 obj->anim.resetHitboxFlags |= INTERACT_FLAG_PROMPT_SUPPRESSED;
             }
-            if ((triggerGameBit != DOOR_LOCK_GAME_BIT_NONE &&
-                 ObjTrigger_IsSetById(obj, triggerGameBit) != 0) ||
+#if defined(VERSION_GSAP01_rev1)
+            if (((triggerGameBit != DOOR_LOCK_GAME_BIT_NONE && ObjTrigger_IsSetById(obj, triggerGameBit) != 0) ||
+                 (triggerGameBit == DOOR_LOCK_GAME_BIT_NONE && ObjTrigger_IsSet(obj) != 0)) &&
+                placement->base.ident != DOOR_LOCK_SKIP_UNLOCK_IDENT) {
+#else
+            if ((triggerGameBit != DOOR_LOCK_GAME_BIT_NONE && ObjTrigger_IsSetById(obj, triggerGameBit) != 0) ||
                 (triggerGameBit == DOOR_LOCK_GAME_BIT_NONE && ObjTrigger_IsSet(obj) != 0)) {
+#endif
                 if (placement->unlockSequenceId != DOOR_LOCK_SEQUENCE_ID_NONE) {
                     (*gObjectTriggerInterface)
                         ->runSequence((int)placement->unlockSequenceId, obj, DOOR_LOCK_SEQUENCE_ARG_NONE);
@@ -159,7 +165,7 @@ void DoorLock_update(GameObject* obj) {
             if (obj->userData1 == DOOR_LOCK_SEQUENCE_NOT_STARTED) {
                 if (placement->unlockSequenceId != DOOR_LOCK_SEQUENCE_ID_NONE &&
                     queuedSequenceId != DOOR_LOCK_QUEUED_SEQUENCE_ID_NONE) {
-                    (*gObjectTriggerInterface)->preempt((uintptr_t)obj, queuedSequenceId);
+                    (*gObjectTriggerInterface)->preempt(obj, queuedSequenceId);
                     sequenceFlags = DOOR_LOCK_SEQUENCE_FLAGS_BASE;
                     placementFlags = placement->flags;
                     if ((placementFlags & DOOR_LOCK_FLAG_SEQUENCE_OPTION_2) != 0) {

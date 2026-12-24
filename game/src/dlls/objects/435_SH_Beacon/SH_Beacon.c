@@ -3,7 +3,7 @@
 #include "game/objects/object.h"
 #include "game/objects/object_setup.h"
 #include "main/audio/sfx_trigger_ids.h"
-#include "main/dll/dll_00C4_tricky.h"
+#include "dlls/objects/196_Tricky.h"
 #include "main/dll_000A_expgfx.h"
 #include "main/frame_timing.h"
 #include "main/game_ui_interface.h"
@@ -108,7 +108,7 @@ static int sh_beacon_getExtraSize(void) {
 
 static void sh_beacon_free(GameObject* obj, int keepChild) {
     ShBeaconState* state = obj->extra;
-    (*gExpgfxInterface)->freeSource2((uintptr_t)obj);
+    (*gExpgfxInterface)->freeSource2(obj);
     if (keepChild == 0) {
         GameObject* twinkleObject = state->twinkleObject;
         if (twinkleObject != NULL && (twinkleObject->objectFlags & OBJECT_OBJFLAG_FREED) == 0) {
@@ -127,7 +127,7 @@ static void sh_beacon_update(GameObject* obj) {
             ((*gGameUIInterface)->isItemBeingUsed(GAMEBIT_ITEM_FireWeed_Count) != 0)) {
             gameBitDecrement(GAMEBIT_ITEM_FireWeed_Count);
             mainSetBits(ObjAnim_ReadPlacementS16(&obj->anim, &placement->igniteGameBit), 1);
-            if (Obj_IsLoadingLocked() != 0) {
+            if (Obj_CanSetupObject() != 0) {
                 state->twinkleObject = shBeacon_spawnTwinkle(obj, placement);
             }
             (*gObjectTriggerInterface)->runSequence(0, obj, -1);
@@ -170,7 +170,8 @@ static void sh_beacon_update(GameObject* obj) {
         }
         GameObject* tricky = getTrickyObject();
         if ((tricky != NULL) && ((obj->anim.resetHitboxFlags & INTERACT_FLAG_IN_RANGE) != 0)) {
-            TRICKY_INTERFACE(tricky)->sideCommandEnable(tricky, obj, 1, 4);
+            TRICKY_INTERFACE(tricky)->sideCommandEnable(tricky, obj, TRICKY_COMMAND_KIND_PRIORITY,
+                                                        TRICKY_COMMAND_TYPE_FLAME);
         }
     } else {
         if ((mainGetBit(GAMEBIT_ITEM_MoonPassKey_Got) != 0) ||
@@ -213,7 +214,7 @@ static void sh_beacon_init(GameObject* obj, const ShBeaconPlacement* placement) 
         }
     }
 
-    if (state->mode != SH_BEACON_MODE_UNLIT && Obj_IsLoadingLocked() != 0) {
+    if (state->mode != SH_BEACON_MODE_UNLIT && Obj_CanSetupObject() != 0) {
         state->twinkleObject = shBeacon_spawnTwinkle(obj, placement);
     }
 

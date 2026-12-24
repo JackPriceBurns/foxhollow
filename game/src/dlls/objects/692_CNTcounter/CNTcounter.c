@@ -1,16 +1,17 @@
 /*
- * CNTcounter (DLL 0x2B4) - a generic countdown object.
- * Reads an initial count and two game bits from placement data: one bit
- * that, when set, decrements the counter (the bit's value is used as the
- * decrement amount and then cleared), and one bit set when the counter
- * reaches zero. Optionally shows the current count on the HUD.
+ * CNTcounter (DLL 692) is a game-bit-driven counter. A nonzero input starts
+ * an idle counter without clearing that input. A later active update consumes
+ * the input's value as a decrement and clears it. Reaching zero sets the done
+ * game bit; initialization and restarting do not reset that completion bit.
+ * The optional shared HUD number is written before consuming the decrement.
  */
-#include "main/dll/dll_02B4_cntcounter.h"
+#include "dlls/objects/692_CNTcounter.h"
+#include "game/objects/object.h"
 #include "main/gamebits.h"
 #include "main/model_engine.h"
 
 int CntCounter_getExtraSize(void) {
-    return 8;
+    return sizeof(CntCounterState);
 }
 
 int CntCounter_getObjectTypeId(void) {
@@ -32,37 +33,32 @@ void CntCounter_hitDetect(void) {
 
 void CntCounter_update(GameObject* obj) {
     CntCounterState* state = obj->extra;
-    CntCounterSetup* setup = (CntCounterSetup*)obj->anim.placementData;
+    CntCounterPlacementPrefix* setup = (CntCounterPlacementPrefix*)obj->anim.placementData;
 
-    if (state->remainingCount == 0) {
-        if (mainGetBit(ObjAnim_ReadPlacementS16(&obj->anim, &(setup->decrementGameBit))) != 0) {
+    if (state->remainingCount != 0) {
+        int decrementAmount;
+        if (state->displayHud != 0) {
+            hudNumberSet(state->remainingCount);
+        }
+        decrementAmount = mainGetBit(ObjAnim_ReadPlacementS16(&obj->anim, &(setup->countInputGameBit)));
+        if (decrementAmount != 0) {
+            mainSetBits(ObjAnim_ReadPlacementS16(&obj->anim, &(setup->countInputGameBit)), 0);
+            state->remainingCount -= decrementAmount;
+            if (state->remainingCount <= 0) {
+                state->remainingCount = 0;
+                mainSetBits(ObjAnim_ReadPlacementS16(&obj->anim, &(setup->doneGameBit)), 1);
+                if (state->displayHud != 0) {
+                    hudNumberSet(-1);
+                }
+                state->displayHud = 0;
+            }
+        }
+    } else {
+        if (mainGetBit(ObjAnim_ReadPlacementS16(&obj->anim, &(setup->countInputGameBit))) != 0) {
             state->displayHud = setup->displayHud;
             state->remainingCount = ObjAnim_ReadPlacementS16(&obj->anim, &(setup->initialCount));
         }
-        return;
     }
-
-    if (state->displayHud != 0) {
-        hudNumberSet(state->remainingCount);
-    }
-
-    int bit = mainGetBit(ObjAnim_ReadPlacementS16(&obj->anim, &setup->decrementGameBit));
-    if (bit == 0) {
-        return;
-    }
-
-    mainSetBits(ObjAnim_ReadPlacementS16(&obj->anim, &setup->decrementGameBit), 0);
-    state->remainingCount -= bit;
-    if (state->remainingCount > 0) {
-        return;
-    }
-
-    state->remainingCount = 0;
-    mainSetBits(ObjAnim_ReadPlacementS16(&obj->anim, &setup->doneGameBit), 1);
-    if (state->displayHud != 0) {
-        hudNumberSet(-1);
-    }
-    state->displayHud = 0;
 }
 
 void CntCounter_init(GameObject* obj) {

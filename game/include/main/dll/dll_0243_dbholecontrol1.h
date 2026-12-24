@@ -16,9 +16,9 @@ extern ObjectDescriptor gDBHoleControl1ObjDescriptor;
 typedef struct DbHoleControl1Placement {
     ObjPlacement base;
     s8 rotXByte;
-    s8 triggerSequenceId;
-    s16 gameBitA;
-    s16 gameBitB;
+    s8 triggerSequenceId; /* 0x19: run as an object sequence when triggerGameBit is set */
+    s16 gameBitA;         /* copied into DbHoleControl1State.gameBitA */
+    s16 gameBitB;         /* copied into DbHoleControl1State.gameBitB */
     s16 hideGameBit;
     s16 triggerGameBit;
     u8 unknown22[2];

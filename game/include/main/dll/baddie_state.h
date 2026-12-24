@@ -6,7 +6,7 @@
 #include "global.h"
 #include "main/objprint_character.h"
 #include "main/voxmaps.h"
-#include "main/dll/curves_collision_state.h"
+#include "main/dll/obj_collision_state.h"
 
 struct GameObject;
 struct BaddieState;
@@ -44,8 +44,15 @@ typedef void (*BaddieStateExitFn)(struct GameObject* obj, struct BaddieState* st
  */
 typedef struct BaddieState {
     int flags0; /* actor-state flags; player climbing sets bit 0x200000 */
+    /*
+     * 0x004..0x26C is an ObjCollisionState. The collision engine (DLL 21)
+     * writes the region through the collision fields; the player and the baddies
+     * read it back through the padded view below. Two independent paddings over
+     * one set of bytes is exactly how the two descriptions drift apart, so the
+     * union states the aliasing instead of leaving it to be rediscovered.
+     */
     union {
-        CurvesCollisionState curvesCollision;
+        ObjCollisionState objectCollision;
         struct {
             int flags4; /* secondary actor-state flags; player climbing sets bits 0x100000/0x8000000 */
             u8 unk08[0x14 - 0x8];
@@ -56,9 +63,7 @@ typedef struct BaddieState {
             f32 velX; /* copied into spawned contact objects as velocity */
             f32 velY;
             f32 velZ;
-            u8 unk44[0xB8 - 0x44];
-            s8 surfaceSoundIndex; /* 0..0x22 index into the per-type contact-sfx tables (objAudioDispatchAnimEvents) */
-            u8 padB9[0xBC - 0xB9];
+            u8 unk44[0xBC - 0x44];
             u8 paletteSlot; /* indexes the palette table (paletteIndex = gIceBaddiePaletteIndexTable[slot]) */
             u8 unkBD[0xC4 - 0xBD];
             u8 sphereMapFadeFlags;
@@ -74,16 +79,13 @@ typedef struct BaddieState {
             u8 unk1A0[0x1B0 - 0x1A0];
             f32 unk1B0;     /* player.c compares it against 15 / 40 / 120 to gate landing and
         state-exit branches */
-            f32 waterDepth; /* compared > threshold to fire the waterfx splash path (intersect.c) */
-            u8 unk1B8[0x1C0 - 0x1B8];
+            u8 unk1B4[0x1C0 - 0x1B4];
             f32 waterSurfaceY; /* world-Y of the water surface under the actor, or the
         no-water sentinel; player.c copies it into PlayerState.waterSurfaceY and
         derives the submerged depth from it */
-            u8 unk1C4[0x25B - 0x1C4];
-            s8 contactSfxMuted; /* nonzero suppresses contact sfx unless contactSfxFlags bit 0x10 (intersect.c) */
-            u8 unk25C[0x25F - 0x25C];
+            u8 unk1C4[0x25F - 0x1C4];
             s8 physicsActive; /* enables the free-fall physics path: gravity integration (velY -= g*dt), floor bounce response; set when thrown/spat */
-            s8 contactSfxFlags; /* bit 0x10 allows contact sfx while contactSfxMuted is set (intersect.c) */
+            u8 unk260;
             u8 bboxTraceFlags;  /* bbox trace filter handed to trackGetLineIntersect */
             u8 groundContact; /* nonzero while the actor is resting on a surface this frame; the shared controller and player.c re-derive velocity from the position delta when it or surfaceFlags bit 2 is set */
             u8 unk263;
@@ -125,10 +127,10 @@ typedef struct BaddieState {
     f32 gravity;   /* fall acceleration: velocityY -= gravity * timeDelta (dll_000F player_applyGravity) */
     /* 0x2A8/0x2AC are two independent 0..1 ramp progresses for the deferred
      * "nudge" the shared controller applies over several frames. dll_000F
-     * player_render2 steps 0x2A8 by f1*f2, clamps it at 1.0 and adds
+     * PlayerControl_ApplyYawNudge steps 0x2A8 by f1*f2, clamps it at 1.0 and adds
      * nudgeYaw * (that frame's increment) straight into anim.rotX;
-     * player_modelMtxFn steps 0x2AC the same way and adds
-     * nudgePos{X,Y,Z} * increment into the model matrix translation. */
+     * PlayerControl_ApplyPositionNudge steps 0x2AC the same way and adds
+     * nudgePos{X,Y,Z} * increment into the object local position. */
     f32 nudgeYawProgress;
     f32 nudgePosProgress;
     u8 pad2B0[0x2B4 - 0x2B0];
@@ -139,7 +141,7 @@ typedef struct BaddieState {
     u8 unk2C4[0x2D0 - 0x2C4];
     void* targetObj; /* current attack/aggro target */
     u8 pad2D4[0x2F4 - 0x2D4];
-    f32 nudgePosX; /* translation added to the model matrix as nudgePosProgress ramps */
+    f32 nudgePosX; /* translation added to the object local position as nudgePosProgress ramps */
     f32 nudgePosY;
     f32 nudgePosZ;
     f32 nudgeYaw;                  /* anim.rotX delta added as nudgeYawProgress ramps */
@@ -190,6 +192,7 @@ typedef struct BaddieState {
 } BaddieState;
 
 STATIC_ASSERT(sizeof(BaddieState) == 0x35C);
+STATIC_ASSERT(offsetof(BaddieState, objectCollision) == 0x004);
 STATIC_ASSERT(offsetof(BaddieState, controlMode) == 0x274);
 STATIC_ASSERT(offsetof(BaddieState, moveJustStartedB) == 0x27B);
 STATIC_ASSERT(offsetof(BaddieState, trackedObj) == 0x29C);
@@ -257,7 +260,7 @@ STATIC_ASSERT(sizeof(GroundBaddiePlacement) == 0x34);
  */
 typedef struct GroundBaddieState {
     BaddieState baddie;
-    RouteNav routeNav;     /* 0x35c: route destination/current/target and update budget */
+    RouteNav routeNav;     /* 0x35c: route start/goal/waypoint and search budget */
     RouteState routeState; /* 0x384: allocated route nodes, heap, and recovered path */
     CharacterEyeAnimState
         eyeAnimState; /* 0x3ac: head-aim / eye-blink record (characterDoEyeAnims / characterSetHeadYawToTarget) */
@@ -287,7 +290,9 @@ typedef struct GroundBaddieState {
     u8 configFlags;  /* bits 1/2/0x10 */
     u8 subMode; /* sub-state-machine index 0/1/2 (switch/==-tested; &subMode handed to BaddieControlInterface.processMessages as the route-phase out-param) */
     u8 aggression; /* percent-ish; randomGetRange(0, x), > 50 compares */
-    u8 unk407[0x40A - 0x407];
+    u8 initialWeaponId; /* 0x407: copied from GroundBaddiePlacement.initialWeaponId */
+    u8 unk408;          /* copied from GroundBaddiePlacement.unk28; low three bits merge into objectFlags */
+    u8 spawnedWeaponId; /* 0x409: initialWeaponId once the weapon child has been spawned */
     s8 lastHitSphereIndex;
     u8 unk40B;
     void*
@@ -303,6 +308,7 @@ STATIC_ASSERT(offsetof(GroundBaddieState, routeNav) == 0x35C);
 STATIC_ASSERT(offsetof(GroundBaddieState, routeState) == 0x384);
 STATIC_ASSERT(offsetof(GroundBaddieState, eyeAnimState) == 0x3AC);
 STATIC_ASSERT(offsetof(GroundBaddieState, pathRadius) == 0x3E4);
+STATIC_ASSERT(offsetof(GroundBaddieState, initialWeaponId) == 0x407);
 STATIC_ASSERT(offsetof(GroundBaddieState, targetState) == 0x402);
 STATIC_ASSERT(offsetof(GroundBaddieState, lastHitSphereIndex) == 0x40A);
 STATIC_ASSERT(offsetof(GroundBaddieState, control) == 0x40C);

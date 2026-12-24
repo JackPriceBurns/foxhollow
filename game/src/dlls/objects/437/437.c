@@ -41,14 +41,14 @@
 #include "main/resource.h"
 #include "main/sky_interface.h"
 #include "main/vecmath.h"
-#include "main/dll/path_control_interface.h"
+#include "main/dll/obj_collision.h"
 #include "main/frame_timing.h"
 #include "main/pad.h"
 #include "dolphin/gx/GXPixel.h"
 #include "dolphin/gx/GXTransform.h"
 #include "dlls/objects/260_SmallBasket.h"
 #include "main/dll/dll_000F_unk.h"
-#include "main/dll/dll_00C9_enemy.h"
+#include "dlls/objects/201_Baddie.h"
 #include "main/dll/partfx_interface.h"
 #include "main/objtype.h"
 #include "main/obj_link.h"
@@ -307,9 +307,9 @@ static int Lightfoot_UpdateChallengeGateInteraction(GameObject* obj, BaddieState
                 buttonDisable(0, PAD_BUTTON_A);
                 switch (placement->base.ident) {
                 case LIGHTFOOT_MAP_OBJECT_CHALLENGE_GATE_1:
-                    if (mainGetBit(GAMEBIT_LV_ChallengeGate1Target0) != 0 &&
-                        mainGetBit(GAMEBIT_LV_ChallengeGate1Target1) != 0 &&
-                        mainGetBit(GAMEBIT_LV_ChallengeGate1Target2) != 0) {
+                    if (mainGetBit(GAMEBIT_LV_ChallengeGate1Baby0Delivered) != 0 &&
+                        mainGetBit(GAMEBIT_LV_ChallengeGate1Baby1Delivered) != 0 &&
+                        mainGetBit(GAMEBIT_LV_ChallengeGate1Baby2Delivered) != 0) {
                         if (mainGetBit(GAMEBIT_LV_ChallengeGate1Complete) == 0) {
                             mainSetBits(GAMEBIT_LV_ChallengeGate1Complete, 1);
                             (*gObjectTriggerInterface)->runSequence(3, obj, -1);
@@ -321,9 +321,9 @@ static int Lightfoot_UpdateChallengeGateInteraction(GameObject* obj, BaddieState
                     }
                     break;
                 case LIGHTFOOT_MAP_OBJECT_CHALLENGE_GATE_2:
-                    if (mainGetBit(GAMEBIT_LV_ChallengeGate2Target0) != 0 &&
-                        mainGetBit(GAMEBIT_LV_ChallengeGate2Target1) != 0 &&
-                        mainGetBit(GAMEBIT_LV_ChallengeGate2Target2) != 0) {
+                    if (mainGetBit(GAMEBIT_LV_ChallengeGate2Baby0Delivered) != 0 &&
+                        mainGetBit(GAMEBIT_LV_ChallengeGate2Baby1Delivered) != 0 &&
+                        mainGetBit(GAMEBIT_LV_ChallengeGate2Baby2Delivered) != 0) {
                         if (mainGetBit(GAMEBIT_LV_ChallengeGate2Complete) == 0) {
                             mainSetBits(GAMEBIT_LV_ChallengeGate2Complete, 1);
                             (*gObjectTriggerInterface)->runSequence(5, obj, -1);
@@ -335,9 +335,9 @@ static int Lightfoot_UpdateChallengeGateInteraction(GameObject* obj, BaddieState
                     }
                     break;
                 case LIGHTFOOT_MAP_OBJECT_CHALLENGE_GATE_3:
-                    if (mainGetBit(GAMEBIT_SC_ChallengeGate3Target0) != 0 &&
-                        mainGetBit(GAMEBIT_SC_ChallengeGate3Target1) != 0 &&
-                        mainGetBit(GAMEBIT_SC_ChallengeGate3Target2) != 0) {
+                    if (mainGetBit(GAMEBIT_SC_ChallengeGate3Baby0Delivered) != 0 &&
+                        mainGetBit(GAMEBIT_SC_ChallengeGate3Baby1Delivered) != 0 &&
+                        mainGetBit(GAMEBIT_SC_ChallengeGate3Baby2Delivered) != 0) {
                         if (mainGetBit(GAMEBIT_SC_ChallengeGate3Complete) == 0) {
                             mainSetBits(GAMEBIT_SC_ChallengeGate3Complete, 1);
                             (*gObjectTriggerInterface)->runSequence(7, obj, -1);
@@ -424,10 +424,10 @@ static const s16 sLightfootTargetMoveIds[8] = {51, 50, 52, 50, 52, 51, -1, 0};
 
 static const LightfootChallengeData sLightfootChallengeData = {
     {0.013f, 0.005f, 0.01f, 0.005f, 0.013f, 0.01f, -1.0f},
-    {GAMEBIT_SC_LightfootChallengeDifficulty0, GAMEBIT_SC_LightfootChallengeDifficulty1,
-     GAMEBIT_SC_LightfootChallengeDifficulty2, GAMEBIT_SC_LightfootChallengeDifficulty3,
-     GAMEBIT_SC_LightfootChallengeDifficulty4, GAMEBIT_SC_LightfootChallengeDifficulty5,
-     GAMEBIT_SC_LightfootChallengeDifficulty6, GAMEBIT_SC_LightfootChallengeDifficulty7},
+    {GAMEBIT_SC_TotemBondOrb0, GAMEBIT_SC_TotemBondOrb1,
+     GAMEBIT_SC_TotemBondOrb2, GAMEBIT_SC_TotemBondOrb3,
+     GAMEBIT_SC_TotemBondOrb4, GAMEBIT_SC_TotemBondOrb5,
+     GAMEBIT_SC_TotemBondOrb6, GAMEBIT_SC_TotemBondOrb7},
     {0.708f, 0.629f, 0.551f, 0.472f, 0.393f, 0.314f, 0.236f, 0.157f, 0.0f},
 };
 
@@ -568,18 +568,18 @@ static void Lightfoot_RecordCompletedChallengeTargetHit(GameObject* obj, GroundB
 
     switch (obj->anim.placement->ident) {
     case LIGHTFOOT_MAP_OBJECT_CHALLENGE_GATE_1:
-        if (mainGetBit(GAMEBIT_LV_ChallengeGate1TargetHitRecorded) == 0) {
-            mainSetBits(GAMEBIT_LV_ChallengeGate1TargetHitRecorded, 1);
+        if (mainGetBit(GAMEBIT_LV_ChallengeGate1TargetHit) == 0) {
+            mainSetBits(GAMEBIT_LV_ChallengeGate1TargetHit, 1);
         }
         break;
     case LIGHTFOOT_MAP_OBJECT_CHALLENGE_GATE_2:
-        if (mainGetBit(GAMEBIT_LV_ChallengeGate2TargetHitRecorded) == 0) {
-            mainSetBits(GAMEBIT_LV_ChallengeGate2TargetHitRecorded, 1);
+        if (mainGetBit(GAMEBIT_LV_ChallengeGate2TargetHit) == 0) {
+            mainSetBits(GAMEBIT_LV_ChallengeGate2TargetHit, 1);
         }
         break;
     case LIGHTFOOT_MAP_OBJECT_CHALLENGE_GATE_3:
-        if (mainGetBit(GAMEBIT_SC_ChallengeGate3TargetHitRecorded) == 0) {
-            mainSetBits(GAMEBIT_SC_ChallengeGate3TargetHitRecorded, 1);
+        if (mainGetBit(GAMEBIT_SC_ChallengeGate3TargetHit) == 0) {
+            mainSetBits(GAMEBIT_SC_ChallengeGate3TargetHit, 1);
         }
         break;
     }
@@ -673,7 +673,7 @@ static void Lightfoot_UpdateAttachedChild(GameObject* obj, GroundBaddieState* in
         ObjLink_DetachChild(obj, child);
         Obj_FreeObject(child);
     }
-    if (Obj_IsLoadingLocked()) {
+    if (Obj_CanSetupObject()) {
         if (control->requestedWeaponObjectId > 0) {
             LightfootWeaponPlacement* placement = (LightfootWeaponPlacement*)Obj_AllocObjectSetup(
                 sizeof(LightfootWeaponPlacement), control->requestedWeaponObjectId);
@@ -746,12 +746,12 @@ static int Lightfoot_SeqFn(GameObject* obj, int unused, ObjSeqState* animUpdate)
             pulseOffsets[1].y = 35.0f;
             pulseOffsets[1].z = 0.0f;
             for (u8 i = 0x19; i != 0; i--) {
-                objfx_spawnPulseBurst(obj, 0.8f * obj->anim.rootMotionScale, 3, 0, 0, pulseOffsets);
+                objfx_spawnPulseBurst(obj, 0.8f * obj->anim.rootMotionScale, 3, 0, 0, (f32*)pulseOffsets);
             }
             break;
         }
     }
-    if (ObjAnim_ReadPlacementS16(&obj->anim, &placement->completionGameBit) == GAMEBIT_SC_TotemBondOrbCollected) {
+    if (ObjAnim_ReadPlacementS16(&obj->anim, &placement->completionGameBit) == GAMEBIT_Dll1B5CompletionSCTotemBond) {
         Lightfoot_UpdatePlayerInteraction(obj, inner, &inner->baddie);
         if ((inner->configFlags & LIGHTFOOT_FLAG_SEQUENCE_TRIGGERED) != 0 &&
             (obj->objectFlags & OBJECT_OBJFLAG_RENDERED) != 0) {
@@ -766,7 +766,7 @@ static int Lightfoot_SeqFn(GameObject* obj, int unused, ObjSeqState* animUpdate)
             pulseOffset.y = 35.0f;
             pulseOffset.z = 0.0f;
             Sfx_KeepAliveLoopedObjectSound(obj, SFXTRIG_foot_metal_scuff_455);
-            objfx_spawnPulseBurst(obj, 0.2f * obj->anim.rootMotionScale, 3, mode, 0, &pulseOffset);
+            objfx_spawnPulseBurst(obj, 0.2f * obj->anim.rootMotionScale, 3, mode, 0, (f32*)&pulseOffset);
         }
     }
     inner->flags400 |= LIGHTFOOT_ROUTE_CHALLENGE_HIT;
@@ -857,7 +857,7 @@ static void Lightfoot_update(GameObject* obj) {
         case LIGHTFOOT_MAP_OBJECT_BABY_STATIC_0:
         case LIGHTFOOT_MAP_OBJECT_BABY_STATIC_1:
         case LIGHTFOOT_MAP_OBJECT_BABY_STATIC_2:
-            if (mainGetBit(GAMEBIT_SC_MusicTreeActive) != 0) {
+            if (mainGetBit(GAMEBIT_LV_ChallengeGate1BabiesActive) != 0) {
                 obj->userData1 = mainGetBit(actor->gameBitA);
             } else {
                 obj->userData1 = 1;
@@ -867,15 +867,15 @@ static void Lightfoot_update(GameObject* obj) {
         case LIGHTFOOT_MAP_OBJECT_BABY_CHALLENGE_2_1:
         case LIGHTFOOT_MAP_OBJECT_BABY_CHALLENGE_2_2:
             obj->userData1 = Lightfoot_UpdateBabyDelivery(
-                obj, actor, GAMEBIT_LV_ChallengeGate2Active, LIGHTFOOT_MAP_OBJECT_CHALLENGE_2_TARGET,
-                GAMEBIT_LV_ChallengeGate2Target0, GAMEBIT_LV_ChallengeGate2Target1, GAMEBIT_LV_ChallengeGate2Target2);
+                obj, actor, GAMEBIT_LV_ChallengeGate2BabiesActive, LIGHTFOOT_MAP_OBJECT_CHALLENGE_2_TARGET,
+                GAMEBIT_LV_ChallengeGate2Baby0Delivered, GAMEBIT_LV_ChallengeGate2Baby1Delivered, GAMEBIT_LV_ChallengeGate2Baby2Delivered);
             break;
         case LIGHTFOOT_MAP_OBJECT_BABY_CHALLENGE_3_0:
         case LIGHTFOOT_MAP_OBJECT_BABY_CHALLENGE_3_1:
         case LIGHTFOOT_MAP_OBJECT_BABY_CHALLENGE_3_2:
             obj->userData1 = Lightfoot_UpdateBabyDelivery(
-                obj, actor, GAMEBIT_SC_ChallengeGate3Active, LIGHTFOOT_MAP_OBJECT_CHALLENGE_3_TARGET,
-                GAMEBIT_SC_ChallengeGate3Target0, GAMEBIT_SC_ChallengeGate3Target1, GAMEBIT_SC_ChallengeGate3Target2);
+                obj, actor, GAMEBIT_SC_ChallengeGate3BabiesActive, LIGHTFOOT_MAP_OBJECT_CHALLENGE_3_TARGET,
+                GAMEBIT_SC_ChallengeGate3Baby0Delivered, GAMEBIT_SC_ChallengeGate3Baby1Delivered, GAMEBIT_SC_ChallengeGate3Baby2Delivered);
             break;
         default:
             obj->userData1 = mainGetBit(actor->gameBitA) == 0;
@@ -894,13 +894,13 @@ static void Lightfoot_update(GameObject* obj) {
     if (obj->userData1 != 0) {
         int challengeTargetActive =
             (placement->base.ident == LIGHTFOOT_MAP_OBJECT_CHALLENGE_2_TARGET &&
-             mainGetBit(GAMEBIT_LV_ChallengeGate2Active) != 0 &&
-             !Lightfoot_AreTargetsComplete(GAMEBIT_LV_ChallengeGate2Target0, GAMEBIT_LV_ChallengeGate2Target1,
-                                           GAMEBIT_LV_ChallengeGate2Target2)) ||
+             mainGetBit(GAMEBIT_LV_ChallengeGate2BabiesActive) != 0 &&
+             !Lightfoot_AreTargetsComplete(GAMEBIT_LV_ChallengeGate2Baby0Delivered, GAMEBIT_LV_ChallengeGate2Baby1Delivered,
+                                           GAMEBIT_LV_ChallengeGate2Baby2Delivered)) ||
             (placement->base.ident == LIGHTFOOT_MAP_OBJECT_CHALLENGE_3_TARGET &&
-             mainGetBit(GAMEBIT_SC_ChallengeGate3Active) != 0 &&
-             !Lightfoot_AreTargetsComplete(GAMEBIT_SC_ChallengeGate3Target0, GAMEBIT_SC_ChallengeGate3Target1,
-                                           GAMEBIT_SC_ChallengeGate3Target2));
+             mainGetBit(GAMEBIT_SC_ChallengeGate3BabiesActive) != 0 &&
+             !Lightfoot_AreTargetsComplete(GAMEBIT_SC_ChallengeGate3Baby0Delivered, GAMEBIT_SC_ChallengeGate3Baby1Delivered,
+                                           GAMEBIT_SC_ChallengeGate3Baby2Delivered));
         if (challengeTargetActive) {
             PartFxSpawnParams effectOrigin = {
                 .pos = {0.0f, 24.0f, 0.0f},
@@ -930,7 +930,7 @@ static void Lightfoot_update(GameObject* obj) {
         }
         Vec pulseOffset = {0.0f, 35.0f, 0.0f};
         Sfx_KeepAliveLoopedObjectSound(obj, SFXTRIG_foot_metal_scuff_455);
-        objfx_spawnPulseBurst(obj, 0.2f * obj->anim.rootMotionScale, 3, pulseMode, 0, &pulseOffset);
+        objfx_spawnPulseBurst(obj, 0.2f * obj->anim.rootMotionScale, 3, pulseMode, 0, (f32*)&pulseOffset);
     }
     control->wanderTimer -= timeDelta;
 }
@@ -957,7 +957,7 @@ static void Lightfoot_init(GameObject* obj, const LightfootPlacement* placement,
     control->currentWeaponObjectId = -1;
     control->requestedWeaponObjectId = control->currentWeaponObjectId;
     obj->objectFlags |= placement->objectFlags & 0x7;
-    if (ObjAnim_ReadPlacementS16(&obj->anim, &placement->completionGameBit) == GAMEBIT_SC_TotemBondOrbCollected) {
+    if (ObjAnim_ReadPlacementS16(&obj->anim, &placement->completionGameBit) == GAMEBIT_Dll1B5CompletionSCTotemBond) {
         actor->baddie.controlMode = LIGHTFOOT_STATE_TARGET_ANIMATION_CYCLE;
         actor->baddie.substate = LIGHTFOOT_SUBSTATE_COMPLETION;
         ObjHits_DisableObject(obj);
@@ -1051,7 +1051,7 @@ static void Lightfoot_init(GameObject* obj, const LightfootPlacement* placement,
         }
     }
     Lightfoot_ResetScriptedPosition(obj);
-    ObjAnim_SetMoveProgress(&obj->anim, (f32)(s32)randomGetRange(0, 0x63) / 100.0f);
+    ObjAnim_SetMoveProgress(obj, (f32)(s32)randomGetRange(0, 0x63) / 100.0f);
     control->movementSfxId = (u16)(randomGetRange(0, 1) != 0 ? SFXTRIG_sk_trwhin3 : SFXTRIG_trwhin4);
     control->pulseTimer = 15.0f;
     if (obj->userData1 != 0) {

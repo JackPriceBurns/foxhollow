@@ -15,7 +15,7 @@
 #include "main/dll/objfx.h"
 #include "main/dll/partfx_interface.h"
 #include "main/frame_timing.h"
-#include "main/modellight.h"
+#include "main/model_light.h"
 #include "main/object_render.h"
 #include "main/vecmath.h"
 #include "sys/objects.h"
@@ -24,12 +24,6 @@
 enum {
     SB_CLOUD_BALL_LIGHT_KIND = 2
 };
-
-ModelLightStruct* objCreateLight(void* owner, u8 addToList);
-void ModelLightStruct_free(ModelLightStruct* light);
-void modelLightStruct_setLightKind(ModelLightStruct* light, int lightKind);
-void modelLightStruct_setDistanceAttenuation(ModelLightStruct* light, f32 near, f32 far);
-void modelLightStruct_setDiffuseColor(ModelLightStruct* light, int red, int green, int blue, int alpha);
 
 /* Animation sequence ID that plays the shatter sound on contact. */
 #define SB_CLOUD_BALL_HIT_SFX_TARGET_SEQUENCE_ID 0x8E
@@ -72,7 +66,7 @@ int SB_CloudBall_getObjectTypeId(void) {
 void SB_CloudBall_free(GameObject* obj) {
     SBCloudBallState* state = obj->extra;
 
-    (*gExpgfxInterface)->freeSource2((uintptr_t)obj);
+    (*gExpgfxInterface)->freeSource2(obj);
     if (state->light != NULL) {
         ModelLightStruct_free(state->light);
         state->light = NULL;
@@ -127,7 +121,7 @@ void SB_CloudBall_update(GameObject* obj) {
         obj->anim.previousLocalPosX = obj->anim.localPosX;
         obj->anim.previousLocalPosY = obj->anim.localPosY;
         obj->anim.previousLocalPosZ = obj->anim.localPosZ;
-        obj->anim.rootMotionScale = SB_CLOUD_BALL_RANDOM_SCALE * (f32)randomGetRange(SB_CLOUD_BALL_RANDOM_RANGE_MIN,
+        obj->anim.rootMotionScale = SB_CLOUD_BALL_RANDOM_SCALE * randomGetRange(SB_CLOUD_BALL_RANDOM_RANGE_MIN,
                                                                                      SB_CLOUD_BALL_RANDOM_RANGE_MAX) +
                                     SB_CLOUD_BALL_RANDOM_SCALE_BASE;
         if (state->launched == 0) {
@@ -146,7 +140,7 @@ void SB_CloudBall_update(GameObject* obj) {
         obj->anim.localPosX = state->positionX;
         obj->anim.localPosY = state->positionY;
         obj->anim.localPosZ = state->positionZ;
-        obj->userData1 = obj->userData1 - framesThisStep;
+        obj->userData1 -= framesThisStep;
         if (obj->userData1 < 0 || (player != NULL && (player->objectFlags & OBJECT_OBJFLAG_PARENT_SLACK) != 0)) {
             if (state->fadeTimer == zero) {
                 obj->anim.alpha = 0;
@@ -178,7 +172,7 @@ void SB_CloudBall_update(GameObject* obj) {
                                      SB_CLOUD_BALL_TRAIL_BURST_EFFECT_PARAM, SB_CLOUD_BALL_TRAIL_BURST_SECONDARY_PARAM,
                                      particleVelocity);
         (*gPartfxInterface)
-            ->spawnObject((void*)obj, SB_CLOUD_BALL_TRAIL_PARTICLE_ID, NULL, SB_CLOUD_BALL_TRAIL_BURST_MODE, -1, NULL);
+            ->spawnEffect(obj, SB_CLOUD_BALL_TRAIL_PARTICLE_ID, NULL, SB_CLOUD_BALL_TRAIL_BURST_MODE, -1, NULL);
     }
 }
 

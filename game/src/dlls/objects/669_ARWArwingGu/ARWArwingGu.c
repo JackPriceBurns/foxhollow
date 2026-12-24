@@ -26,23 +26,21 @@ enum
     ARWGU_DEF_GUN_R = 0x615
 };
 
-
-
 void arwarwinggu_setActiveVisible(GameObject* obj, u8 active, u8 visible)
 {
-    ObjAnimComponent* objAnim = &(obj)->anim;
-    ArwingGuGunState* state = (obj)->extra;
+    ObjAnimComponent* objAnim = &obj->anim;
+    ArwingGuGunState* state = obj->extra;
 
     if (active != 0)
     {
         Obj_SetActiveModelIndex(obj, visible != 0 ? 1 : 0);
-        (obj)->anim.flags &= ~OBJANIM_FLAG_HIDDEN;
+        obj->anim.flags &= ~OBJANIM_FLAG_HIDDEN;
         objAnim->alpha = 0xff;
         state->visibleTimer = 5.0f;
     }
     else
     {
-        (obj)->anim.flags |= OBJANIM_FLAG_HIDDEN;
+        obj->anim.flags |= OBJANIM_FLAG_HIDDEN;
         objAnim->alpha = 0;
     }
 }
@@ -57,13 +55,13 @@ void arwarwinggu_applyTextureFrame(GameObject* obj)
 {
     ObjModel* model;
     ObjTextureRuntimeSlot* texture;
-    ArwingGuTextureState* state = (obj)->extra;
+    ArwingGuTextureState* state = obj->extra;
     Texture* anim;
     model = Obj_GetActiveModel(obj);
     texture = objFindTexture(obj, 0, 0);
     anim = ObjModel_GetTexture(model->file, 0);
     textureSetAnimationFrameStep(anim, (u16)state->textureFrame);
-    textureUpdateAnimationFrame(anim, &state->textureAnimFlags, &texture->textureId);
+    textureUpdateAnimationFrame(anim, &state->textureAnimFlags, &texture->frameFixed);
 }
 
 int ARWArwingGu_getExtraSize(GameObject* obj)
@@ -99,28 +97,27 @@ void ARWArwingGu_hitDetect(void)
 {
 }
 
-static const f32 gArwingGuAlphaMax[1] = {255.0f};
+static const f32 gArwingGuAlphaMax[] = {255.0f};
 
 void ARWArwingGu_update(GameObject* obj)
 {
-    ObjAnimComponent* objAnim = &(obj)->anim;
+    ObjAnimComponent* objAnim = &obj->anim;
 
-    switch ((obj)->anim.romDefNo)
-    {
+    switch (obj->anim.romDefNo) {
     case ARWGU_DEF_ENGINE:
     {
-        ArwingGuTextureState* state = (obj)->extra;
+        ArwingGuTextureState* state = obj->extra;
         ObjModel* model = Obj_GetActiveModel(obj);
         ObjTextureRuntimeSlot* texture = objFindTexture(obj, 0, 0);
         Texture* anim = ObjModel_GetTexture(model->file, 0);
         textureSetAnimationFrameStep(anim, (u16)state->textureFrame);
-        textureUpdateAnimationFrame(anim, &state->textureAnimFlags, &texture->textureId);
+        textureUpdateAnimationFrame(anim, &state->textureAnimFlags, &texture->frameFixed);
         break;
     }
     case ARWGU_DEF_GUN_L:
     case ARWGU_DEF_GUN_R:
     {
-        ArwingGuGunState* state = (obj)->extra;
+        ArwingGuGunState* state = obj->extra;
         f32 minTimer;
         f32 vt = state->visibleTimer;
         if (vt > (minTimer = 0.0f))
@@ -136,7 +133,7 @@ void ARWArwingGu_update(GameObject* obj)
     }
     case ARWGU_DEF_BOMB:
     {
-        ArwingGuBombState* state = (obj)->extra;
+        ArwingGuBombState* state = obj->extra;
         f32 alpha;
         if (state->fadeIn != 0)
         {

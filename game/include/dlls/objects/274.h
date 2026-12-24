@@ -11,9 +11,9 @@ typedef struct ObjSeqState ObjSeqState;
 
 /* Only the accessed placement prefix is recovered; the complete retail width is not established. */
 typedef struct SeqObjectPlacement {
-    ObjPlacement base; /* 0x00 */
-    s16 openGameBit;
-    s16 triggerGameBit;
+    ObjPlacement base;     /* 0x00 */
+    s16 openGameBit;       /* 0x18 */
+    s16 triggerGameBit;    /* 0x1A */
     u8 initialYaw;         /* 0x1C: rotation in 1/256 turns */
     u8 flags;              /* 0x1D */
     s8 sequenceId;         /* 0x1E: or -1 */

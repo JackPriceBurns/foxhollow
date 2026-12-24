@@ -14,7 +14,7 @@ typedef enum VfpLavaStarParticleId {
     VFP_LAVA_STAR_PARTICLE_ID = 0x3A4,
 } VfpLavaStarParticleId;
 
-static DllA6Interface** sVfpLavaPoolEffectResource;
+DllA6Interface** gVfpLavaPoolEffectResource;
 
 typedef struct VfpLavaStarState
 {
@@ -58,8 +58,8 @@ int VFP_lavastar_getObjectTypeId(void)
 
 void VFP_lavastar_free(GameObject* obj)
 {
-    (*gExpgfxInterface)->freeSource2((uintptr_t)obj);
-    (*gModgfxInterface)->freeSourceEffects((void*)obj);
+    (*gExpgfxInterface)->freeSource2(obj);
+    (*gModgfxInterface)->freeSourceEffects(obj);
 }
 
 void VFP_lavastar_render(void)
@@ -78,18 +78,18 @@ void VFP_lavastar_update(GameObject* obj)
     obj->anim.localPosY += timeDelta * state->verticalVelocity;
     if (obj->anim.localPosY > 900.0f + placement->base.posY)
     {
-        state->verticalVelocity = 0.1f * (f32)randomGetRange(5, 0x14);
+        state->verticalVelocity = 0.1f * randomGetRange(5, 0x14);
         obj->anim.localPosY = placement->base.posY;
     }
     state->effectTimer += (s16)timeDelta;
-    if (sVfpLavaPoolEffectResource != NULL && state->effectTimer >= 0x28)
+    if (gVfpLavaPoolEffectResource != NULL && state->effectTimer >= 0x28)
     {
-        (*sVfpLavaPoolEffectResource)->spawn(obj, 0, NULL, 4);
+        (*gVfpLavaPoolEffectResource)->spawn(obj, 0, NULL, 4);
         state->effectTimer = 0;
     }
     if (state->particleToggle == 0)
     {
-        (*gPartfxInterface)->spawnObject(obj, VFP_LAVA_STAR_PARTICLE_ID, NULL, 2, -1, NULL);
+        (*gPartfxInterface)->spawnEffect(obj, VFP_LAVA_STAR_PARTICLE_ID, NULL, 2, -1, NULL);
     }
     state->particleToggle ^= 1;
 }
@@ -99,24 +99,24 @@ void VFP_lavastar_init(GameObject* obj, const VfpLavaStarPlacement* placement)
     VfpLavaStarState* state = obj->extra;
 
     state->gameBit = ObjAnim_ReadPlacementS16(&obj->anim, &placement->gameBit);
-    state->verticalVelocity = 0.1f * (f32)randomGetRange(10, 0x19);
+    state->verticalVelocity = 0.1f * randomGetRange(10, 0x19);
     state->effectTimer = 0x14;
     obj->anim.localPosY =
         placement->base.posY + (f32)ObjAnim_ReadPlacementS16(&obj->anim, &placement->heightOffset);
     obj->objectFlags |= OBJECT_OBJFLAG_HITDETECT_DISABLED;
-    state->delayRangeMin = (f32)randomGetRange(0x1e, 0x3c);
-    state->delayRangeMax = (f32)randomGetRange(100, 200);
+    state->delayRangeMin = randomGetRange(0x1e, 0x3c);
+    state->delayRangeMax = randomGetRange(100, 200);
 }
 
 void VFP_lavastar_release(void)
 {
-    Resource_Release(sVfpLavaPoolEffectResource);
-    sVfpLavaPoolEffectResource = NULL;
+    Resource_Release(gVfpLavaPoolEffectResource);
+    gVfpLavaPoolEffectResource = NULL;
 }
 
 void VFP_lavastar_initialise(void)
 {
-    sVfpLavaPoolEffectResource = Resource_Acquire(0xA6, 1);
+    gVfpLavaPoolEffectResource = Resource_Acquire(0xA6, 1);
 }
 
 OBJECT_INIT_ADAPTER(gVFP_lavastarObjDescriptorInitAdapter, VFP_lavastar_init, obj, placement)

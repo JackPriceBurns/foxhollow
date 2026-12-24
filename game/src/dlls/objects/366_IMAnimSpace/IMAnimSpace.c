@@ -44,7 +44,7 @@ int imAnimSpace_sequenceCallback(GameObject* obj, int unusedArg2, ObjSeqState* a
 
     state = obj->extra;
     texture = objFindTexture(obj, 1, 0);
-    texture->textureId = ((state->eventFlags >> 1 & 1) ^ 1) << 8;
+    texture->frameFixed = ((state->eventFlags >> 1 & 1) ^ 1) << 8;
     if (!(state->eventFlags & IM_ANIM_SPACE_FLAG_BLINK_ON)) {
         if ((state->blinkTimer -= framesThisStep) < 0) {
             state->eventFlags |= IM_ANIM_SPACE_FLAG_BLINK_ON;
@@ -57,14 +57,14 @@ int imAnimSpace_sequenceCallback(GameObject* obj, int unusedArg2, ObjSeqState* a
         gIMAnimSpacePartFxParams.posX = 143.0f;
         gIMAnimSpacePartFxParams.posY = 16.0f;
         gIMAnimSpacePartFxParams.posZ = -79.0f;
-        (*gPartfxInterface)->spawnObject(obj, IM_ANIM_SPACE_PARTFX_ID, &gIMAnimSpacePartFxParams, 4, -1, NULL);
+        (*gPartfxInterface)->spawnEffect(obj, IM_ANIM_SPACE_PARTFX_ID, &gIMAnimSpacePartFxParams, 4, -1, NULL);
         gIMAnimSpacePartFxParams.posX = -143.0f;
         gIMAnimSpacePartFxParams.posY = 16.0f;
         gIMAnimSpacePartFxParams.posZ = -79.0f;
-        (*gPartfxInterface)->spawnObject(obj, IM_ANIM_SPACE_PARTFX_ID, &gIMAnimSpacePartFxParams, 4, -1, NULL);
+        (*gPartfxInterface)->spawnEffect(obj, IM_ANIM_SPACE_PARTFX_ID, &gIMAnimSpacePartFxParams, 4, -1, NULL);
     }
     texture = objFindTexture(obj, 0, 0);
-    texture->textureId = 0x100;
+    texture->frameFixed = 0x100;
     for (eventIndex = 0; eventIndex < animUpdate->eventCount; eventIndex++) {
         u32 eventId = animUpdate->eventIds[eventIndex];
 
@@ -82,7 +82,7 @@ int imAnimSpace_sequenceCallback(GameObject* obj, int unusedArg2, ObjSeqState* a
             state->submodelMask = state->submodelMask ^ (1 << (eventId - 1));
             break;
         case 5:
-            state->submodelMask = state->submodelMask ^ IM_ANIM_SPACE_MASK_GROUP;
+            state->submodelMask ^= IM_ANIM_SPACE_MASK_GROUP;
             break;
         case 6:
             state->eventFlags = (u8)(state->eventFlags ^ IM_ANIM_SPACE_FLAG_TOGGLE_8);
@@ -104,7 +104,7 @@ int imAnimSpace_getObjectTypeId(void) {
 }
 
 void imAnimSpace_free(GameObject* obj) {
-    (*gExpgfxInterface)->freeSource2((uintptr_t)obj);
+    (*gExpgfxInterface)->freeSource2(obj);
 }
 
 void imAnimSpace_render(GameObject* obj, int renderArg2, int renderArg3, int renderArg4, int renderArg5, s8 visible) {

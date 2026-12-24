@@ -5,8 +5,9 @@
  * variants, the Wall City hit-ID puzzle, a floating ice block, a metal block,
  * and the Volcano Force Point curtain block.
  */
-#include "main/vecmath.h"
 #include "dlls/objects/239.h"
+
+#include "main/vecmath.h"
 #include "dolphin/math.h"
 #include "main/audio/sfx_trigger_ids.h"
 #include "main/camera_interface.h"
@@ -35,16 +36,6 @@
 #include "main/dll/player.h"
 #include "main/dll/savegame_object.h"
 #include "sys/objects/lifecycle.h"
-
-typedef struct PushableCollisionProbe {
-    f32 radii[4];   /* 0x00 */
-    s8 unk10;       /* 0x10 */
-    u8 pad11[3];    /* 0x11 */
-    u8 unk14;       /* 0x14 */
-    u8 pad15[0x17]; /* 0x15 */
-    s16 unk2C;      /* 0x2C */
-    s16 pad2E;      /* 0x2E */
-} PushableCollisionProbe;
 
 /* object group this object joins while active */
 #define PUSHABLE_OBJECT_GROUP   5
@@ -167,15 +158,6 @@ typedef struct PushableCollisionProbe {
 #define PUSHABLE_ANGLE_120_DEGREES      0x78
 #define PUSHABLE_ANGLE_150_DEGREES      0x96
 
-STATIC_ASSERT(offsetof(PushableCollisionProbe, radii) == 0x0);
-STATIC_ASSERT(offsetof(PushableCollisionProbe, unk10) == 0x10);
-STATIC_ASSERT(offsetof(PushableCollisionProbe, pad11) == 0x11);
-STATIC_ASSERT(offsetof(PushableCollisionProbe, unk14) == 0x14);
-STATIC_ASSERT(offsetof(PushableCollisionProbe, pad15) == 0x15);
-STATIC_ASSERT(offsetof(PushableCollisionProbe, unk2C) == 0x2C);
-STATIC_ASSERT(offsetof(PushableCollisionProbe, pad2E) == 0x2E);
-STATIC_ASSERT(sizeof(PushableCollisionProbe) == 0x30);
-
 int gPushableSavedIdentCount;
 int gPushableSavedIdents[0x28];
 
@@ -245,7 +227,7 @@ void pushable_initWcPushBlock(GameObject* obj, PushableState* state) {
         state->flags = (u16)(state->flags | PUSHABLE_FLAG_PUSH_LOCKED);
         texture = objFindTexture(obj, 0, 0);
         if (texture != NULL) {
-            texture->textureId = 256;
+            texture->frameFixed = 256;
         }
     }
 }
@@ -312,11 +294,10 @@ int pushable_updateMagicGem(GameObject* obj, PushableState* state) {
     if (state->blinkPhase >= state->blinkInterval) {
         state->blinkStep *= PUSHABLE_MAGIC_GEM_NEGATE;
     } else if (state->blinkPhase < PUSHABLE_ZERO) {
-        state->blinkInterval =
-            PUSHABLE_MAGIC_GEM_BLINK_INTERVAL_SCALE *
-            (f32)randomGetRange(PUSHABLE_MAGIC_GEM_BLINK_WAIT_MIN, PUSHABLE_MAGIC_GEM_BLINK_WAIT_MAX);
-        state->blinkStep = state->blinkInterval /
-                           (f32)randomGetRange(PUSHABLE_MAGIC_GEM_BLINK_TIME_MIN, PUSHABLE_MAGIC_GEM_BLINK_TIME_MAX);
+        state->blinkInterval = PUSHABLE_MAGIC_GEM_BLINK_INTERVAL_SCALE *
+                               randomGetRange(PUSHABLE_MAGIC_GEM_BLINK_WAIT_MIN, PUSHABLE_MAGIC_GEM_BLINK_WAIT_MAX);
+        state->blinkStep =
+            state->blinkInterval / randomGetRange(PUSHABLE_MAGIC_GEM_BLINK_TIME_MIN, PUSHABLE_MAGIC_GEM_BLINK_TIME_MAX);
         state->blinkPhase = PUSHABLE_ZERO;
     }
     if (texture != NULL) {
@@ -357,9 +338,9 @@ void pushable_initMagicGem(GameObject* obj, PushableState* state) {
     state->eyeDriftSpeedX = sharedValue;
     state->eyeDriftSpeedY = sharedValue;
     state->blinkInterval = PUSHABLE_MAGIC_GEM_BLINK_INTERVAL_SCALE *
-                           (f32)randomGetRange(PUSHABLE_MAGIC_GEM_BLINK_WAIT_MIN, PUSHABLE_MAGIC_GEM_BLINK_WAIT_MAX);
-    state->blinkStep = state->blinkInterval /
-                       (f32)randomGetRange(PUSHABLE_MAGIC_GEM_BLINK_TIME_MIN, PUSHABLE_MAGIC_GEM_BLINK_TIME_MAX);
+                           randomGetRange(PUSHABLE_MAGIC_GEM_BLINK_WAIT_MIN, PUSHABLE_MAGIC_GEM_BLINK_WAIT_MAX);
+    state->blinkStep =
+        state->blinkInterval / randomGetRange(PUSHABLE_MAGIC_GEM_BLINK_TIME_MIN, PUSHABLE_MAGIC_GEM_BLINK_TIME_MAX);
     sharedValue = PUSHABLE_ZERO;
     state->blinkPhase = sharedValue;
     state->gameBit = ObjAnim_ReadPlacementS16(&obj->anim, &placement->gameBit);
@@ -369,7 +350,7 @@ void pushable_initMagicGem(GameObject* obj, PushableState* state) {
     mainSetBits(state->gameBit, 0);
     texture = objFindTexture(obj, 0, 0);
 
-    state->eyePosX = state->eyePosX + state->eyeDriftSpeedX;
+    state->eyePosX += state->eyeDriftSpeedX;
     eyePosition = state->eyePosX;
     limit = PUSHABLE_MAGIC_GEM_EYE_POSITION_MAX;
     if (eyePosition > limit) {
@@ -378,7 +359,7 @@ void pushable_initMagicGem(GameObject* obj, PushableState* state) {
         state->eyePosX = limit;
     }
 
-    state->eyePosY = state->eyePosY + state->eyeDriftSpeedY;
+    state->eyePosY += state->eyeDriftSpeedY;
     eyePosition = state->eyePosY;
     limit = PUSHABLE_MAGIC_GEM_EYE_POSITION_MAX;
     if (eyePosition > limit) {
@@ -405,7 +386,7 @@ void pushable_resolveCollisions(GameObject* obj, PushableState* state) {
     MatrixTransform transform;
     f32 transformMtx[16];
     f32 worldPoints[21];
-    TrackBBoxHit collision;
+    TrackLineIntersectResult collision;
 
     placement = (PushableObjectDef*)obj->anim.placementData;
     probeCoordinates = (f32*)state->probeLocal;
@@ -418,7 +399,7 @@ void pushable_resolveCollisions(GameObject* obj, PushableState* state) {
     scale = PUSHABLE_UNIT_SCALE;
     while (unresolvedMask != 0) {
         unresolvedMask = PUSHABLE_POINT_MASK;
-        iteration = iteration + 1;
+        iteration += 1;
         if (iteration > PUSHABLE_MAX_POINTS) {
             obj->anim.localPosX = savedX;
             obj->anim.localPosY = savedY;
@@ -460,7 +441,7 @@ void pushable_resolveCollisions(GameObject* obj, PushableState* state) {
                                 if (collision.kind == state->requiredHitId) {
                                     ObjTextureRuntimeSlot* texture = objFindTexture(obj, 0, 0);
                                     if (texture != NULL) {
-                                        texture->textureId = PUSHABLE_WC_ACTIVATED_TEXTURE_ID;
+                                        texture->frameFixed = PUSHABLE_WC_ACTIVATED_TEXTURE_ID;
                                     }
                                     mainSetBits(gameBit, 1);
                                     obj->anim.resetHitboxFlags |= INTERACT_FLAG_DISABLED;
@@ -497,7 +478,7 @@ void pushable_resolveCollisions(GameObject* obj, PushableState* state) {
                     if (angleDelta < -PUSHABLE_ANGLE_HALF_TURN) {
                         angleDelta += PUSHABLE_ANGLE_FULL_TURN;
                     }
-                    angleDelta = angleDelta / PUSHABLE_ANGLE_UNITS_PER_DEGREE;
+                    angleDelta /= PUSHABLE_ANGLE_UNITS_PER_DEGREE;
                     if (angleDelta > -PUSHABLE_ANGLE_30_DEGREES && angleDelta < PUSHABLE_ANGLE_30_DEGREES) {
                         state->flags |= PUSHABLE_FLAG_PUSH_NEG_X;
                         state->pushAmountX = PUSHABLE_ZERO;
@@ -591,8 +572,8 @@ u32 pushable_SeqFn(GameObject* obj, MatrixTransform* referenceTransform, ObjSeqS
             deltaZ = obj->anim.localPosZ - player->anim.localPosZ;
             distance = sqrtf(deltaX * deltaX + deltaZ * deltaZ);
             if (distance) {
-                deltaX = deltaX / distance;
-                deltaZ = deltaZ / distance;
+                deltaX /= distance;
+                deltaZ /= distance;
             }
             knockbackSpeed = PUSHABLE_KNOCKBACK_SPEED;
             state->knockbackVelX = knockbackSpeed * deltaX;
@@ -606,18 +587,18 @@ u32 pushable_SeqFn(GameObject* obj, MatrixTransform* referenceTransform, ObjSeqS
 
 void pushable_handleMsgs(GameObject* obj, int unused) {
     PushableState* state;
-    uintptr_t messageSender;
+    GameObject* messageSender;
     u32 messageId;
-    uintptr_t messageParam;
+    void* messageParam;
 
     (void)unused;
 
     state = obj->extra;
     messageParam = 0;
-    while (ObjMsg_PopNative(obj, &messageId, &messageSender, &messageParam) != 0) {
+    while (ObjMsg_Pop(obj, &messageId, &messageSender, &messageParam) != 0) {
         switch (messageId) {
         case PUSHABLE_MSG_SET_SENDER:
-            state->msgSenderObj = (GameObject*)messageSender;
+            state->msgSenderObj = messageSender;
             break;
         case PUSHABLE_MSG_FREE:
             if ((obj->anim.romDefNo != PUSHABLE_SEQ_ID_MAGIC_GEM_21E) &&
@@ -662,6 +643,7 @@ int pushable_isWithinCullDistance(GameObject* obj, GameObject* other) {
 }
 
 int pushable_push(GameObject* obj, GameObject* target, int active, f32 pushX, f32 pushZ) {
+    f32* collisionRadii;
     PushableState* state;
     char pushDirection;
     GameObject* player;
@@ -670,7 +652,7 @@ int pushable_push(GameObject* obj, GameObject* target, int active, f32 pushX, f3
     f32* localPoint;
     f32* delta;
     int historyEntryCount;
-    TrackHitResults hitBuffer;
+    TrackHitResults hitResults;
     f32 transformMtx[16];
     f32 worldPoints[12];
     f32 deltas[12];
@@ -692,10 +674,10 @@ int pushable_push(GameObject* obj, GameObject* target, int active, f32 pushX, f3
     probeStart[0] = target->anim.localPosX;
     probeStart[1] = PUSHABLE_PROBE_HEIGHT + target->anim.localPosY;
     probeStart[2] = target->anim.localPosZ;
-    hitBuffer.radii[0] = PUSHABLE_FORWARD_PROBE_DISTANCE;
-    hitBuffer.surfaceTypes[0] = (u8)-1;
-    hitBuffer.queryTypes[0] = 3;
-    hitBuffer.hitCount = 0;
+    (collisionRadii = hitResults.radii)[0] = PUSHABLE_FORWARD_PROBE_DISTANCE;
+    hitResults.surfaceTypes[0] = -1;
+    hitResults.queryTypes[0] = 3;
+    hitResults.hitCount = 0;
     blocked = 0;
     if (pushX > PUSHABLE_ZERO) {
         probeEnd[0] =
@@ -703,15 +685,15 @@ int pushable_push(GameObject* obj, GameObject* target, int active, f32 pushX, f3
         probeEnd[1] = probeStart[1];
         probeEnd[2] =
             PUSHABLE_FORWARD_PROBE_DISTANCE * mathCosf(PUSHABLE_PI * state->yaw / PUSHABLE_HALF_TURN) + probeStart[2];
-        hitDetect_calcSweptSphereBounds(&sweep, probeStart, probeEnd, hitBuffer.radii, 1);
+        hitDetect_calcSweptSphereBounds(&sweep, probeStart, probeEnd, collisionRadii, 1);
         trackIntersectBroadphase(NULL, &sweep, 0x208, 1);
-        blocked = trackGetIntersect(NULL, probeStart, probeEnd, 1, &hitBuffer, 8);
+        blocked = trackGetIntersect(NULL, probeStart, probeEnd, 1, &hitResults, 8);
         if (blocked == 0) {
-            blocked = trackGetLineIntersect(probeStart, probeEnd, hitBuffer.radii[0], 0, NULL, obj, 1, -1, 0xff, 0);
+            blocked = trackGetLineIntersect(probeStart, probeEnd, collisionRadii[0], 0, NULL, obj, 1, -1, 0xff, 0);
         }
         if (blocked != 0) {
             f32 pushAmount;
-            state->flags = state->flags | PUSHABLE_FLAG_PUSH_POS_X;
+            state->flags |= PUSHABLE_FLAG_PUSH_POS_X;
             pushAmount = PUSHABLE_ZERO;
             state->pushAmountX = pushAmount;
             state->pushAmountZ = pushAmount;
@@ -724,15 +706,15 @@ int pushable_push(GameObject* obj, GameObject* target, int active, f32 pushX, f3
         probeEnd[2] =
             PUSHABLE_SIDE_PROBE_DISTANCE * mathCosf(PUSHABLE_PI * (f32)(state->yaw + 0x4000) / PUSHABLE_HALF_TURN) +
             probeStart[2];
-        hitDetect_calcSweptSphereBounds(&sweep, probeStart, probeEnd, hitBuffer.radii, 1);
+        hitDetect_calcSweptSphereBounds(&sweep, probeStart, probeEnd, collisionRadii, 1);
         trackIntersectBroadphase(NULL, &sweep, 0x208, 1);
-        blocked = trackGetIntersect(NULL, probeStart, probeEnd, 1, &hitBuffer, 8);
+        blocked = trackGetIntersect(NULL, probeStart, probeEnd, 1, &hitResults, 8);
         if (blocked == 0) {
-            blocked = trackGetLineIntersect(probeStart, probeEnd, hitBuffer.radii[0], 0, NULL, obj, 1, -1, 0xff, 0);
+            blocked = trackGetLineIntersect(probeStart, probeEnd, collisionRadii[0], 0, NULL, obj, 1, -1, 0xff, 0);
         }
         if (blocked != 0) {
             f32 pushAmount;
-            state->flags = state->flags | PUSHABLE_FLAG_PUSH_POS_Z;
+            state->flags |= PUSHABLE_FLAG_PUSH_POS_Z;
             pushAmount = PUSHABLE_ZERO;
             state->pushAmountX = pushAmount;
             state->pushAmountZ = pushAmount;
@@ -745,15 +727,15 @@ int pushable_push(GameObject* obj, GameObject* target, int active, f32 pushX, f3
         probeEnd[2] =
             PUSHABLE_SIDE_PROBE_DISTANCE * mathCosf(PUSHABLE_PI * (f32)(state->yaw - 0x4000) / PUSHABLE_HALF_TURN) +
             probeStart[2];
-        hitDetect_calcSweptSphereBounds(&sweep, probeStart, probeEnd, hitBuffer.radii, 1);
+        hitDetect_calcSweptSphereBounds(&sweep, probeStart, probeEnd, collisionRadii, 1);
         trackIntersectBroadphase(NULL, &sweep, 0x208, 1);
-        blocked = trackGetIntersect(NULL, probeStart, probeEnd, 1, &hitBuffer, 8);
+        blocked = trackGetIntersect(NULL, probeStart, probeEnd, 1, &hitResults, 8);
         if (blocked == 0) {
-            blocked = trackGetLineIntersect(probeStart, probeEnd, hitBuffer.radii[0], 0, NULL, obj, 1, -1, 0xff, 0);
+            blocked = trackGetLineIntersect(probeStart, probeEnd, collisionRadii[0], 0, NULL, obj, 1, -1, 0xff, 0);
         }
         if (blocked != 0) {
             f32 pushAmount;
-            state->flags = state->flags | PUSHABLE_FLAG_PUSH_NEG_Z;
+            state->flags |= PUSHABLE_FLAG_PUSH_NEG_Z;
             pushAmount = PUSHABLE_ZERO;
             state->pushAmountX = pushAmount;
             state->pushAmountZ = pushAmount;
@@ -762,13 +744,13 @@ int pushable_push(GameObject* obj, GameObject* target, int active, f32 pushX, f3
     if (playerIsDisguised(player) == 0 && state->moveFlags.pushPromptEnabled == 0) {
         blocked = 1;
         if (pushX > PUSHABLE_ZERO) {
-            state->flags = state->flags | PUSHABLE_FLAG_PUSH_POS_X;
+            state->flags |= PUSHABLE_FLAG_PUSH_POS_X;
         } else if (pushX < PUSHABLE_ZERO) {
-            state->flags = state->flags | PUSHABLE_FLAG_PUSH_NEG_X;
+            state->flags |= PUSHABLE_FLAG_PUSH_NEG_X;
         } else if (pushZ > PUSHABLE_ZERO) {
-            state->flags = state->flags | PUSHABLE_FLAG_PUSH_POS_Z;
+            state->flags |= PUSHABLE_FLAG_PUSH_POS_Z;
         } else {
-            state->flags = state->flags | PUSHABLE_FLAG_PUSH_NEG_Z;
+            state->flags |= PUSHABLE_FLAG_PUSH_NEG_Z;
         }
         {
             f32 zero = PUSHABLE_ZERO;
@@ -777,11 +759,11 @@ int pushable_push(GameObject* obj, GameObject* target, int active, f32 pushX, f3
         }
     }
     if (active != 0 && (state->flags & PUSHABLE_FLAG_NO_GROUND_CONTACT) == 0) {
-        state->flags = state->flags | PUSHABLE_FLAG_MOVED;
+        state->flags |= PUSHABLE_FLAG_MOVED;
         state->pushSfxTimer -= 1;
         if (state->pushSfxTimer <= 0) {
             state->pushSfxTimer = randomGetRange(0x28, 0x3c);
-            state->flags = state->flags | PUSHABLE_FLAG_PUSH_SFX_DUE;
+            state->flags |= PUSHABLE_FLAG_PUSH_SFX_DUE;
         }
         if ((state->flags & PUSHABLE_FLAG_PUSH_LOCKED) != 0) {
             f32 zero = PUSHABLE_ZERO;
@@ -860,7 +842,7 @@ int pushable_push(GameObject* obj, GameObject* target, int active, f32 pushX, f3
             if (travelX * travelX + travelZ * travelZ > PUSHABLE_UNIT_SCALE &&
                 (state->flags & PUSHABLE_FLAG_PUSH_SFX_DUE) != 0) {
                 Sfx_PlayFromObject(obj, SFXTRIG_birdymornin11);
-                state->flags = state->flags & ~PUSHABLE_FLAG_PUSH_SFX_DUE;
+                state->flags &= ~PUSHABLE_FLAG_PUSH_SFX_DUE;
             }
         }
     } else {
@@ -961,8 +943,8 @@ void pushable_render(GameObject* obj, int fwdArg2, int fwdArg3, int fwdArg4, int
         }
         }
         {
-            ObjModel* activeModelSlot = obj->anim.modelBanks[obj->anim.bankIndex];
-            activeModelSlot->file->flags = activeModelSlot->file->flags | 2;
+            ObjAnimBank* activeModelSlot = obj->anim.banks[obj->anim.bankIndex];
+            activeModelSlot->animDef->flags |= 2;
         }
         objRenderModelAndHitVolumes(obj, fwdArg2, fwdArg3, fwdArg4, fwdArg5, PUSHABLE_UNIT_SCALE);
     }
@@ -1138,10 +1120,10 @@ void pushable_update(GameObject* obj) {
 
     placement = obj->anim.placement;
     state = obj->extra;
-    state->flags = state->flags & ~PUSHABLE_FLAG_MOVED;
+    state->flags &= ~PUSHABLE_FLAG_MOVED;
     state->moveFlags.activelyPushed = 0;
     if (PUSHABLE_ZERO != obj->anim.velocityY) {
-        state->flags = state->flags | PUSHABLE_FLAG_MOVED;
+        state->flags |= PUSHABLE_FLAG_MOVED;
     }
     if (state->moveFlags.pushPromptEnabled == 0 && playerIsDisguised(Obj_GetPlayerObject()) == 0) {
         obj->anim.resetHitboxFlags |= INTERACT_FLAG_PROMPT_SUPPRESSED;
@@ -1189,7 +1171,7 @@ void pushable_update(GameObject* obj) {
         if (mainGetBit(GAMEBIT_PushableRelated0272) != 0) {
             Obj_RemoveFromUpdateList(obj);
             ObjHits_DisableObject(obj);
-            obj->anim.flags = obj->anim.flags | OBJANIM_FLAG_HIDDEN;
+            obj->anim.flags |= OBJANIM_FLAG_HIDDEN;
         }
         break;
     }
@@ -1229,7 +1211,7 @@ void pushable_init(GameObject* obj, PushableObjectDef* setup) {
     model = activeModel->file;
     state->unkB0 = ObjAnim_ReadPlacementS32(&obj->anim, &setup->unk1C);
     state->scale = (f32)ObjAnim_ReadPlacementU16(&obj->anim, &setup->scaleRaw) / PUSHABLE_SCALE_DENOM;
-    state->scale = state->scale * obj->anim.modelInstance->rootMotionScaleBase;
+    state->scale *= obj->anim.modelInstance->rootMotionScaleBase;
     state->cullDistance = state->scale * (f32)modelFileHeaderGetCullDistance(model) + PUSHABLE_MIN_GROUND_CLEARANCE;
     {
         f32 z0 = PUSHABLE_ZERO;
@@ -1339,7 +1321,7 @@ void pushable_init(GameObject* obj, PushableObjectDef* setup) {
         break;
     case PUSHABLE_SEQ_ID_DIM_PUSH_BLOCK:
         if (gameBit > PUSHABLE_NO_GAME_BIT && mainGetBit(gameBit) != 0) {
-            state->flags = state->flags | (PUSHABLE_FLAG_RESTORED | PUSHABLE_FLAG_PUSH_LOCKED);
+            state->flags |= (PUSHABLE_FLAG_RESTORED | PUSHABLE_FLAG_PUSH_LOCKED);
             obj->anim.resetHitboxFlags |= INTERACT_FLAG_DISABLED;
             pushable_savePos(obj);
         }
@@ -1347,22 +1329,21 @@ void pushable_init(GameObject* obj, PushableObjectDef* setup) {
         break;
     default:
         if (gameBit > PUSHABLE_NO_GAME_BIT && mainGetBit(gameBit) != 0) {
-            state->flags = state->flags | PUSHABLE_FLAG_RESTORED;
+            state->flags |= PUSHABLE_FLAG_RESTORED;
         }
         break;
     }
     {
         ObjModelState* modelState = obj->anim.modelState;
         if (modelState != NULL) {
-            modelState->flags |=
-                OBJ_MODEL_STATE_UNREAD_0800 | OBJ_MODEL_STATE_UNREAD_0200 | OBJ_MODEL_STATE_UNREAD_0010;
+            modelState->flags |= 0xA10;
             obj->anim.modelState->shadowTintA = 0x60;
             obj->anim.modelState->shadowTintB = 0x40;
         }
     }
-    state->flags = state->flags | PUSHABLE_FLAG_INITIALIZED;
+    state->flags |= PUSHABLE_FLAG_INITIALIZED;
     if (arrayIndexOf(gPushableSavedIdents, gPushableSavedIdentCount, setup->base.ident) != -1) {
-        state->flags = state->flags | PUSHABLE_FLAG_RESTORED;
+        state->flags |= PUSHABLE_FLAG_RESTORED;
         arrayRemoveUnordered(gPushableSavedIdents, &gPushableSavedIdentCount, setup->base.ident);
     }
 }

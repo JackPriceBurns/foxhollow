@@ -19,6 +19,7 @@
 #include "main/audio/stream.h"
 #include "musyx/endian.h"
 
+#define AUDIO_DSP_VOICE_COUNT 48
 
 const MusicSeqStartParams gMusicSeqStartParamsDefault = {4,   {0xFFFFFFFF, 0xFFFFFFFF}, 0x100, {0, 0x7F}, 0, NULL, 0,
                                                          NULL};
@@ -609,7 +610,7 @@ int audioInit(void) {
         gAudioInitStarted = 1;
         gAudioPendingLoadFlags = 0;
         gAudioCompletedLoadFlags = 0;
-        testAndSet_onlyUseHeap3(1);
+        mmSetForceHeap3Only(1);
         if (gAudioHardwareInitialized) {
             return 1;
         }
@@ -620,7 +621,7 @@ int audioInit(void) {
         AISetDSPSampleRate(0);
         sndSetHooks(&hooks);
         fhMusyxConfigure();
-        sndInit(0x30, 0x30, 0x18, 1, 1, 0x1000000);
+        sndInit(AUDIO_DSP_VOICE_COUNT, 0x30, 0x18, 1, 1, 0x1000000);
         fhMusyxStartOutput();
         sndSetMaxVoices(0x30, 0x18);
         if (OSGetSoundMode() == 0) {
@@ -650,7 +651,7 @@ int audioInit(void) {
         Sfx_InitObjectChannels();
         AudioStream_Init();
         audioLoadTriggerData();
-        testAndSet_onlyUseHeap3(1);
+        mmSetForceHeap3Only(1);
         gAudioPendingLoadFlags |= AUDIO_LOAD_M_POOL;
         gAudioStarfoxMPoolDataHandle = loadFileByPathAsync("/audio/starfoxm.poo", NULL, 0, poolDataMLoadedCallback);
         gAudioPendingLoadFlags |= AUDIO_LOAD_M_PROJECT;
@@ -659,7 +660,7 @@ int audioInit(void) {
         gAudioPendingLoadFlags |= AUDIO_LOAD_M_SAMPLE_DIR;
         gAudioStarfoxMSampleDirectoryHandle =
             loadFileByPathAsync("/audio/starfoxm.sdi", NULL, 0, sampleDirectoryMLoadedCallback);
-        testAndSet_onlyUseHeap3(0);
+        mmSetForceHeap3Only(0);
         gAudioPendingLoadFlags |= AUDIO_LOAD_M_SAMPLE_BUF;
         gAudioStarfoxMSampleBufferHandle =
             loadFileByPathAsync("/audio/starfoxm.sam", NULL, 0, sampleBufferMLoadedCallback);
@@ -667,7 +668,7 @@ int audioInit(void) {
             gAudioStarfoxMSampleDirectoryHandle == NULL || gAudioStarfoxMSampleBufferHandle == NULL) {
             return 0xff;
         }
-        testAndSet_onlyUseHeap3(0);
+        mmSetForceHeap3Only(0);
     }
     if (!gAudioMusicGroupReady && (gAudioCompletedLoadFlags & AUDIO_LOAD_M_POOL) &&
         (gAudioCompletedLoadFlags & AUDIO_LOAD_M_PROJECT) && (gAudioCompletedLoadFlags & AUDIO_LOAD_M_POOL) &&
@@ -678,7 +679,7 @@ int audioInit(void) {
         mm_free(gAudioStarfoxMSampleBufferHandle);
         mmSetFreeDelay(delay);
         gAudioMusicGroupReady = 1;
-        testAndSet_onlyUseHeap3(1);
+        mmSetForceHeap3Only(1);
         gAudioPendingLoadFlags |= AUDIO_LOAD_S_POOL;
         gAudioStarfoxSPoolDataHandle = loadFileByPathAsync("/audio/starfoxs.poo", NULL, 0, poolDataSLoadedCallback);
         gAudioPendingLoadFlags |= AUDIO_LOAD_S_PROJECT;
@@ -687,7 +688,7 @@ int audioInit(void) {
         gAudioPendingLoadFlags |= AUDIO_LOAD_S_SAMPLE_DIR;
         gAudioStarfoxSSampleDirectoryHandle =
             loadFileByPathAsync("/audio/starfoxs.sdi", NULL, 0, sampleDirectorySLoadedCallback);
-        testAndSet_onlyUseHeap3(0);
+        mmSetForceHeap3Only(0);
         gAudioPendingLoadFlags |= AUDIO_LOAD_S_SAMPLE_BUF;
         gAudioStarfoxSSampleBufferHandle =
             loadFileByPathAsync("/audio/starfoxs.sam", NULL, 0, sampleBufferSLoadedCallback);
@@ -1043,9 +1044,9 @@ u8 musicInitMidiWad(void) {
         gMusicChannelCounterA = 1;
         gMusicChannelCounterB = 1;
         gAudioPendingLoadFlags |= AUDIO_LOAD_MIDI_WAD;
-        saved = testAndSet_onlyUseHeap3(0) & 0xff;
+        saved = mmSetForceHeap3Only(0) & 0xff;
         gMidiWadFileData = loadFileByPathAsync(sMidiWadPath, &gMidiWadLoadedSize, 0, MIDIWADLoadedCallback);
-        testAndSet_onlyUseHeap3(saved);
+        mmSetForceHeap3Only(saved);
     }
     if (gAudioCompletedLoadFlags & AUDIO_LOAD_MIDI_WAD) {
         size = gMidiWadLoadedSize;

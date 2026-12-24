@@ -3,7 +3,7 @@
  */
 #include "main/dll/dll_0053_cameramodecloudrunner.h"
 
-#include "dolphin/math.h"
+#include "MSL_C/PPCEABI/bare/H/math_api.h"
 #include "game/objects/object.h"
 #include "main/dll/DR/dll_0258_drcloudrunner.h"
 #include "main/dll/player.h"
@@ -26,7 +26,7 @@ void CameraModeCloudRunner_free(void) {
 }
 
 void CameraModeCloudRunner_update(CameraObject* camera) {
-    GameObject* target = (GameObject*)camera->anim.targetObj;
+    GameObject* target = (GameObject*)camera->focusObject;
     GameObject* focus;
     s16 targetYaw;
     s16 targetPitch;
@@ -74,7 +74,7 @@ void CameraModeCloudRunner_update(CameraObject* camera) {
         targetYaw = targetYaw - 0xffff;
     }
     if (targetYaw < -0x8000) {
-        targetYaw = targetYaw + 0xffff;
+        targetYaw += 0xffff;
     }
     camera->anim.rotX += targetYaw;
 
@@ -83,7 +83,7 @@ void CameraModeCloudRunner_update(CameraObject* camera) {
         targetPitch = targetPitch - 0xffff;
     }
     if (targetPitch < -0x8000) {
-        targetPitch = targetPitch + 0xffff;
+        targetPitch += 0xffff;
     }
     camera->anim.rotY += targetPitch;
 
@@ -97,7 +97,7 @@ void CameraModeCloudRunner_update(CameraObject* camera) {
     yOffset = radius * pitchVerticalScale;
     horizontalRadius = radius * pitchHorizontalScale;
     xOffset = horizontalRadius * yawZ;
-    horizontalRadius = horizontalRadius * yawX;
+    horizontalRadius *= yawX;
     camera->anim.worldPosX = focusX + xOffset;
     camera->anim.worldPosY = focusY + yOffset;
     camera->anim.worldPosZ = focusZ + horizontalRadius;
@@ -107,7 +107,7 @@ void CameraModeCloudRunner_update(CameraObject* camera) {
 }
 
 void CameraModeCloudRunner_init(CameraObject* camera, int fallbackRadius, CameraModeCloudRunnerInitParams* params) {
-    GameObject* targetObj = camera->anim.targetObj;
+    GameObject* targetObj = camera->focusObject;
 
     if (gCameraModeCloudRunnerState == NULL) {
         gCameraModeCloudRunnerState = (CameraModeCloudRunnerState*)mmAlloc(sizeof(CameraModeCloudRunnerState), 15, 0);
@@ -130,7 +130,7 @@ void CameraModeCloudRunner_init(CameraObject* camera, int fallbackRadius, Camera
     getAngle(camera->anim.worldPosX - gCameraModeCloudRunnerState->focusX,
              camera->anim.worldPosZ - gCameraModeCloudRunnerState->focusZ);
     {
-        GameObject* target = (GameObject*)camera->anim.targetObj;
+        GameObject* target = (GameObject*)camera->focusObject;
         f32* state = (f32*)gCameraModeCloudRunnerState;
         getAngle(target->anim.worldPosX - state[0], target->anim.worldPosZ - state[2]);
     }

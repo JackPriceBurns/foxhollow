@@ -2,7 +2,7 @@
 #define DLLS_OBJECTS_210_H_
 
 #include "dlls/object_descriptor.h"
-#include "main/dll/curves_collision_state.h"
+#include "main/dll/obj_collision_state.h"
 #include "game/objects/object_fwd.h"
 #include "game/objects/object_setup.h"
 
@@ -49,11 +49,14 @@ typedef struct TumbleweedPlacement {
 } TumbleweedPlacement;
 
 typedef struct TumbleweedState {
-    CurvesCollisionState pathState; /* 0x000 */
+    ObjCollisionState pathState;    /* 0x000 */
     u16 distToTarget;               /* 0x268 */
     u16 triggerRange;               /* 0x26A */
     f32 targetScale;                /* 0x26C */
-    f32 phaseValue;
+    union {
+        f32 growRate;     /* 0x270 */
+        f32 despawnTimer; /* 0x270 */
+    };
     u8 pad274[4];          /* 0x274 */
     u8 phase;              /* 0x278 */
     u8 variant;            /* 0x279 */
@@ -97,7 +100,7 @@ STATIC_ASSERT(sizeof(TumbleweedPlacement) == 0x20);
 STATIC_ASSERT(offsetof(TumbleweedState, distToTarget) == 0x268);
 STATIC_ASSERT(offsetof(TumbleweedState, triggerRange) == 0x26A);
 STATIC_ASSERT(offsetof(TumbleweedState, targetScale) == 0x26C);
-STATIC_ASSERT(offsetof(TumbleweedState, phaseValue) == 0x270);
+STATIC_ASSERT(offsetof(TumbleweedState, growRate) == 0x270);
 STATIC_ASSERT(offsetof(TumbleweedState, phase) == 0x278);
 STATIC_ASSERT(offsetof(TumbleweedState, variant) == 0x279);
 STATIC_ASSERT(offsetof(TumbleweedState, flags) == 0x27A);
@@ -115,6 +118,14 @@ STATIC_ASSERT(offsetof(TumbleweedState, pickupMsgValue) == 0x29A);
 STATIC_ASSERT(offsetof(TumbleweedState, unk29C) == 0x29C);
 STATIC_ASSERT(offsetof(TumbleweedState, phaseTimer) == 0x2A0);
 STATIC_ASSERT(sizeof(TumbleweedState) == 0x2A4);
+
+STATIC_ASSERT(offsetof(TumbleweedInterface, getPhase) == 0x20);
+STATIC_ASSERT(offsetof(TumbleweedInterface, setHome) == 0x24);
+STATIC_ASSERT(offsetof(TumbleweedInterface, fall) == 0x28);
+STATIC_ASSERT(offsetof(TumbleweedInterface, gravitateToPoint) == 0x2C);
+STATIC_ASSERT(offsetof(TumbleweedInterface, isGravitating) == 0x30);
+STATIC_ASSERT(offsetof(TumbleweedInterface, setPlayer) == 0x34);
+STATIC_ASSERT(sizeof(TumbleweedInterface) == 0x38);
 
 void tumbleweed_updateRollingMotion(GameObject* obj, TumbleweedState* state);
 void tumbleweed_setPlayer(GameObject* obj, GameObject* target);

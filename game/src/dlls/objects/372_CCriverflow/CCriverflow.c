@@ -1,9 +1,12 @@
 #include "dlls/objects/372_CCriverflow.h"
+
 #include "game/objects/object.h"
 #include "main/gamebits.h"
 #include "main/objtype.h"
 
-#define CC_RIVER_FLOW_OBJECT_GROUP 0x14
+#define CC_RIVER_FLOW_DEFAULT_CURRENT_FLAGS     0xFF
+#define CC_RIVER_FLOW_RADIUS_SCALE_DIVISOR      512.0f
+#define CC_RIVER_FLOW_MINIMUM_ROOT_MOTION_SCALE 0.01f
 
 int ccRiverFlow_getExtraSize(void) {
     return sizeof(CCRiverFlowState);
@@ -21,24 +24,23 @@ void ccRiverFlow_render(void) {
 }
 
 void ccRiverFlow_update(GameObject* obj) {
+    u32 isGameBitSet;
+    CCRiverFlowPlacement* placement;
+    CCRiverFlowState* state;
 
-    CCRiverFlowPlacement* placement = (CCRiverFlowPlacement*)obj->anim.placementData;
-    if (ObjAnim_ReadPlacementS16(&obj->anim, &placement->gameBit) == -1) {
-        return;
-    }
-
-    CCRiverFlowState* state = obj->extra;
-    if (mainGetBit(ObjAnim_ReadPlacementS16(&obj->anim, &placement->gameBit)) != 0) {
-        if (state->active != 0) {
-            state->active = 0;
-            objFreeObjectType(obj, CC_RIVER_FLOW_OBJECT_GROUP);
+    placement = (CCRiverFlowPlacement*)obj->anim.placementData;
+    if (ObjAnim_ReadPlacementS16(&obj->anim, &placement->gameBit) != -1) {
+        state = obj->extra;
+        isGameBitSet = mainGetBit((int)ObjAnim_ReadPlacementS16(&obj->anim, &placement->gameBit));
+        if (isGameBitSet != 0) {
+            if (state->active != 0) {
+                state->active = 0;
+                objFreeObjectType(obj, CC_RIVER_FLOW_OBJECT_GROUP);
+            }
+        } else if (state->active == 0) {
+            state->active = 1;
+            objAddObjectType(obj, CC_RIVER_FLOW_OBJECT_GROUP);
         }
-        return;
-    }
-
-    if (state->active == 0) {
-        state->active = 1;
-        objAddObjectType(obj, CC_RIVER_FLOW_OBJECT_GROUP);
     }
 }
 
@@ -50,12 +52,13 @@ void ccRiverFlow_init(GameObject* obj, CCRiverFlowPlacement* placement) {
 
     obj->anim.rotX = placement->angle << 8;
     obj->anim.rootMotionScale = obj->anim.modelInstance->rootMotionScaleBase;
-    obj->anim.rootMotionScale += placement->heightOffset / 512.0f;
-    if (obj->anim.rootMotionScale < 0.01f) {
-        obj->anim.rootMotionScale = 0.01f;
+    obj->anim.rootMotionScale =
+        (f32)(u32)placement->currentRadius / CC_RIVER_FLOW_RADIUS_SCALE_DIVISOR + obj->anim.rootMotionScale;
+    if (obj->anim.rootMotionScale < CC_RIVER_FLOW_MINIMUM_ROOT_MOTION_SCALE) {
+        obj->anim.rootMotionScale = CC_RIVER_FLOW_MINIMUM_ROOT_MOTION_SCALE;
     }
-    if (placement->speed == 0) {
-        placement->speed = 255;
+    if (placement->currentFlags == 0) {
+        placement->currentFlags = CC_RIVER_FLOW_DEFAULT_CURRENT_FLAGS;
     }
 }
 

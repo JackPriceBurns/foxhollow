@@ -109,7 +109,7 @@ void SB_KyteCage_hitDetect(void) {
 void SB_KyteCage_update(GameObject* obj) {
     SBKyteCageState* state = obj->extra;
 
-    obj->anim.resetHitboxFlags = obj->anim.resetHitboxFlags & ~INTERACT_FLAG_DISABLED;
+    obj->anim.resetHitboxFlags &= ~INTERACT_FLAG_DISABLED;
     if (state->kyte == NULL) {
         GameObject** objects;
         int count;
@@ -128,7 +128,7 @@ void SB_KyteCage_update(GameObject* obj) {
         if (mainGetBit(GAMEBIT_LearnedToSpeak) == 0) {
             buttonDisable(0, PAD_BUTTON_A);
             (*gObjectTriggerInterface)->setRunSequenceWorldSpace((uintptr_t)obj, 0);
-            (*gObjectTriggerInterface)->runSequence(SB_KYTECAGE_TRIGGER_OPEN, (void*)obj, -1);
+            (*gObjectTriggerInterface)->runSequence(SB_KYTECAGE_TRIGGER_OPEN, obj, -1);
             mainSetBits(GAMEBIT_LearnedToSpeak, 1);
             return;
         }
@@ -137,9 +137,9 @@ void SB_KyteCage_update(GameObject* obj) {
         buttonDisable(0, PAD_BUTTON_A);
         (*gObjectTriggerInterface)->setRunSequenceWorldSpace((uintptr_t)obj, 0);
         if (state->releaseStage != 0) {
-            (*gObjectTriggerInterface)->runSequence(SB_KYTECAGE_TRIGGER_RELEASE_B, (void*)obj, -1);
+            (*gObjectTriggerInterface)->runSequence(SB_KYTECAGE_TRIGGER_RELEASE_B, obj, -1);
         } else {
-            (*gObjectTriggerInterface)->runSequence(SB_KYTECAGE_TRIGGER_RELEASE_A, (void*)obj, -1);
+            (*gObjectTriggerInterface)->runSequence(SB_KYTECAGE_TRIGGER_RELEASE_A, obj, -1);
             state->releaseStage = 1;
         }
     }

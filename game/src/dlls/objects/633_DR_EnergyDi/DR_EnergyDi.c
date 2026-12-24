@@ -48,7 +48,7 @@ void DR_EnergyDisc_update(GameObject* obj) {
 
         ObjTextureRuntimeSlot* texture = objFindTexture(obj, 0, 0);
         if (texture != NULL) {
-            texture->textureId = 0x100;
+            texture->frameFixed = 0x100;
         }
 
         texture = objFindTexture(obj, 0, 0);
@@ -74,13 +74,13 @@ void DR_EnergyDisc_init(GameObject* obj, DrenergydiscPlacement* setup) {
         Sfx_PlayFromObject(obj, SFXTRIG_id_30c);
         texture = objFindTexture(obj, 0, 0);
         if (texture != NULL) {
-            texture->textureId = 0x100;
+            texture->frameFixed = 0x100;
         }
     } else {
         state->activated = 0;
         texture = objFindTexture(obj, 0, 0);
         if (texture != NULL) {
-            texture->textureId = 0;
+            texture->frameFixed = 0;
         }
     }
     obj->objectFlags |= OBJECT_OBJFLAG_HIDDEN | OBJECT_OBJFLAG_HITDETECT_DISABLED;

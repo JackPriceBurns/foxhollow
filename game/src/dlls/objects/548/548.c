@@ -127,24 +127,24 @@ static void spellStoneUse_release(void) {
 static void spellStoneUse_initialise(void) {
 }
 
-OBJECT_INIT_ADAPTER(gSpellStoneUseObjDescriptorInitAdapter, spellStoneUse_init, obj, placement)
-OBJECT_FREE_ADAPTER(gSpellStoneUseObjDescriptorFreeAdapter, spellStoneUse_free)
-OBJECT_TYPE_ID_ADAPTER(gSpellStoneUseObjDescriptorTypeIdAdapter, spellStoneUse_getObjectTypeId)
-OBJECT_EXTRA_SIZE_ADAPTER(gSpellStoneUseObjDescriptorExtraSizeAdapter, spellStoneUse_getExtraSize)
+OBJECT_INIT_ADAPTER(gDll224ObjDescriptorInitAdapter, spellStoneUse_init, obj, placement)
+OBJECT_FREE_ADAPTER(gDll224ObjDescriptorFreeAdapter, spellStoneUse_free)
+OBJECT_TYPE_ID_ADAPTER(gDll224ObjDescriptorTypeIdAdapter, spellStoneUse_getObjectTypeId)
+OBJECT_EXTRA_SIZE_ADAPTER(gDll224ObjDescriptorExtraSizeAdapter, spellStoneUse_getExtraSize)
 
-RESOURCE_ACQUIRE_ADAPTER(gSpellStoneUseObjDescriptorAcquire, spellStoneUse_initialise)
+RESOURCE_ACQUIRE_ADAPTER(gDll224ObjDescriptorAcquire, spellStoneUse_initialise)
 
-ObjectDescriptor gSpellStoneUseObjDescriptor = {
+ObjectDescriptor gDll224ObjDescriptor = {
     .header = {
         .metadata = { 0, 0, 0, OBJECT_DESCRIPTOR_FLAGS_10_SLOTS },
-        .acquire = gSpellStoneUseObjDescriptorAcquire,
+        .acquire = gDll224ObjDescriptorAcquire,
         .release = spellStoneUse_release,
     },
-    .init = gSpellStoneUseObjDescriptorInitAdapter,
+    .init = gDll224ObjDescriptorInitAdapter,
     .update = spellStoneUse_update,
     .hitDetect = spellStoneUse_hitDetect,
     .render = spellStoneUse_render,
-    .free = gSpellStoneUseObjDescriptorFreeAdapter,
-    .getObjectTypeId = gSpellStoneUseObjDescriptorTypeIdAdapter,
-    .getExtraSize = gSpellStoneUseObjDescriptorExtraSizeAdapter,
-};;
+    .free = gDll224ObjDescriptorFreeAdapter,
+    .getObjectTypeId = gDll224ObjDescriptorTypeIdAdapter,
+    .getExtraSize = gDll224ObjDescriptorExtraSizeAdapter,
+};

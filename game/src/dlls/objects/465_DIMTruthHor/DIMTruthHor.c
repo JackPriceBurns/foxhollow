@@ -8,7 +8,7 @@
 
 #include "main/audio/sfx.h"
 #include "main/audio/sfx_trigger_ids.h"
-#include "main/dll/dll_00C4_tricky.h"
+#include "dlls/objects/196_Tricky.h"
 #include "main/dll/partfx_interface.h"
 #include "main/frame_timing.h"
 #include "main/gamebits.h"
@@ -62,7 +62,8 @@ void dimtruthhornice_update(GameObject* obj) {
 
             if (tricky != NULL) {
                 if ((obj->anim.resetHitboxFlags & INTERACT_FLAG_IN_RANGE) != 0) {
-                    TRICKY_INTERFACE(tricky)->sideCommandEnable((GameObject*)tricky, obj, 1, 4);
+                    TRICKY_INTERFACE(tricky)->sideCommandEnable((GameObject*)tricky, obj, TRICKY_COMMAND_KIND_PRIORITY,
+                                                               TRICKY_COMMAND_TYPE_FLAME);
                 }
                 obj->anim.resetHitboxFlags &= ~INTERACT_FLAG_DISABLED;
             }
@@ -71,7 +72,7 @@ void dimtruthhornice_update(GameObject* obj) {
     case DIM_TRUTH_HORN_ICE_PHASE_SHATTERING: {
         PartFxSpawnParams spawnParams;
 
-        state->timer = state->timer + timeDelta;
+        state->timer += timeDelta;
         if (state->timer > DIM_TRUTH_HORN_ICE_SHATTER_DELAY) {
             int particleCount;
 
@@ -89,8 +90,8 @@ void dimtruthhornice_update(GameObject* obj) {
                     DIM_TRUTH_HORN_ICE_PARTICLE_OFFSET_SCALE *
                     (f32)(int)randomGetRange(DIM_TRUTH_HORN_ICE_PARTICLE_XZ_MIN, DIM_TRUTH_HORN_ICE_PARTICLE_XZ_MAX);
                 spawnParams.scale = DIM_TRUTH_HORN_ICE_PARTICLE_SCALE;
-                (*gPartfxInterface)->spawnObject(obj, DIM_TRUTH_HORN_ICE_PARTICLE_EFFECT_A, &spawnParams, 2, -1, NULL);
-                (*gPartfxInterface)->spawnObject(obj, DIM_TRUTH_HORN_ICE_PARTICLE_EFFECT_B, &spawnParams, 2, -1, NULL);
+                (*gPartfxInterface)->spawnEffect(obj, DIM_TRUTH_HORN_ICE_PARTICLE_EFFECT_A, &spawnParams, 2, -1, NULL);
+                (*gPartfxInterface)->spawnEffect(obj, DIM_TRUTH_HORN_ICE_PARTICLE_EFFECT_B, &spawnParams, 2, -1, NULL);
             }
         }
         spawnParams.posX =
@@ -103,7 +104,7 @@ void dimtruthhornice_update(GameObject* obj) {
             DIM_TRUTH_HORN_ICE_PARTICLE_OFFSET_SCALE *
             (f32)(int)randomGetRange(DIM_TRUTH_HORN_ICE_PARTICLE_XZ_MIN, DIM_TRUTH_HORN_ICE_PARTICLE_XZ_MAX);
         spawnParams.scale = DIM_TRUTH_HORN_ICE_PARTICLE_SCALE;
-        (*gPartfxInterface)->spawnObject(obj, DIM_TRUTH_HORN_ICE_PARTICLE_EFFECT_B, &spawnParams, 2, -1, NULL);
+        (*gPartfxInterface)->spawnEffect(obj, DIM_TRUTH_HORN_ICE_PARTICLE_EFFECT_B, &spawnParams, 2, -1, NULL);
         break;
     }
     case DIM_TRUTH_HORN_ICE_PHASE_SHATTERED:

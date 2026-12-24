@@ -40,27 +40,29 @@ int dll_CB_stateHandler5(GameObject* obj, GroundBaddieState* state) {
 
     objectState = obj->extra;
     if (state->baddie.targetObj != NULL) {
-        (*gPlayerInterface)->setState(obj, state, 1);
+        (*gPlayerInterface)->setState(obj, &state->baddie, 1);
         routePath = &objectState->routeNav;
         neutralInput = 0.0f;
         state->baddie.moveInputX = neutralInput;
         state->baddie.moveInputZ = neutralInput;
-        memcpy(routePath, &obj->anim.localPosX, sizeof(routePath->destPos));
-        memcpy((void*)objectState->routeNav.curPos, &((GameObject*)state->baddie.targetObj)->anim.localPosX,
-               sizeof(routePath->curPos));
+        memcpy(routePath, &obj->anim.localPosX, sizeof(routePath->startPos));
+        memcpy((void*)objectState->routeNav.goalPos, &((GameObject*)state->baddie.targetObj)->anim.localPosX,
+               sizeof(routePath->goalPos));
         voxmaps_updateRoutePath(&objectState->routeNav, &objectState->routeState);
         if (state->baddie.targetDistance < 50.0f && objectState->subMode == DLL_CB_SUBMODE_TARGET) {
             return 5;
         }
-        if (routePath->flag25 == 0) {
+        if (routePath->useDirectSteering == 0) {
             (*gPlayerInterface)
-                ->moveTowardPoint(obj, state, routePath->tgtPos[0], routePath->tgtPos[2], 0.0f, 0.0f, 60.0f);
+                ->moveTowardPoint(obj, &state->baddie, routePath->waypointPos[0], routePath->waypointPos[2], 0.0f, 0.0f,
+                                  60.0f);
         } else {
             (*gPlayerInterface)
-                ->moveTowardPoint(obj, state, routePath->tgtPos[0], routePath->tgtPos[2], 15.0f, 30.0f, 60.0f);
+                ->moveTowardPoint(obj, &state->baddie, routePath->waypointPos[0], routePath->waypointPos[2], 15.0f,
+                                  30.0f, 60.0f);
         }
     } else {
-        (*gPlayerInterface)->setState(obj, state, 0);
+        (*gPlayerInterface)->setState(obj, &state->baddie, 0);
         state->baddie.moveDone = 0;
     }
     return 0;
@@ -70,7 +72,7 @@ int dll_CB_stateHandler4(GameObject* obj, GroundBaddieState* state) {
     if (state->baddie.moveJustStartedB != 0) {
         f32 initialVelocity;
 
-        (*gPlayerInterface)->setState(obj, state, 0);
+        (*gPlayerInterface)->setState(obj, &state->baddie, 0);
         initialVelocity = 5.0f;
         obj->anim.velocityY = initialVelocity;
         state->baddie.animSpeedA = initialVelocity;
@@ -87,9 +89,9 @@ int dll_CB_stateHandler4(GameObject* obj, GroundBaddieState* state) {
     {
         f32 slowdownDivisor = 1.1f;
 
-        obj->anim.velocityY = obj->anim.velocityY / slowdownDivisor;
-        state->baddie.animSpeedA = state->baddie.animSpeedA / slowdownDivisor;
-        state->baddie.animSpeedC = state->baddie.animSpeedC / slowdownDivisor;
+        obj->anim.velocityY /= slowdownDivisor;
+        state->baddie.animSpeedA /= slowdownDivisor;
+        state->baddie.animSpeedC /= slowdownDivisor;
     }
     return 0;
 }
@@ -107,7 +109,7 @@ int dll_CB_stateHandler2(GameObject* obj, GroundBaddieState* state) {
     ObjHitsPriorityState* hitState;
 
     if (state->baddie.moveJustStartedB != 0) {
-        (*gPlayerInterface)->setState(obj, state, 3);
+        (*gPlayerInterface)->setState(obj, &state->baddie, 3);
         state->baddie.targetObj = NULL;
         state->baddie.physicsActive = 0;
         state->baddie.hasTarget = 0;
@@ -199,11 +201,11 @@ int dll_CB_moveHandler0(GameObject* obj, GroundBaddieState* state, f32 timeDelta
     state->baddie.physicsActive = 1;
     obj->anim.rotZ = state->baddie.spawnRotZ;
     obj->anim.rotY = state->baddie.spawnRotY;
-    (*gPlayerInterface)->rotateTowardTarget(obj, state, timeDelta, 5);
+    (*gPlayerInterface)->rotateTowardTarget(obj, &state->baddie, timeDelta, 5);
     return 0;
 }
 
-const f32 gDllCBDefaultAnimSpeed[1] = {0.1f};
+const f32 gDllCBDefaultAnimSpeed[] = {0.1f};
 
 void dll_CB_seekAndUpdate(GameObject* obj, ObjSeqState* sequenceState, GroundBaddieState* objectState,
                           GroundBaddieState* state) {
@@ -227,7 +229,7 @@ void dll_CB_seekAndUpdate(GameObject* obj, ObjSeqState* sequenceState, GroundBad
     (*gBaddieControlInterface)->updateGravity(obj, state, 0.17f, 1);
     objectState->savedPendingParentObj = obj->pendingParentObj;
     obj->pendingParentObj = NULL;
-    (*gPlayerInterface)->update(obj, state, timeDelta, timeDelta, gDllCBMoveHandlers, gDllCBStateHandlers);
+    (*gPlayerInterface)->update(obj, &state->baddie, timeDelta, timeDelta, gDllCBMoveHandlers, gDllCBStateHandlers);
     obj->pendingParentObj = objectState->savedPendingParentObj;
 }
 
@@ -291,7 +293,7 @@ int dll_CB_seqFn(GameObject* obj, int unused, ObjSeqState* sequenceState) {
             dll_CB_seekAndUpdate(obj, sequenceState, state, state);
             if (state->subMode == DLL_CB_SUBMODE_SEQUENCE) {
                 state->baddie.substate = 5;
-                (*gPlayerInterface)->update(obj, state, 1.0f, 1.0f, gDllCBMoveHandlers, gDllCBStateHandlers);
+                (*gPlayerInterface)->update(obj, &state->baddie, 1.0f, 1.0f, gDllCBMoveHandlers, gDllCBStateHandlers);
                 sequenceState->movementState = 0;
             }
             break;
@@ -305,7 +307,7 @@ int dll_CB_seqFn(GameObject* obj, int unused, ObjSeqState* sequenceState) {
         case DLL_CB_SUBMODE_CURVE:
         default:
             sequenceState->flags = -1;
-            sequenceState->flags &= ~OBJSEQ_CONTROL_RESTART_AT_SAVED_FRAME;
+            sequenceState->flags &= ~OBJSEQ_FLAG_TEXTURE_ANIM_TRACKS;
             path = (RomCurveWalker*)state->path;
             if ((state->flags400 & BADDIE_FLAG400_PATH_ACTIVE) != 0) {
                 if ((Curve_AdvanceAlongPath((Curve*)path, state->baddie.animSpeedA) != 0 || path->curve.idx != 0) &&
@@ -377,7 +379,7 @@ void dll_CB_render(GameObject* obj, int fwdArg2, int fwdArg3, int fwdArg4, int f
 void dll_CB_hitDetect(GameObject* obj) {
     GroundBaddieState* state = obj->extra;
 
-    (*gPlayerInterface)->updateVelocityState(obj, state, gDllCBMoveHandlers);
+    (*gPlayerInterface)->updateVelocityState(obj, &state->baddie, gDllCBMoveHandlers);
 }
 
 void dll_CB_update(GameObject* obj) {
@@ -400,7 +402,7 @@ void dll_CB_update(GameObject* obj) {
     if ((state->flags400 & DLL_CB_FLAG400_PENDING_HIT_REACTION) != 0) {
         (*gBaddieControlInterface)
             ->startHitReaction(obj, state, &state->routeNav, state->gameBitB, &state->subMode, 0, 0, 0, 1);
-        state->flags400 = state->flags400 & ~DLL_CB_FLAG400_PENDING_HIT_REACTION;
+        state->flags400 &= ~DLL_CB_FLAG400_PENDING_HIT_REACTION;
     }
     if ((*gBaddieControlInterface)->isObjectValid(obj, state, 1) == 0) {
         return;
@@ -412,7 +414,7 @@ void dll_CB_update(GameObject* obj) {
     }
     if (Curve_AdvanceAlongPath((Curve*)path, state->baddie.animSpeedA) != 0 || path->curve.idx != 0) {
         if ((*gRomCurveInterface)->goNextPoint(path) != 0) {
-            state->flags400 = state->flags400 & ~BADDIE_FLAG400_PATH_ACTIVE;
+            state->flags400 &= ~BADDIE_FLAG400_PATH_ACTIVE;
         }
     }
     state->baddie.animSpeedA = gDllCBDefaultAnimSpeed[0];
@@ -440,7 +442,7 @@ void dll_CB_init(GameObject* obj, DllCBPlacement* placement, int flags) {
     obj->anim.rotZ = (s16)(placement->rotZ << 8);
     (*gBaddieControlInterface)->initGroundBaddie(obj, (u8*)placement, (u8*)state, 4, 6, 0x82, initFlags, 20.0f);
     obj->animEventCallback = dll_CB_seqFn;
-    (*gPlayerInterface)->setState(obj, state, 0);
+    (*gPlayerInterface)->setState(obj, &state->baddie, 0);
     state->baddie.substate = 0;
     if (state->aggroRange < 0x32) {
         state->aggroRange = 0x32;

@@ -21,12 +21,12 @@ int DIMbosscrackpar_SeqFn(GameObject* obj) {
     }
 
     (*gPartfxInterface)
-        ->spawnObject(obj,
+        ->spawnEffect(obj,
                       ObjAnim_ReadPlacementS16(&obj->anim, &placement->particleEffectOffset) +
                           DIMBOSSCRACKPAR_BASE_PARTICLE_ID,
                       NULL, 2, -1, NULL);
 
-    (*gPartfxInterface)->spawnObject(obj, DIMBOSSCRACKPAR_GLOW_PARTICLE_ID, NULL, 2, -1, NULL);
+    (*gPartfxInterface)->spawnEffect(obj, DIMBOSSCRACKPAR_GLOW_PARTICLE_ID, NULL, 2, -1, NULL);
     return 0;
 }
 
@@ -39,7 +39,7 @@ int DIMbosscrackpar_getObjectTypeId(void) {
 }
 
 void DIMbosscrackpar_free(GameObject* obj) {
-    (*gExpgfxInterface)->freeSource2((uintptr_t)obj);
+    (*gExpgfxInterface)->freeSource2(obj);
 }
 
 void DIMbosscrackpar_render(GameObject*, int, int, int, int, s8 visible) {
@@ -53,11 +53,11 @@ void DIMbosscrackpar_update(GameObject* obj) {
 
     if (mainGetBit(ObjAnim_ReadPlacementS16(&obj->anim, &placement->triggerGameBit)) != 0) {
         (*gPartfxInterface)
-            ->spawnObject(obj,
+            ->spawnEffect(obj,
                           ObjAnim_ReadPlacementS16(&obj->anim, &placement->particleEffectOffset) +
                               DIMBOSSCRACKPAR_BASE_PARTICLE_ID,
                           NULL, 2, -1, NULL);
-        (*gPartfxInterface)->spawnObject(obj, DIMBOSSCRACKPAR_GLOW_PARTICLE_ID, NULL, 2, -1, NULL);
+        (*gPartfxInterface)->spawnEffect(obj, DIMBOSSCRACKPAR_GLOW_PARTICLE_ID, NULL, 2, -1, NULL);
     }
 }
 

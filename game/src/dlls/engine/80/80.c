@@ -3,9 +3,10 @@
  */
 #include "main/dll/dll_0050_cameramodecrawl.h"
 
-#include "dolphin/math.h"
+#include "MSL_C/PPCEABI/bare/H/math_api.h"
 #include "game/objects/object.h"
 #include "main/camera_interface.h"
+#include "main/dll/CAM/dll_0001_camcontrol.h"
 #include "main/dll/dll_0042_cameramodenormal.h"
 #include "main/frame_timing.h"
 #include "main/mm.h"
@@ -14,23 +15,6 @@
 #include "main/vecmath.h"
 
 CameraModeCrawlState* gCameraModeCrawlState;
-
-typedef struct CameraModeCrawlDefaultHandlerVTable {
-    void (*slots[6])(void);
-    void (*updatePitch)(f32 targetY, f32 distance, CameraObject* camera);
-} CameraModeCrawlDefaultHandlerVTable;
-
-typedef struct CameraModeCrawlDefaultHandler {
-    CameraModeCrawlDefaultHandlerVTable* vtable;
-} CameraModeCrawlDefaultHandler;
-
-typedef struct CameraModeCrawlDefaultHandlerEntry {
-    u16 actionId;
-    u8 pad02[2];
-    CameraModeCrawlDefaultHandler* handler;
-    u8 priority;
-    u8 pad09[3];
-} CameraModeCrawlDefaultHandlerEntry;
 
 void CameraModeCrawl_copyToCurrent(void* actionData, int recordSize) {
     CameraObject* camera;
@@ -44,7 +28,7 @@ void CameraModeCrawl_copyToCurrent(void* actionData, int recordSize) {
         return;
     }
     camera = (*gCameraInterface)->getCamera();
-    target = (GameObject*)camera->anim.targetObj;
+    target = (GameObject*)camera->focusObject;
     originalYaw = target->anim.rotX;
 
     if (recordSize == 0) {
@@ -62,13 +46,13 @@ void CameraModeCrawl_copyToCurrent(void* actionData, int recordSize) {
 
         coordinate = targetPosition[0];
         camera->anim.worldPosX = coordinate;
-        camera->probePos.x = coordinate;
+        camera->prevWorldX = coordinate;
         coordinate = targetPosition[1];
         camera->anim.worldPosY = coordinate;
-        camera->probePos.y = coordinate;
+        camera->prevWorldY = coordinate;
         coordinate = targetPosition[2];
         camera->anim.worldPosZ = coordinate;
-        camera->probePos.z = coordinate;
+        camera->prevWorldZ = coordinate;
     }
     Obj_TransformWorldPointToLocal(camera->anim.worldPosX, camera->anim.worldPosY, camera->anim.worldPosZ,
                                    &camera->anim.localPosX, &camera->anim.localPosY, &camera->anim.localPosZ,
@@ -82,13 +66,13 @@ void CameraModeCrawl_free(void) {
 }
 
 void CameraModeCrawl_update(CameraObject* camera) {
-    GameObject* target = (GameObject*)camera->anim.targetObj;
+    GameObject* target = (GameObject*)camera->focusObject;
     int yawDelta;
     f32 relativeX;
     f32 relativeY;
     f32 relativeZ;
     f32 relativeDistanceXZ;
-    CameraModeCrawlDefaultHandlerEntry* defaultHandler;
+    CamcontrolDefaultHandlerEntry* defaultHandler;
 
     if (target == NULL) {
         return;
@@ -109,7 +93,7 @@ void CameraModeCrawl_update(CameraObject* camera) {
             yawDelta = yawDelta - 0xffff;
         }
         if (yawDelta < -0x8000) {
-            yawDelta = yawDelta + 0xffff;
+            yawDelta += 0xffff;
         }
         camera->anim.rotX = (s16)((f32)(s32)camera->anim.rotX + interpolate((f32)(s32)yawDelta, 0.125f, timeDelta));
         camera->anim.rotX = (s16)(0x8000 - getAngle(relativeX, relativeZ));
@@ -123,13 +107,13 @@ void CameraModeCrawl_update(CameraObject* camera) {
             yawDelta = targetYaw - (u16)camera->anim.rotX;
         }
         if (yawDelta > 0x8000) {
-            yawDelta = yawDelta - 0xffff;
+            yawDelta -= 0xffff;
         }
         if (yawDelta < -0x8000) {
-            yawDelta = yawDelta + 0xffff;
+            yawDelta += 0xffff;
         }
         camera->anim.rotX += yawDelta;
-        defaultHandler->handler->vtable->updatePitch(target->anim.worldPosY, relativeDistanceXZ, camera);
+        defaultHandler->handler->vtable->updatePitch(camera, target->anim.worldPosY, relativeDistanceXZ);
     }
     Obj_TransformWorldPointToLocal(camera->anim.worldPosX, camera->anim.worldPosY, camera->anim.worldPosZ,
                                    &camera->anim.localPosX, &camera->anim.localPosY, &camera->anim.localPosZ,

@@ -2,8 +2,8 @@
 #define MAIN_DLL_DLL_020B_FIREFLY_H_
 
 #include "game/objects/object.h"
-#include "global.h"
 #include "game/objects/object_setup.h"
+#include "global.h"
 #include "main/dll/firefly_flight_state.h"
 
 #define FIREFLY_EXTRA_SIZE 0x88
@@ -17,7 +17,6 @@ typedef struct FireFlyMapData {
 } FireFlyMapData;
 
 typedef struct FireFlyState {
-    void* light; /* 0x00: point-light handle (modelLightStruct) */
     FireFlyFlightState flight;
     u8 flags; /* 0x7C: player-touch latch */
     u8 pad7D[0x80 - 0x7D];
@@ -27,19 +26,19 @@ typedef struct FireFlyState {
 
 STATIC_ASSERT(offsetof(FireFlyMapData, variantParam) == 0x1A);
 STATIC_ASSERT(offsetof(FireFlyMapData, requiredGameBit) == 0x20);
-STATIC_ASSERT(offsetof(FireFlyState, light) == 0x00);
-STATIC_ASSERT(offsetof(FireFlyState, flight) == 0x04);
+STATIC_ASSERT(offsetof(FireFlyState, flight) == 0x00);
+STATIC_ASSERT(offsetof(FireFlyState, flight.ownerData) == 0x00);
 STATIC_ASSERT(offsetof(FireFlyState, flight.splineX) == 0x04);
 STATIC_ASSERT(offsetof(FireFlyState, flight.targetX) == 0x34);
 STATIC_ASSERT(offsetof(FireFlyState, flight.splineT) == 0x40);
 STATIC_ASSERT(offsetof(FireFlyState, flight.radius) == 0x50);
 STATIC_ASSERT(offsetof(FireFlyState, flight.angle) == 0x60);
-STATIC_ASSERT(offsetof(FireFlyState, flight.firstFrame) == 0x6B);
-STATIC_ASSERT(offsetof(FireFlyState, flight.unk74) == 0x78);
 STATIC_ASSERT(offsetof(FireFlyState, flight.kind) == 0x66);
+STATIC_ASSERT(offsetof(FireFlyState, flight.firstFrame) == 0x6B);
 STATIC_ASSERT(offsetof(FireFlyState, flight.activeFlags) == 0x6C);
 STATIC_ASSERT(offsetof(FireFlyState, flight.despawnTimer) == 0x70);
 STATIC_ASSERT(offsetof(FireFlyState, flight.lifeTimer) == 0x74);
+STATIC_ASSERT(offsetof(FireFlyState, flight.unk78) == 0x78);
 STATIC_ASSERT(offsetof(FireFlyState, flags) == 0x7C);
 STATIC_ASSERT(offsetof(FireFlyState, messageParam) == 0x80);
 STATIC_ASSERT(sizeof(FireFlyState) == FIREFLY_EXTRA_SIZE);
@@ -57,4 +56,5 @@ void firefly_hitDetect(void);
 void firefly_release(void);
 void firefly_initialise(void);
 int firefly_animEventCallback(GameObject* obj);
+
 #endif /* MAIN_DLL_DLL_020B_FIREFLY_H_ */

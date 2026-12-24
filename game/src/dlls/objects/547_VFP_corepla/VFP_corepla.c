@@ -1,24 +1,8 @@
 /* VFP_corepla (DLL 0x0223) */
-#include "dlls/object_descriptor.h"
+#include "dlls/objects/547_VFP_corepla.h"
 #include "main/dll/expgfx_interface.h"
 #include "main/gamebits.h"
 #include "main/object_render.h"
-#include "game/objects/object_setup.h"
-
-typedef struct VfpCorePlatformState {
-    s16 gameBitId;
-    u8 pad02[2];
-} VfpCorePlatformState;
-
-typedef struct VfpCorePlatformPlacement {
-    ObjPlacement base;
-    s8 rotXByte;
-    u8 axisMode;
-    u8 pad1A[6];
-    s16 gameBitId;
-} VfpCorePlatformPlacement;
-
-STATIC_ASSERT(sizeof(VfpCorePlatformState) == 0x4);
 
 int VFP_coreplat_sequenceCallback(void) {
     return 0x0;
@@ -33,11 +17,11 @@ int VFP_coreplat_getObjectTypeId(void) {
 }
 
 void VFP_coreplat_free(GameObject* obj) {
-    (*gExpgfxInterface)->freeSource2((uintptr_t)obj);
+    (*gExpgfxInterface)->freeSource2(obj);
 }
 
-void VFP_coreplat_render(GameObject* p1, int p2, int p3, int p4, int p5, s8 visible) {
-    objRenderModelAndHitVolumes(p1, p2, p3, p4, p5, 1.0f);
+void VFP_coreplat_render(GameObject* obj, int p2, int p3, int p4, int p5, s8 visible) {
+    objRenderModelAndHitVolumes(obj, p2, p3, p4, p5, 1.0f);
 }
 
 void VFP_coreplat_hitDetect(void) {
@@ -47,11 +31,12 @@ void VFP_coreplat_update(void) {
 }
 
 void VFP_coreplat_init(GameObject* obj, VfpCorePlatformPlacement* data) {
+    VfpCorePlatformPlacement* def = data;
     VfpCorePlatformState* state = obj->extra;
-    obj->anim.rotX = data->rotXByte << 8;
-    state->gameBitId = ObjAnim_ReadPlacementS16(&obj->anim, &data->gameBitId);
-    obj->animEventCallback = VFP_coreplat_sequenceCallback;
 
+    obj->anim.rotX = (((s32)def->rotXByte) << 8);
+    state->gameBitId = ObjAnim_ReadPlacementS16(&obj->anim, &def->gameBitId);
+    obj->animEventCallback = VFP_coreplat_sequenceCallback;
     if (obj->anim.romDefNo == 0x3cb) {
         if (mainGetBit(GAMEBIT_ITEM_SpellStone1_Used) != 0) {
             obj->anim.rootMotionScale = 0.7f * obj->anim.modelInstance->rootMotionScaleBase;
@@ -60,7 +45,6 @@ void VFP_coreplat_init(GameObject* obj, VfpCorePlatformPlacement* data) {
             obj->anim.rootMotionScale = 0.45f * obj->anim.modelInstance->rootMotionScaleBase;
         }
     }
-
     obj->objectFlags |= OBJECT_OBJFLAG_HITDETECT_DISABLED;
 }
 

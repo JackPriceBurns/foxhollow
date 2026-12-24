@@ -15,7 +15,7 @@
 #include "main/frame_timing.h"
 #include "main/gamebit_ids.h"
 #include "main/gamebits.h"
-#include "main/dll/dll_00C4_tricky.h"
+#include "dlls/objects/196_Tricky.h"
 #include "main/object_render.h"
 #include "main/objfx.h"
 #include "sys/objects/lifecycle.h"
@@ -137,7 +137,8 @@ void FlammableVine_update(GameObject* obj) {
         if (tricky != NULL && canUse != 0) {
             obj->anim.resetHitboxFlags &= ~INTERACT_FLAG_DISABLED;
             if ((obj->anim.resetHitboxFlags & INTERACT_FLAG_IN_RANGE) != 0) {
-                TRICKY_INTERFACE(tricky)->sideCommandEnable(tricky, obj, 1, 4);
+                TRICKY_INTERFACE(tricky)->sideCommandEnable(tricky, obj, TRICKY_COMMAND_KIND_PRIORITY,
+                                                            TRICKY_COMMAND_TYPE_FLAME);
             }
         }
     }
@@ -167,7 +168,7 @@ void FlammableVine_update(GameObject* obj) {
         if (state->burnTimer < FLAMMABLEVINE_BURN_ANIMATION_START &&
             state->burnTimer > FLAMMABLEVINE_BURN_FULL_INTENSITY) {
             ObjAnim_SetMoveProgress(
-                (ObjAnimComponent*)obj,
+                obj,
                 1.0f - ((state->burnTimer - FLAMMABLEVINE_BURN_FULL_INTENSITY) / FLAMMABLEVINE_BURN_ANIMATION_RANGE));
         }
 
@@ -213,7 +214,7 @@ void FlammableVine_init(GameObject* obj, FlammableVinePlacement* placement) {
     ObjHitbox_SetCapsuleBounds((ObjAnimComponent*)obj, (s16)(FLAMMABLEVINE_HITBOX_RADIUS_SCALE * scale), 0,
                                (s16)(FLAMMABLEVINE_HITBOX_TOP_SCALE * scale));
     state->burnIntensity = FLAMMABLEVINE_INITIAL_INTENSITY;
-    ObjAnim_SetMoveProgress((ObjAnimComponent*)obj, 0.0f);
+    ObjAnim_SetMoveProgress(obj, 0.0f);
 
     if (ObjAnim_ReadPlacementS16(&obj->anim, &(placement->burnedBit)) != -1 &&
         mainGetBit(ObjAnim_ReadPlacementS16(&obj->anim, &(placement->burnedBit))) != 0) {

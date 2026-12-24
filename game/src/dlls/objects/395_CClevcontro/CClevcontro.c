@@ -118,52 +118,52 @@ static void ccLevelControl_update(GameObject* obj) {
         }
     }
     GameBitLatch_Update(&state->gameBitLatch, CC_LEVEL_CONTROL_LATCH_ALIEN_MUSIC, -1, -1,
-                        GAMEBIT_CC_AlienMusic, MUSICTRIG_mmpassalien);
+                        GAMEBIT_AlienMusicActive0B72, MUSICTRIG_mmpassalien);
     GameBitLatch_Update(&state->gameBitLatch, CC_LEVEL_CONTROL_LATCH_DAY_NIGHT, -1, -1,
-                        GAMEBIT_CC_DayNightMusic, state->musicTriggerId);
+                        GAMEBIT_CC_LevelControlDayNightMusic, state->musicTriggerId);
     GameBitLatch_Update(&state->gameBitLatch, CC_LEVEL_CONTROL_LATCH_BLIZZARD, -1, -1,
-                        GAMEBIT_CC_BlizzardMusic, MUSICTRIG_blizzard);
+                        GAMEBIT_CC_LevelControlBlizzardMusic, MUSICTRIG_blizzard);
     GameBitLatch_Update(&state->gameBitLatch, CC_LEVEL_CONTROL_LATCH_MUSIC_BF, -1, -1,
-                        GAMEBIT_CC_MusicBF, 0xBF);
+                        GAMEBIT_CC_LevelControlMusicBF, 0xBF);
     GameBitLatch_Update(&state->gameBitLatch, CC_LEVEL_CONTROL_LATCH_MUSIC_C0, -1, -1,
-                        GAMEBIT_CC_MusicC0, 0xC0);
+                        GAMEBIT_CC_LevelControlMusicC0, 0xC0);
     GameBitLatch_Update(&state->gameBitLatch, CC_LEVEL_CONTROL_LATCH_MUSIC_CD, -1, -1,
-                        GAMEBIT_CC_MusicCD, 0xCD);
+                        GAMEBIT_CC_LevelControlMusicCD, 0xCD);
     if (state->mapAct == 2) {
         GameBitLatch_UpdateInverted(&state->gameBitLatch, CC_LEVEL_CONTROL_LATCH_MUSIC_EA, -1, -1,
-                                    GAMEBIT_CC_MusicEA, 0xEA);
+                                    GAMEBIT_CC_LevelControlMusicEA0024, 0xEA);
     }
-    if (mainGetBit(GAMEBIT_CC_ObjGroup1FDisabled) != 0 &&
+    if (mainGetBit(GAMEBIT_CC_LevelControlGroup1FDisabled) != 0 &&
         (u8)(*gMapEventInterface)->getObjGroupStatus(obj->anim.mapEventSlot, CC_LEVEL_CONTROL_OBJECT_GROUP_1F) != 0) {
         (*gMapEventInterface)->setObjGroupStatus(obj->anim.mapEventSlot, CC_LEVEL_CONTROL_OBJECT_GROUP_1F, 0);
     }
-    if (mainGetBit(GAMEBIT_CC_ObjGroup1EEnabled) != 0 &&
+    if (mainGetBit(GAMEBIT_CC_LevelControlGroup1EEnabled) != 0 &&
         (u8)(*gMapEventInterface)->getObjGroupStatus(obj->anim.mapEventSlot, CC_LEVEL_CONTROL_OBJECT_GROUP_1E) == 0) {
         (*gMapEventInterface)->setObjGroupStatus(obj->anim.mapEventSlot, CC_LEVEL_CONTROL_OBJECT_GROUP_1E, 1);
     }
-    if (mainGetBit(GAMEBIT_CC_ObjGroup1DEnabled) != 0 &&
+    if (mainGetBit(GAMEBIT_CC_LevelControlGroup1DEnabled) != 0 &&
         (u8)(*gMapEventInterface)->getObjGroupStatus(obj->anim.mapEventSlot, CC_LEVEL_CONTROL_OBJECT_GROUP_1D) == 0) {
         (*gMapEventInterface)->setObjGroupStatus(obj->anim.mapEventSlot, CC_LEVEL_CONTROL_OBJECT_GROUP_1D, 1);
     }
     tricky = getTrickyObject();
     if (state->gameBitLatch & CC_LEVEL_CONTROL_LATCH_CAMERA_ACTION) {
-        if (mainGetBit(GAMEBIT_CC_CameraActionStop) != 0 || mainGetBit(GAMEBIT_CC_CameraActionGate) == 0 ||
+        if (mainGetBit(GAMEBIT_CC_LevelControlCameraStop) != 0 || mainGetBit(GAMEBIT_CC_LevelControlCameraGate) == 0 ||
             (tricky->objectFlags & OBJECT_OBJFLAG_PARENT_SLACK) != 0) {
             state->gameBitLatch &= ~CC_LEVEL_CONTROL_LATCH_CAMERA_ACTION;
             (*gCameraInterface)->loadTriggeredCamAction(CAMCONTROL_TRIGGER_KIND_LOAD_ACTION, 1, 0);
         }
     } else {
-        if (mainGetBit(GAMEBIT_CC_CameraActionStop) == 0 && mainGetBit(GAMEBIT_CC_CameraActionReady) != 0 &&
-            mainGetBit(GAMEBIT_CC_CameraActionGate) != 0 && mainGetBit(GAMEBIT_CC_CameraActionBlocked) == 0) {
+        if (mainGetBit(GAMEBIT_CC_LevelControlCameraStop) == 0 && mainGetBit(GAMEBIT_CC_LevelControlCameraReady) != 0 &&
+            mainGetBit(GAMEBIT_CC_LevelControlCameraGate) != 0 && mainGetBit(GAMEBIT_CC_LevelControlCameraBlocked) == 0) {
             state->gameBitLatch |= CC_LEVEL_CONTROL_LATCH_CAMERA_ACTION;
             (*gCameraInterface)->loadTriggeredCamAction(CAMCONTROL_TRIGGER_KIND_QUEUE_TYPE1, 1, 0);
         }
     }
     usedGoldBarCount = mainGetBit(GAMEBIT_ITEM_CCGoldBar_Used);
     heldGoldBarCount = mainGetBit(GAMEBIT_ITEM_CCGoldBar_Count);
-    if (heldGoldBarCount + usedGoldBarCount == 4 && mainGetBit(GAMEBIT_CC_GoldBarCompletionSfxPlayed) == 0) {
+    if (heldGoldBarCount + usedGoldBarCount == 4 && mainGetBit(GAMEBIT_CC_LevelControlGoldBarCompletionSfx) == 0) {
         Sfx_PlayFromObject(obj, SFXTRIG_mpick1_b);
-        mainSetBits(GAMEBIT_CC_GoldBarCompletionSfxPlayed, 1);
+        mainSetBits(GAMEBIT_CC_LevelControlGoldBarCompletionSfx, 1);
     }
 }
 

@@ -5,6 +5,7 @@
  * Switch state is mirrored to a game bit and to the model's first texture.
  */
 #include "dlls/objects/249.h"
+#include "main/gamebit_ids.h"
 #include "main/audio/sfx_trigger_ids.h"
 #include "main/frame_timing.h"
 #include "main/gamebits.h"
@@ -43,8 +44,8 @@ STATIC_ASSERT(offsetof(ProjectileSwitchParentGameBitEntry, gameBitId) == 0x4);
 STATIC_ASSERT(sizeof(ProjectileSwitchParentGameBitEntry) == 0x8);
 
 ProjectileSwitchParentGameBitEntry gProjectileSwitchParentGameBitMap[PROJECTILE_SWITCH_PARENT_GAME_BIT_COUNT] = {
-    {0x00031CCF, 0x00000522},
-    {0x00031CE0, 0x00000E6E},
+    {0x00031CCF, GAMEBIT_VFP_DragHeadSpawnBlocked},
+    {0x00031CE0, GAMEBIT_ProjectileSwitchParent0E6E},
 };
 
 int ProjectileSwitch_getExtraSize(void) {
@@ -115,7 +116,7 @@ void ProjectileSwitch_hitDetect(GameObject* obj) {
         }
         texture = objFindTexture(obj, 0, 0);
         if (texture != NULL) {
-            texture->textureId = PROJECTILE_SWITCH_TEXTURE_OFF;
+            texture->frameFixed = PROJECTILE_SWITCH_TEXTURE_OFF;
         }
         updatedState->isOn = 0;
         mainSetBits(switchState->gameBitId, 0);
@@ -128,7 +129,7 @@ void ProjectileSwitch_hitDetect(GameObject* obj) {
         }
         texture = objFindTexture(obj, 0, 0);
         if (texture != NULL) {
-            texture->textureId = PROJECTILE_SWITCH_TEXTURE_ON;
+            texture->frameFixed = PROJECTILE_SWITCH_TEXTURE_ON;
         }
         updatedState->isOn = 1;
         mainSetBits(switchState->gameBitId, 1);
@@ -151,7 +152,7 @@ void ProjectileSwitch_update(GameObject* obj) {
             updatedState = obj->extra;
             texture = objFindTexture(obj, 0, 0);
             if (texture != NULL) {
-                texture->textureId = PROJECTILE_SWITCH_TEXTURE_OFF;
+                texture->frameFixed = PROJECTILE_SWITCH_TEXTURE_OFF;
             }
             updatedState->isOn = 0;
         }
@@ -160,7 +161,7 @@ void ProjectileSwitch_update(GameObject* obj) {
             updatedState = obj->extra;
             texture = objFindTexture(obj, 0, 0);
             if (texture != NULL) {
-                texture->textureId = PROJECTILE_SWITCH_TEXTURE_ON;
+                texture->frameFixed = PROJECTILE_SWITCH_TEXTURE_ON;
             }
             updatedState->isOn = 1;
         }
@@ -214,14 +215,14 @@ void ProjectileSwitch_init(GameObject* obj, ProjectileSwitchPlacement* placement
         switchState = obj->extra;
         texture = objFindTexture(obj, 0, 0);
         if (texture != NULL) {
-            texture->textureId = PROJECTILE_SWITCH_TEXTURE_ON;
+            texture->frameFixed = PROJECTILE_SWITCH_TEXTURE_ON;
         }
         switchState->isOn = 1;
     } else {
         switchState = obj->extra;
         texture = objFindTexture(obj, 0, 0);
         if (texture != NULL) {
-            texture->textureId = PROJECTILE_SWITCH_TEXTURE_OFF;
+            texture->frameFixed = PROJECTILE_SWITCH_TEXTURE_OFF;
         }
         switchState->isOn = 0;
     }

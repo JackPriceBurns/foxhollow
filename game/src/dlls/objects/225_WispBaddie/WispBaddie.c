@@ -70,7 +70,7 @@ void WispBaddie_updateMovement(GameObject* obj, WispBaddieState* state) {
         obj->anim.velocityZ = 0.006f * (curve->curve.sample[2] - obj->anim.localPosZ) + obj->anim.velocityZ;
     }
 
-    obj->anim.velocityX = obj->anim.velocityX * (step = 0.9f);
+    obj->anim.velocityX *= (step = 0.9f);
     obj->anim.velocityY *= step;
     obj->anim.velocityZ *= step;
 
@@ -159,9 +159,9 @@ void WispBaddie_update(GameObject* obj) {
     }
 
     particleMode = 4;
-    (*gPartfxInterface)->spawnObject((void*)obj, state->particleId, NULL, 1, -1, &particleMode);
+    (*gPartfxInterface)->spawnEffect(obj, state->particleId, NULL, 1, -1, &particleMode);
     particleMode = 3;
-    (*gPartfxInterface)->spawnObject((void*)obj, state->particleId, NULL, 2, -1, &particleMode);
+    (*gPartfxInterface)->spawnEffect(obj, state->particleId, NULL, 2, -1, &particleMode);
 
     if (state->hitRadius < state->maxHitRadius) {
         state->hitRadius += 0.005f;
@@ -169,15 +169,15 @@ void WispBaddie_update(GameObject* obj) {
     } else {
         state->hitRadius = state->maxHitRadius;
         particleMode = 2;
-        (*gPartfxInterface)->spawnObject((void*)obj, state->particleId, NULL, 2, -1, &particleMode);
+        (*gPartfxInterface)->spawnEffect(obj, state->particleId, NULL, 2, -1, &particleMode);
         particleMode = 0;
-        (*gPartfxInterface)->spawnObject((void*)obj, state->particleId, NULL, 2, -1, &particleMode);
+        (*gPartfxInterface)->spawnEffect(obj, state->particleId, NULL, 2, -1, &particleMode);
         ObjHits_SetHitVolumeSlot((ObjAnimComponent*)obj, WISPBADDIE_HIT_VOLUME_SLOT, 1, 0);
         ObjHits_EnableObject(obj);
     }
 
     particleMode = 1;
-    (*gPartfxInterface)->spawnObject((void*)obj, state->particleId, NULL, 2, -1, &particleMode);
+    (*gPartfxInterface)->spawnEffect(obj, state->particleId, NULL, 2, -1, &particleMode);
     state->player = Obj_GetPlayerObject();
     if (state->player != NULL) {
         delta[0] = state->player->anim.worldPosX - obj->anim.worldPosX;
@@ -201,7 +201,7 @@ void WispBaddie_update(GameObject* obj) {
         state->cryTimer -= timeDelta;
         if (state->cryTimer < 0.0f) {
             Sfx_PlayFromObject(obj, SFXTRIG_fball2_c);
-            state->cryTimer = (f32)randomGetRange(60, 120);
+            state->cryTimer = randomGetRange(60, 120);
         }
         state->particleId = 0x338;
     }

@@ -1,88 +1,52 @@
+/*
+ * BombPlant (DLL 0x1A9) - the harvestable bomb-spore plant.
+ *
+ * A dormant plant waits for its placement game bit or regrow timer, grows to
+ * full size, and reacts to suitable hits by exploding. Plants without a game
+ * bit release three BombPlantSp objects when they explode.
+ */
 #include "dlls/objects/425_BombPlant.h"
 
+#include "dlls/objects/426_BombPlantSp.h"
 #include "game/objects/object.h"
 #include "game/objects/object_setup.h"
-#include "main/audio/sfx.h"
 #include "main/audio/sfx_trigger_ids.h"
-#include "main/dll/dll_80136a40.h"
 #include "main/dll/partfx_interface.h"
 #include "main/frame_timing.h"
 #include "main/gamebit_ids.h"
 #include "main/gamebits.h"
 #include "main/object_render.h"
 #include "main/objfx.h"
-#include "main/objhits.h"
 #include "main/objseq.h"
 #include "main/shader.h"
+#include "main/vec_types.h"
 #include "main/vecmath.h"
 #include "sys/objects.h"
 #include "sys/objects/lifecycle.h"
+#include "main/audio/sfx.h"
+#include "dlls/objects/196_Tricky.h"
+#include "main/objhits.h"
 
-enum BombPlantStateId {
-    BOMB_PLANT_STATE_ACTIVE,
-    BOMB_PLANT_STATE_DORMANT,
-    BOMB_PLANT_STATE_GROWING,
-    BOMB_PLANT_STATE_UNUSED_3,
-    BOMB_PLANT_STATE_EXPLODING,
-};
-
-enum BombPlantStateFlag {
-    BOMB_PLANT_ANIMATION_DONE = 1 << 0,
-    BOMB_PLANT_JUST_ENTERED = 1 << 1,
-};
-
-enum BombPlantConfigFlag {
-    BOMB_PLANT_CHECK_HITS = 1 << 0,
-    BOMB_PLANT_ENABLE_INTERACTION = 1 << 1,
-    BOMB_PLANT_HIDDEN = 1 << 2,
-    BOMB_PLANT_ENABLE_HITS = 1 << 3,
-    BOMB_PLANT_USE_HIT_VOLUME = 1 << 4,
-};
-
-enum BombPlantParticleEffect {
-    BOMB_PLANT_SPARK_EFFECT = 0x7F1,
-};
-
-enum BombPlantObjectId {
-    BOMB_PLANT_SPORE_OBJECT_ID = 0x198,
-};
-
-enum BombPlantHitType {
-    BOMB_PLANT_EXPLOSIVE_HIT_MIN = 0xE,
-    BOMB_PLANT_EXPLOSIVE_HIT_MAX = 0xF,
-    BOMB_PLANT_EXPLOSIVE_HIT_ALT = 0x11,
-};
-
-enum BombPlantHitVolume {
-    BOMB_PLANT_HIT_VOLUME_SLOT = 5,
-};
+#define BOMB_PLANT_STATE_CONFIG_COUNT 5
 
 typedef struct BombPlantPlacement {
     ObjPlacement base;
-    s16 regrowTimer;
-    s16 activeTimerBase;
-    s16 gameBitId;
-    s8 sporeAngleSpreadByte;
-    s8 initialRotXByte;
+    s16 growTimer;
+    s16 timerBase;
+    s16 gameBit;    /* -1 selects timed regrowth. */
+    s8 sporeYaw;    /* High byte of each spawned spore's yaw. */
+    s8 initialRotX; /* High byte of the plant's initial X rotation. */
 } BombPlantPlacement;
 
-typedef struct BombPlantSporeSpawnPlacement {
-    ObjPlacement base;
-    u8 unused18[2];
-    s16 angleSpread;
-    s16 baseAngle;
-    u8 unused1E[6];
-} BombPlantSporeSpawnPlacement;
-
 typedef struct BombPlantState {
-    f32 timer;
+    f32 growTimer;
     f32 growStartScale;
     f32 growDuration;
     f32 growTargetScale;
     f32 growRate;
-    u8 stateId;
+    u8 stateIndex;
     u8 flags;
-    u8 unused16[2];
+    u8 unknown16[2];
 } BombPlantState;
 
 typedef struct BombPlantStateConfig {
@@ -92,256 +56,379 @@ typedef struct BombPlantStateConfig {
 } BombPlantStateConfig;
 
 STATIC_ASSERT(sizeof(BombPlantPlacement) == 0x20);
-STATIC_ASSERT(offsetof(BombPlantPlacement, regrowTimer) == 0x18);
-STATIC_ASSERT(offsetof(BombPlantPlacement, activeTimerBase) == 0x1A);
-STATIC_ASSERT(offsetof(BombPlantPlacement, gameBitId) == 0x1C);
-STATIC_ASSERT(offsetof(BombPlantPlacement, sporeAngleSpreadByte) == 0x1E);
-STATIC_ASSERT(offsetof(BombPlantPlacement, initialRotXByte) == 0x1F);
-
-STATIC_ASSERT(sizeof(BombPlantSporeSpawnPlacement) == 0x24);
-STATIC_ASSERT(offsetof(BombPlantSporeSpawnPlacement, angleSpread) == 0x1A);
-STATIC_ASSERT(offsetof(BombPlantSporeSpawnPlacement, baseAngle) == 0x1C);
+STATIC_ASSERT(offsetof(BombPlantPlacement, base) == 0x00);
+STATIC_ASSERT(offsetof(BombPlantPlacement, growTimer) == 0x18);
+STATIC_ASSERT(offsetof(BombPlantPlacement, timerBase) == 0x1A);
+STATIC_ASSERT(offsetof(BombPlantPlacement, gameBit) == 0x1C);
+STATIC_ASSERT(offsetof(BombPlantPlacement, sporeYaw) == 0x1E);
+STATIC_ASSERT(offsetof(BombPlantPlacement, initialRotX) == 0x1F);
 
 STATIC_ASSERT(sizeof(BombPlantState) == 0x18);
-STATIC_ASSERT(offsetof(BombPlantState, timer) == 0x00);
+STATIC_ASSERT(offsetof(BombPlantState, growTimer) == 0x00);
 STATIC_ASSERT(offsetof(BombPlantState, growStartScale) == 0x04);
 STATIC_ASSERT(offsetof(BombPlantState, growDuration) == 0x08);
 STATIC_ASSERT(offsetof(BombPlantState, growTargetScale) == 0x0C);
 STATIC_ASSERT(offsetof(BombPlantState, growRate) == 0x10);
-STATIC_ASSERT(offsetof(BombPlantState, stateId) == 0x14);
+STATIC_ASSERT(offsetof(BombPlantState, stateIndex) == 0x14);
 STATIC_ASSERT(offsetof(BombPlantState, flags) == 0x15);
+STATIC_ASSERT(offsetof(BombPlantState, unknown16) == 0x16);
 
 STATIC_ASSERT(sizeof(BombPlantStateConfig) == 0x0C);
 STATIC_ASSERT(offsetof(BombPlantStateConfig, moveId) == 0x00);
 STATIC_ASSERT(offsetof(BombPlantStateConfig, moveStepScale) == 0x04);
 STATIC_ASSERT(offsetof(BombPlantStateConfig, flags) == 0x08);
 
-static const BombPlantStateConfig sBombPlantStateConfigs[] = {
-    [BOMB_PLANT_STATE_ACTIVE] =
-        {
-            0,
-            0.005f,
-            BOMB_PLANT_CHECK_HITS | BOMB_PLANT_ENABLE_INTERACTION | BOMB_PLANT_ENABLE_HITS,
-        },
-    [BOMB_PLANT_STATE_DORMANT] = {0, 0.0f, BOMB_PLANT_HIDDEN},
-    [BOMB_PLANT_STATE_GROWING] = {0, 0.0f, BOMB_PLANT_ENABLE_HITS},
-    [BOMB_PLANT_STATE_UNUSED_3] =
-        {
-            2,
-            0.01f,
-            BOMB_PLANT_CHECK_HITS | BOMB_PLANT_ENABLE_INTERACTION | BOMB_PLANT_ENABLE_HITS,
-        },
-    [BOMB_PLANT_STATE_EXPLODING] = {1, 0.008f, BOMB_PLANT_ENABLE_HITS | BOMB_PLANT_USE_HIT_VOLUME},
-};
+extern BombPlantStateConfig gBombPlantStateConfigs[BOMB_PLANT_STATE_CONFIG_COUNT];
 
-static void bombPlant_restorePosition(GameObject* obj, const BombPlantPlacement* placement) {
-    obj->anim.alpha = 0xFF;
-    obj->anim.flags &= ~OBJANIM_FLAG_HIDDEN;
-    obj->anim.localPosX = placement->base.posX;
-    obj->anim.localPosY = placement->base.posY;
-    obj->anim.localPosZ = placement->base.posZ;
-}
+int BombPlant_animEventCallback(GameObject* obj);
+void BombPlant_spawnSpore(GameObject* obj, BombPlantState* unusedState);
+int BombPlant_getExtraSize(void);
+int BombPlant_getObjectTypeId(void);
+void BombPlant_free(void);
+void BombPlant_render(GameObject* obj, int flags, int texData, int colorTable, int modelState, s8 unusedVisible);
+void BombPlant_hitDetect(void);
+void BombPlant_explode(GameObject* obj, BombPlantStateConfig* unusedConfig, BombPlantState* state);
+void BombPlant_update(GameObject* obj);
+void BombPlant_init(GameObject* obj, BombPlantPlacement* placement, int isReload);
 
-static void bombPlant_beginGrowth(GameObject* obj, BombPlantState* state) {
-    const BombPlantPlacement* placement = (BombPlantPlacement*)obj->anim.placementData;
+#define BOMB_PLANT_SPORE_OBJECT_ID 0x198
 
-    bombPlant_restorePosition(obj, placement);
-    obj->anim.rootMotionScale = 0.00001f;
-    state->growDuration = 135.0f;
-    state->growStartScale = state->growTargetScale;
-    state->growRate = state->growStartScale / state->growDuration;
-    state->timer = state->growDuration;
-    ObjHits_RefreshObjectState(obj);
-}
+typedef struct BombPlantSporePlacement {
+    ObjPlacement base;
+    u8 unknown18[2];
+    union {
+        struct {
+            s16 angleSpread;
+            s16 baseAngle;
+        } behavior;
+        struct {
+            s16 spawnYaw;
+            s16 rotXSeed;
+        } spawn;
+    };
+    u8 unknown1E[6];
+} BombPlantSporePlacement;
 
-static void bombPlant_updateActiveEffects(GameObject* obj, BombPlantState* state) {
-    const BombPlantPlacement* placement = (BombPlantPlacement*)obj->anim.placementData;
+STATIC_ASSERT(sizeof(BombPlantSporePlacement) == 0x24);
+STATIC_ASSERT(offsetof(BombPlantSporePlacement, spawn.spawnYaw) == 0x1A);
+STATIC_ASSERT(offsetof(BombPlantSporePlacement, spawn.rotXSeed) == 0x1C);
 
-    if (state->flags & BOMB_PLANT_JUST_ENTERED) {
-        state->flags &= ~BOMB_PLANT_JUST_ENTERED;
-        state->timer =
-            (f32)(int)(ObjAnim_ReadPlacementS16(&obj->anim, &placement->activeTimerBase) + randomGetRange(-0x32, 0x32));
-    }
-    if (obj->objectFlags & OBJECT_OBJFLAG_RENDERED) {
-        (*gPartfxInterface)->spawnObject(obj, BOMB_PLANT_SPARK_EFFECT, NULL, PARTFXFLAG_2, -1, NULL);
-    }
-}
+#define BOMB_PLANT_HIT_VOLUME_SLOT 5
+#define BOMB_PLANT_SPARK_PARTICLE  0x7F1
 
-static int bombPlant_animEventCallback(GameObject* obj) {
-    BombPlantState* state = obj->extra;
+#define BOMB_PLANT_RANDOM_TIMER_MIN -0x32
+#define BOMB_PLANT_RANDOM_TIMER_MAX 0x32
+#define BOMB_PLANT_GROW_DURATION    135.0f
+#define BOMB_PLANT_MIN_GROW_SCALE   0.00001f
 
-    if (state->stateId != BOMB_PLANT_STATE_ACTIVE) {
-        bombPlant_beginGrowth(obj, state);
-        state->stateId = BOMB_PLANT_STATE_ACTIVE;
-        state->flags |= BOMB_PLANT_JUST_ENTERED;
+#define BOMB_PLANT_STATE_ACTIVE    0
+#define BOMB_PLANT_STATE_DORMANT   1
+#define BOMB_PLANT_STATE_GROWING   2
+#define BOMB_PLANT_STATE_EXPLODING 4
+
+/* BombPlantState::flags */
+#define BOMB_PLANT_STATE_FLAG_MOVE_ACTIVE  0x1
+#define BOMB_PLANT_STATE_FLAG_JUST_ENTERED 0x2
+
+/* BombPlantStateConfig::flags */
+#define BOMB_PLANT_CONFIG_CHECK_HITS      0x01
+#define BOMB_PLANT_CONFIG_ENABLE_INTERACT 0x02
+#define BOMB_PLANT_CONFIG_HIDDEN          0x04
+#define BOMB_PLANT_CONFIG_ENABLE_HITS     0x08
+#define BOMB_PLANT_CONFIG_USE_HIT_VOLUME  0x10
+
+int BombPlant_animEventCallback(GameObject* obj) {
+    BombPlantState* state;
+
+    state = obj->extra;
+    if (state->stateIndex != BOMB_PLANT_STATE_ACTIVE) {
+        BombPlantPlacement* placement;
+
+        obj->anim.flags = (s16)(obj->anim.flags & ~OBJANIM_FLAG_HIDDEN);
+        placement = (BombPlantPlacement*)obj->anim.placementData;
+        obj->anim.alpha = 0xFF;
+        obj->anim.flags = (s16)(obj->anim.flags & ~OBJANIM_FLAG_HIDDEN);
+        obj->anim.localPosX = placement->base.posX;
+        obj->anim.localPosY = placement->base.posY;
+        obj->anim.localPosZ = placement->base.posZ;
+        obj->anim.rootMotionScale = BOMB_PLANT_MIN_GROW_SCALE;
+        state->growDuration = BOMB_PLANT_GROW_DURATION;
+        state->growStartScale = state->growTargetScale;
+        state->growRate = state->growStartScale / state->growDuration;
+        state->growTimer = state->growDuration;
+        ObjHits_RefreshObjectState(obj);
+        state->stateIndex = BOMB_PLANT_STATE_ACTIVE;
+        state->flags = (u8)(state->flags | BOMB_PLANT_STATE_FLAG_JUST_ENTERED);
     } else {
-        Sfx_KeepAliveLoopedObjectSound(obj, SFXTRIG_baddie_eggsnatch_sniff2);
-        bombPlant_updateActiveEffects(obj, state);
-    }
+        BombPlantPlacement* placement;
+        u8 flags;
 
+        Sfx_KeepAliveLoopedObjectSound(obj, SFXTRIG_baddie_eggsnatch_sniff2);
+        placement = (BombPlantPlacement*)obj->anim.placementData;
+        flags = state->flags;
+        if (flags & BOMB_PLANT_STATE_FLAG_JUST_ENTERED) {
+            int timerValue;
+
+            state->flags = (u8)(flags & ~BOMB_PLANT_STATE_FLAG_JUST_ENTERED);
+            timerValue = ObjAnim_ReadPlacementS16(&obj->anim, &placement->timerBase) +
+                         randomGetRange(BOMB_PLANT_RANDOM_TIMER_MIN, BOMB_PLANT_RANDOM_TIMER_MAX);
+            state->growTimer = timerValue;
+        }
+        if (obj->objectFlags & OBJECT_OBJFLAG_RENDERED) {
+            (*gPartfxInterface)->spawnEffect(obj, BOMB_PLANT_SPARK_PARTICLE, NULL, 2, -1, NULL);
+        }
+    }
     return 0;
 }
 
-static void bombPlant_tryBeginGrow(GameObject* obj, BombPlantState* state) {
-    GameObject* player = Obj_GetPlayerObject();
+const f32 gBombPlantGrowRangeSq[] = {6400.0f};
 
-    if (vec3f_distanceSquared(&obj->anim.worldPosX, &player->anim.worldPosX) > 6400.0f) {
-        state->stateId = BOMB_PLANT_STATE_GROWING;
-        state->flags |= BOMB_PLANT_JUST_ENTERED;
+static inline void BombPlant_tryBeginGrow(GameObject* obj, BombPlantState* state) {
+    GameObject* player;
+    f32 distanceSquared;
+
+    player = Obj_GetPlayerObject();
+    distanceSquared = vec3f_distanceSquared(&obj->anim.worldPosX, &player->anim.worldPosX);
+
+    if (distanceSquared > gBombPlantGrowRangeSq[0]) {
+        state->stateIndex = BOMB_PLANT_STATE_GROWING;
+        state->flags |= BOMB_PLANT_STATE_FLAG_JUST_ENTERED;
     }
 }
 
-static void bombPlant_spawnSpore(GameObject* obj) {
-    const BombPlantPlacement* placement = (BombPlantPlacement*)obj->anim.placementData;
+void BombPlant_spawnSpore(GameObject* obj, BombPlantState* unusedState) {
+    BombPlantSporePlacement* spore;
+    BombPlantPlacement* placement;
+    u8 canSetupObject;
 
-    if (!Obj_IsLoadingLocked()) {
-        return;
+    (void)unusedState;
+
+    placement = (BombPlantPlacement*)obj->anim.placementData;
+    canSetupObject = Obj_CanSetupObject();
+    if (canSetupObject > 0) {
+        MatrixTransform transform;
+        f32 matrix[16];
+        f32 offsetZ;
+        f32 offsetY;
+        f32 offsetX;
+
+        spore =
+            (BombPlantSporePlacement*)Obj_AllocObjectSetup(sizeof(BombPlantSporePlacement), BOMB_PLANT_SPORE_OBJECT_ID);
+        transform.rotX = obj->anim.rotX;
+        transform.rotY = obj->anim.rotY;
+        transform.rotZ = obj->anim.rotZ;
+        transform.x = 0.0f;
+        transform.y = 0.0f;
+        transform.z = 0.0f;
+        transform.scale = 1.0f;
+        setMatrixFromObjectPos(matrix, &transform);
+        Matrix_TransformPoint(matrix, 0.0f, 1.0f, 0.0f, &offsetX, &offsetY, &offsetZ);
+        transform.x = 26.0f * offsetX;
+        transform.y = 26.0f * offsetY;
+        transform.z = 26.0f * offsetZ;
+        spore->base.posX = obj->anim.localPosX + transform.x;
+        spore->base.posY = obj->anim.localPosY + transform.y;
+        spore->base.posZ = obj->anim.localPosZ + transform.z;
+        spore->base.color[1] = 1;
+        spore->base.color[0] = 2;
+        spore->spawn.spawnYaw = (s16)((s32)placement->sporeYaw << 8);
+        spore->spawn.rotXSeed = obj->anim.rotX;
+        objSetupObject(&spore->base, 5, -1, -1, NULL);
     }
-
-    BombPlantSporeSpawnPlacement* spore = (BombPlantSporeSpawnPlacement*)Obj_AllocObjectSetup(
-        sizeof(BombPlantSporeSpawnPlacement), BOMB_PLANT_SPORE_OBJECT_ID);
-    MatrixTransform transform = {
-        .rotX = obj->anim.rotX,
-        .rotY = obj->anim.rotY,
-        .rotZ = obj->anim.rotZ,
-        .scale = 1.0f,
-        .x = 0.0f,
-        .y = 0.0f,
-        .z = 0.0f,
-    };
-    f32 matrix[16];
-    Vec3f offset;
-
-    setMatrixFromObjectPos(matrix, &transform);
-    Matrix_TransformPoint(matrix, 0.0f, 1.0f, 0.0f, &offset.x, &offset.y, &offset.z);
-    transform.x = 26.0f * offset.x;
-    transform.y = 26.0f * offset.y;
-    transform.z = 26.0f * offset.z;
-    spore->base.posX = obj->anim.localPosX + transform.x;
-    spore->base.posY = obj->anim.localPosY + transform.y;
-    spore->base.posZ = obj->anim.localPosZ + transform.z;
-    spore->base.color[1] = 1;
-    spore->base.color[0] = 2;
-    spore->angleSpread = (s16)((s32)placement->sporeAngleSpreadByte * 0x100);
-    spore->baseAngle = obj->anim.rotX;
-    objSetupObject(&spore->base, 5, -1, -1, NULL);
 }
 
-static void bombPlant_explode(GameObject* obj, BombPlantState* state) {
-    const BombPlantPlacement* placement = (BombPlantPlacement*)obj->anim.placementData;
-    GameObject* tricky = getTrickyObject();
+int BombPlant_getExtraSize(void) {
+    return sizeof(BombPlantState);
+}
 
+int BombPlant_getObjectTypeId(void) {
+    return 0;
+}
+
+void BombPlant_free(void) {
+}
+
+void BombPlant_render(GameObject* obj, int flags, int texData, int colorTable, int modelState, s8 unusedVisible) {
+    (void)unusedVisible;
+
+    objRenderModelAndHitVolumes(obj, flags, texData, colorTable, modelState, 1.0f);
+}
+
+void BombPlant_hitDetect(void) {
+}
+
+void BombPlant_explode(GameObject* obj, BombPlantStateConfig* unusedConfig, BombPlantState* state) {
+    BombPlantPlacement* placement;
+    GameObject* tricky;
+    s16 gameBit;
+    int sporeIndex;
+
+    (void)unusedConfig;
+
+    placement = (BombPlantPlacement*)obj->anim.placementData;
+    tricky = getTrickyObject();
     if (tricky != NULL) {
         trickyImpress(tricky);
     }
     Sfx_PlayFromObject(obj, SFXTRIG_bombplant_woompf);
-    ObjAnim_GetPriorityHitState(&obj->anim)->flags |= OBJHITS_PRIORITY_STATE_POSITION_DIRTY;
+    {
+        ObjHitsPriorityState* hitState;
+
+        hitState = ObjAnim_GetPriorityHitState(&obj->anim);
+        hitState->flags = (s16)(hitState->flags | OBJHITS_PRIORITY_STATE_POSITION_DIRTY);
+    }
     spawnExplosion(obj, 100.0f, 0, 1, 1, 1, 0, 1, 0);
-    state->stateId = BOMB_PLANT_STATE_DORMANT;
-    state->flags |= BOMB_PLANT_JUST_ENTERED;
-
-    s16 gameBitId = ObjAnim_ReadPlacementS16(&obj->anim, &placement->gameBitId);
-    if (gameBitId != -1) {
-        mainSetBits(gameBitId, 0);
+    state->stateIndex = BOMB_PLANT_STATE_DORMANT;
+    state->flags = (u8)(state->flags | BOMB_PLANT_STATE_FLAG_JUST_ENTERED);
+    gameBit = ObjAnim_ReadPlacementS16(&obj->anim, &placement->gameBit);
+    if (gameBit != -1) {
+        mainSetBits(gameBit, 0);
     } else {
-        for (int i = 0; i < 3; i++) {
-            bombPlant_spawnSpore(obj);
+        for (sporeIndex = 0; sporeIndex < 3; sporeIndex++) {
+            BombPlant_spawnSpore(obj, state);
         }
     }
 }
 
-static void bombPlant_updateDormant(GameObject* obj, BombPlantState* state, const BombPlantPlacement* placement) {
-    if (state->flags & BOMB_PLANT_JUST_ENTERED) {
-        state->flags &= ~BOMB_PLANT_JUST_ENTERED;
-        state->timer = (f32)(int)ObjAnim_ReadPlacementS16(&obj->anim, &placement->regrowTimer);
-    }
-
-    s16 gameBitId = ObjAnim_ReadPlacementS16(&obj->anim, &placement->gameBitId);
-    if (gameBitId != -1) {
-        if (mainGetBit(gameBitId) != 0) {
-            bombPlant_tryBeginGrow(obj, state);
-        }
-        return;
-    }
-
-    state->timer -= timeDelta;
-    if (state->timer <= 0.0f) {
-        bombPlant_tryBeginGrow(obj, state);
-        state->timer = 0.0f;
-    }
-}
-
-static void bombPlant_updateGrowing(GameObject* obj, BombPlantState* state) {
-    if (state->flags & BOMB_PLANT_JUST_ENTERED) {
-        Sfx_PlayFromObject(obj, SFXTRIG_bombplant_grows);
-        state->flags &= ~BOMB_PLANT_JUST_ENTERED;
-        bombPlant_beginGrowth(obj, state);
-    }
-
-    if (obj->anim.rootMotionScale > state->growStartScale) {
-        state->growRate /= 1.1f;
-    }
-    if (state->growRate < 0.00001f) {
-        state->growRate = 0.0f;
-    }
-    obj->anim.rootMotionScale += state->growRate * timeDelta;
-    state->timer -= timeDelta;
-    if (state->timer < 0.0f) {
-        state->stateId = BOMB_PLANT_STATE_ACTIVE;
-        state->flags |= BOMB_PLANT_JUST_ENTERED;
-    }
-}
-
-static void bombPlant_checkHit(GameObject* obj, BombPlantState* state) {
-    GameObject* hitObject;
+void BombPlant_update(GameObject* obj) {
+    BombPlantState* state;
+    BombPlantStateConfig* config;
+    BombPlantPlacement* placement;
+    BombPlantPlacement* spawnPlacement;
+    ObjDef* model;
+    s16 gameBit;
+    int hitType;
+    PartFxSpawnParams hitEffect;
     int hitSphereIndex;
-    u32 hitVolume;
-    PartFxSpawnParams effectParams;
-    int hitType = ObjHits_GetPriorityHitWithPosition(obj, &hitObject, &hitSphereIndex, &hitVolume, &effectParams.pos.x,
-                                                     &effectParams.pos.y, &effectParams.pos.z);
+    int hitVolume;
+    GameObject* hitObject;
 
-    if (hitType == 0 || hitVolume == 0) {
-        return;
-    }
-    if (hitType == OBJHITS_SHAPE_MODEL_HIT_VOLUMES) {
-        Obj_StartModelFadeIn(obj, 0x12C);
-        return;
-    }
-    if ((u32)(hitType - BOMB_PLANT_EXPLOSIVE_HIT_MIN) > BOMB_PLANT_EXPLOSIVE_HIT_MAX - BOMB_PLANT_EXPLOSIVE_HIT_MIN &&
-        hitType != BOMB_PLANT_EXPLOSIVE_HIT_ALT) {
+    (void)Obj_GetPlayerObject();
+    if (objIsFrozen(obj) != 0) {
         return;
     }
 
-    Sfx_PlayFromObject(obj, SFXTRIG_mv_ladderslide16);
-    effectParams.pos.x += playerMapOffsetX;
-    effectParams.pos.z += playerMapOffsetZ;
-    objDoHitParticleFx(obj, 0.014f, &effectParams, 1, NULL);
-    Obj_SetModelColorFadeRecursive(obj, 0xF, 0xC8, 0, 0, 1);
-    state->stateId = BOMB_PLANT_STATE_EXPLODING;
-    state->flags |= BOMB_PLANT_JUST_ENTERED;
+    state = obj->extra;
+    config = &gBombPlantStateConfigs[state->stateIndex];
 
-    ObjDef* model = obj->anim.modelInstance;
-    ObjHitbox_SetCapsuleBounds(&obj->anim, (s16)(model->primaryHitboxRadius + 0x50),
-                               (s16)(model->primaryCapsuleOffsetA - 0x50), (s16)(model->primaryCapsuleOffsetB + 0x50));
-    ObjHits_MarkObjectPositionDirty(&obj->anim);
-}
+    switch (state->stateIndex) {
+    case BOMB_PLANT_STATE_DORMANT:
+        placement = (BombPlantPlacement*)obj->anim.placementData;
+        if ((state->flags & BOMB_PLANT_STATE_FLAG_JUST_ENTERED) != 0) {
+            state->flags &= ~BOMB_PLANT_STATE_FLAG_JUST_ENTERED;
+            state->growTimer = (f32)(int)ObjAnim_ReadPlacementS16(&obj->anim, &placement->growTimer);
+        }
+        gameBit = ObjAnim_ReadPlacementS16(&obj->anim, &placement->gameBit);
+        if (gameBit != -1) {
+            if (mainGetBit(gameBit) != 0) {
+                BombPlant_tryBeginGrow(obj, state);
+            }
+        } else {
+            f32 timer;
 
-static void bombPlant_applyConfig(GameObject* obj, BombPlantState* state, const BombPlantStateConfig* config) {
-    if (config->flags & BOMB_PLANT_ENABLE_HITS) {
+            timer = state->growTimer - timeDelta;
+            state->growTimer = timer;
+            if (timer <= 0.0f) {
+                BombPlant_tryBeginGrow(obj, state);
+                state->growTimer = 0.0f;
+            }
+        }
+        break;
+
+    case BOMB_PLANT_STATE_GROWING:
+        if ((state->flags & BOMB_PLANT_STATE_FLAG_JUST_ENTERED) != 0) {
+            Sfx_PlayFromObject(obj, SFXTRIG_bombplant_grows);
+            state->flags &= ~BOMB_PLANT_STATE_FLAG_JUST_ENTERED;
+            spawnPlacement = (BombPlantPlacement*)obj->anim.placementData;
+            obj->anim.alpha = 0xFF;
+            obj->anim.flags &= ~OBJANIM_FLAG_HIDDEN;
+            obj->anim.localPosX = spawnPlacement->base.posX;
+            obj->anim.localPosY = spawnPlacement->base.posY;
+            obj->anim.localPosZ = spawnPlacement->base.posZ;
+            obj->anim.rootMotionScale = BOMB_PLANT_MIN_GROW_SCALE;
+            state->growDuration = BOMB_PLANT_GROW_DURATION;
+            state->growStartScale = state->growTargetScale;
+            state->growRate = state->growStartScale / state->growDuration;
+            state->growTimer = state->growDuration;
+            ObjHits_RefreshObjectState(obj);
+        }
+        if (obj->anim.rootMotionScale > state->growStartScale) {
+            state->growRate /= 1.1f;
+        }
+        if (state->growRate < BOMB_PLANT_MIN_GROW_SCALE) {
+            state->growRate = 0.0f;
+        }
+        obj->anim.rootMotionScale = state->growRate * timeDelta + obj->anim.rootMotionScale;
+        {
+            f32 timer;
+
+            timer = state->growTimer - timeDelta;
+            state->growTimer = timer;
+            if (timer < 0.0f) {
+                state->stateIndex = BOMB_PLANT_STATE_ACTIVE;
+                state->flags |= BOMB_PLANT_STATE_FLAG_JUST_ENTERED;
+            }
+        }
+        break;
+
+    case BOMB_PLANT_STATE_EXPLODING:
+        BombPlant_explode(obj, config, state);
+        break;
+
+    case BOMB_PLANT_STATE_ACTIVE:
+        Sfx_KeepAliveLoopedObjectSound(obj, SFXTRIG_baddie_eggsnatch_sniff2);
+        /* fall through */
+    default:
+        placement = (BombPlantPlacement*)obj->anim.placementData;
+        if ((state->flags & BOMB_PLANT_STATE_FLAG_JUST_ENTERED) != 0) {
+            state->flags &= ~BOMB_PLANT_STATE_FLAG_JUST_ENTERED;
+            state->growTimer = (f32)(int)(ObjAnim_ReadPlacementS16(&obj->anim, &placement->timerBase) +
+                                          randomGetRange(BOMB_PLANT_RANDOM_TIMER_MIN, BOMB_PLANT_RANDOM_TIMER_MAX));
+        }
+        if ((obj->objectFlags & OBJECT_OBJFLAG_RENDERED) != 0) {
+            (*gPartfxInterface)->spawnEffect(obj, BOMB_PLANT_SPARK_PARTICLE, NULL, 2, -1, NULL);
+        }
+        break;
+    }
+
+    if ((config->flags & BOMB_PLANT_CONFIG_CHECK_HITS) != 0) {
+        hitType = ObjHits_GetPriorityHitWithPosition(obj, &hitObject, &hitSphereIndex, (u32*)&hitVolume,
+                                                     &hitEffect.pos.x, &hitEffect.pos.y, &hitEffect.pos.z);
+        if (hitType != 0 && hitVolume != 0) {
+            if (hitType == 0x10) {
+                Obj_StartModelFadeIn(obj, 0x12C);
+            } else if ((u32)(hitType - 0xE) <= 1 || hitType == 0x11) {
+                Sfx_PlayFromObject(obj, SFXTRIG_mv_ladderslide16);
+                hitEffect.pos.x += playerMapOffsetX;
+                hitEffect.pos.z += playerMapOffsetZ;
+                objDoHitParticleFx(obj, 0.014f, &hitEffect, 1, 0);
+                Obj_SetModelColorFadeRecursive(obj, 0xF, 0xC8, 0, 0, 1);
+                state->stateIndex = BOMB_PLANT_STATE_EXPLODING;
+                state->flags |= BOMB_PLANT_STATE_FLAG_JUST_ENTERED;
+                model = obj->anim.modelInstance;
+                ObjHitbox_SetCapsuleBounds(&obj->anim, (s16)(model->primaryHitboxRadius + 0x50),
+                                           (s16)(model->primaryCapsuleOffsetA - 0x50),
+                                           (s16)(model->primaryCapsuleOffsetB + 0x50));
+                ObjHits_MarkObjectPositionDirty(&obj->anim);
+            }
+        }
+    }
+
+    if ((config->flags & BOMB_PLANT_CONFIG_ENABLE_HITS) != 0) {
         ObjHits_EnableObject(obj);
     } else {
         ObjHits_DisableObject(obj);
     }
 
-    if (config->flags & BOMB_PLANT_USE_HIT_VOLUME) {
+    if ((config->flags & BOMB_PLANT_CONFIG_USE_HIT_VOLUME) != 0) {
         ObjHits_SetHitVolumeSlot(&obj->anim, BOMB_PLANT_HIT_VOLUME_SLOT, 1, 0);
     } else {
         ObjHits_ClearHitVolumes(&obj->anim);
     }
 
-    if (config->flags & BOMB_PLANT_ENABLE_INTERACTION) {
+    if ((config->flags & BOMB_PLANT_CONFIG_ENABLE_INTERACT) != 0) {
         obj->anim.resetHitboxFlags &= ~INTERACT_FLAG_DISABLED;
-        if (obj->anim.resetHitboxFlags & INTERACT_FLAG_IN_RANGE && mainGetBit(GAMEBIT_SawBombPlant) == 0) {
+        if ((obj->anim.resetHitboxFlags & INTERACT_FLAG_IN_RANGE) != 0 && mainGetBit(GAMEBIT_SawBombPlant) == 0) {
             (*gObjectTriggerInterface)->runSequence(0, obj, -1);
             mainSetBits(GAMEBIT_SawBombPlant, 1);
         }
@@ -349,7 +436,7 @@ static void bombPlant_applyConfig(GameObject* obj, BombPlantState* state, const 
         obj->anim.resetHitboxFlags |= INTERACT_FLAG_DISABLED;
     }
 
-    if (config->flags & BOMB_PLANT_HIDDEN) {
+    if ((config->flags & BOMB_PLANT_CONFIG_HIDDEN) != 0) {
         obj->anim.flags |= OBJANIM_FLAG_HIDDEN;
     } else {
         obj->anim.flags &= ~OBJANIM_FLAG_HIDDEN;
@@ -358,112 +445,84 @@ static void bombPlant_applyConfig(GameObject* obj, BombPlantState* state, const 
     if (obj->anim.currentMove != config->moveId) {
         ObjAnim_SetCurrentMove(obj, config->moveId, 0.0f, 0);
     }
+
     if (ObjAnim_AdvanceCurrentMove(obj, config->moveStepScale, timeDelta, NULL) != 0) {
-        state->flags |= BOMB_PLANT_ANIMATION_DONE;
+        state->flags |= BOMB_PLANT_STATE_FLAG_MOVE_ACTIVE;
     } else {
-        state->flags &= ~BOMB_PLANT_ANIMATION_DONE;
+        state->flags &= ~BOMB_PLANT_STATE_FLAG_MOVE_ACTIVE;
     }
 }
 
-static int bombPlant_getExtraSize(void) {
-    return sizeof(BombPlantState);
-}
+void BombPlant_init(GameObject* obj, BombPlantPlacement* placement, int isReload) {
+    BombPlantState* state;
+    BombPlantPlacement* spawnPlacement;
+    s16 gameBit;
 
-static int bombPlant_getObjectTypeId(void) {
-    return 0;
-}
-
-static void bombPlant_free(void) {
-}
-
-static void bombPlant_render(GameObject* obj, int flags, int texData, int colorTable, int modelState, s8 visible) {
-    (void)visible;
-    objRenderModelAndHitVolumes(obj, flags, texData, colorTable, modelState, 1.0f);
-}
-
-static void bombPlant_hitDetect(void) {
-}
-
-static void bombPlant_update(GameObject* obj) {
-    (void)Obj_GetPlayerObject();
-    if (objIsFrozen(obj) != 0) {
-        return;
-    }
-
-    BombPlantState* state = obj->extra;
-    const BombPlantPlacement* placement = (BombPlantPlacement*)obj->anim.placementData;
-    const BombPlantStateConfig* config = &sBombPlantStateConfigs[state->stateId];
-
-    switch (state->stateId) {
-    case BOMB_PLANT_STATE_DORMANT:
-        bombPlant_updateDormant(obj, state, placement);
-        break;
-    case BOMB_PLANT_STATE_GROWING:
-        bombPlant_updateGrowing(obj, state);
-        break;
-    case BOMB_PLANT_STATE_EXPLODING:
-        bombPlant_explode(obj, state);
-        break;
-    case BOMB_PLANT_STATE_ACTIVE:
-        Sfx_KeepAliveLoopedObjectSound(obj, SFXTRIG_baddie_eggsnatch_sniff2);
-        bombPlant_updateActiveEffects(obj, state);
-        break;
-    case BOMB_PLANT_STATE_UNUSED_3:
-    default:
-        bombPlant_updateActiveEffects(obj, state);
-        break;
-    }
-
-    if (config->flags & BOMB_PLANT_CHECK_HITS) {
-        bombPlant_checkHit(obj, state);
-    }
-    bombPlant_applyConfig(obj, state, config);
-}
-
-static void bombPlant_init(GameObject* obj, BombPlantPlacement* placement, int isReload) {
-    BombPlantState* state = obj->extra;
-
-    obj->anim.rotX = (s16)((s32)placement->initialRotXByte * 0x100);
+    state = obj->extra;
+    obj->anim.rotX = (s16)((s32)placement->initialRotX << 8);
     obj->objectFlags |= OBJECT_OBJFLAG_HITDETECT_DISABLED;
-    obj->animEventCallback = bombPlant_animEventCallback;
+    obj->animEventCallback = BombPlant_animEventCallback;
     state->growTargetScale = obj->anim.rootMotionScale;
+
     if (isReload != 0) {
         return;
     }
 
-    s16 gameBitId = ObjAnim_ReadPlacementS16(&obj->anim, &placement->gameBitId);
-    if (gameBitId != -1 && mainGetBit(gameBitId) == 0) {
-        bombPlant_beginGrowth(obj, state);
-        state->stateId = BOMB_PLANT_STATE_DORMANT;
+    gameBit = ObjAnim_ReadPlacementS16(&obj->anim, &placement->gameBit);
+    if (gameBit != -1 && mainGetBit(gameBit) == 0) {
+        spawnPlacement = (BombPlantPlacement*)obj->anim.placementData;
+        obj->anim.alpha = 0xFF;
+        obj->anim.flags &= ~OBJANIM_FLAG_HIDDEN;
+        obj->anim.localPosX = spawnPlacement->base.posX;
+        obj->anim.localPosY = spawnPlacement->base.posY;
+        obj->anim.localPosZ = spawnPlacement->base.posZ;
+        obj->anim.rootMotionScale = BOMB_PLANT_MIN_GROW_SCALE;
+        state->growDuration = BOMB_PLANT_GROW_DURATION;
+        state->growStartScale = state->growTargetScale;
+        state->growRate = state->growStartScale / state->growDuration;
+        state->growTimer = state->growDuration;
+        ObjHits_RefreshObjectState(obj);
+        state->stateIndex = BOMB_PLANT_STATE_DORMANT;
     } else {
-        bombPlant_restorePosition(obj, placement);
+        spawnPlacement = (BombPlantPlacement*)obj->anim.placementData;
+        obj->anim.alpha = 0xFF;
+        obj->anim.flags &= ~OBJANIM_FLAG_HIDDEN;
+        obj->anim.localPosX = spawnPlacement->base.posX;
+        obj->anim.localPosY = spawnPlacement->base.posY;
+        obj->anim.localPosZ = spawnPlacement->base.posZ;
         ObjHits_RefreshObjectState(obj);
     }
 }
 
-OBJECT_INIT_ADAPTER(gBombPlantObjDescriptorInitAdapter, bombPlant_init, obj, placement, flags)
-OBJECT_HIT_DETECT_ADAPTER(gBombPlantObjDescriptorHitDetectAdapter, bombPlant_hitDetect)
-OBJECT_FREE_ADAPTER(gBombPlantObjDescriptorFreeAdapter, bombPlant_free)
-OBJECT_TYPE_ID_ADAPTER(gBombPlantObjDescriptorTypeIdAdapter, bombPlant_getObjectTypeId)
-OBJECT_EXTRA_SIZE_ADAPTER(gBombPlantObjDescriptorExtraSizeAdapter, bombPlant_getExtraSize)
+BombPlantStateConfig gBombPlantStateConfigs[BOMB_PLANT_STATE_CONFIG_COUNT] = {
+    {0, 0.005f, BOMB_PLANT_CONFIG_CHECK_HITS | BOMB_PLANT_CONFIG_ENABLE_INTERACT | BOMB_PLANT_CONFIG_ENABLE_HITS},
+    {0, 0.0f, BOMB_PLANT_CONFIG_HIDDEN},
+    {0, 0.0f, BOMB_PLANT_CONFIG_ENABLE_HITS},
+    {2, 0.01f, BOMB_PLANT_CONFIG_CHECK_HITS | BOMB_PLANT_CONFIG_ENABLE_INTERACT | BOMB_PLANT_CONFIG_ENABLE_HITS},
+    {1, 0.008f, BOMB_PLANT_CONFIG_ENABLE_HITS | BOMB_PLANT_CONFIG_USE_HIT_VOLUME},
+};
+
+OBJECT_INIT_ADAPTER(gBombPlantObjDescriptorInitAdapter, BombPlant_init, obj, placement, flags)
+OBJECT_HIT_DETECT_ADAPTER(gBombPlantObjDescriptorHitDetectAdapter, BombPlant_hitDetect)
+OBJECT_FREE_ADAPTER(gBombPlantObjDescriptorFreeAdapter, BombPlant_free)
+OBJECT_TYPE_ID_ADAPTER(gBombPlantObjDescriptorTypeIdAdapter, BombPlant_getObjectTypeId)
+OBJECT_EXTRA_SIZE_ADAPTER(gBombPlantObjDescriptorExtraSizeAdapter, BombPlant_getExtraSize)
 
 ObjectDescriptor10WithPadding gBombPlantObjDescriptor = {
-    .descriptor =
+    {
         {
-            .header.metadata[0] = 0,
-            .header.metadata[1] = 0,
-            .header.metadata[2] = 0,
-            .header.metadata[3] = OBJECT_DESCRIPTOR_FLAGS_10_SLOTS,
-            .header.acquire = NULL,
-            .header.release = NULL,
-            .slot02 = NULL,
-            .init = gBombPlantObjDescriptorInitAdapter,
-            .update = bombPlant_update,
-            .hitDetect = gBombPlantObjDescriptorHitDetectAdapter,
-            .render = bombPlant_render,
-            .free = gBombPlantObjDescriptorFreeAdapter,
-            .getObjectTypeId = gBombPlantObjDescriptorTypeIdAdapter,
-            .getExtraSize = gBombPlantObjDescriptorExtraSizeAdapter,
+            {0, 0, 0, OBJECT_DESCRIPTOR_FLAGS_10_SLOTS},
+            NULL,
+            NULL,
         },
-    .padding = 0,
+        NULL,
+        gBombPlantObjDescriptorInitAdapter,
+        BombPlant_update,
+        gBombPlantObjDescriptorHitDetectAdapter,
+        BombPlant_render,
+        gBombPlantObjDescriptorFreeAdapter,
+        gBombPlantObjDescriptorTypeIdAdapter,
+        gBombPlantObjDescriptorExtraSizeAdapter,
+    },
+    0,
 };

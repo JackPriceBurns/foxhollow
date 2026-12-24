@@ -6,7 +6,7 @@
  */
 #include "dlls/objects/251.h"
 #include "main/audio/sfx_trigger_ids.h"
-#include "main/dll/dll_00C4_tricky.h"
+#include "dlls/objects/196_Tricky.h"
 #include "main/dll/partfx_interface.h"
 #include "main/frame_timing.h"
 #include "main/gamebits.h"
@@ -38,6 +38,7 @@
 #define PRESSURESWITCHFB_TARGET_OBJECT_GROUP 5
 
 #define PRESSURESWITCHFB_PRESSED_TEXTURE_ID    0x100
+#define PRESSURESWITCHFB_SKIP_LATCH_IDENT      0x41996
 #define PRESSURESWITCHFB_DISABLED_TEXTURE_ID   0
 #define PRESSURESWITCHFB_NO_GAME_BIT           -1
 #define PRESSURESWITCHFB_TRACKED_POSITION_MASK 0xFF
@@ -47,9 +48,6 @@
 #define PRESSURESWITCHFB_SEQ_ID_LINK_UNDERW 0x0274
 #define PRESSURESWITCHFB_SEQ_ID_CC_PRESSURE 0x0545
 #define PRESSURESWITCHFB_SEQ_ID_GROUNDQUAKE 0x077B
-
-#define PRESSURESWITCHFB_TRACKED_CLASS_PLAYER 1
-#define PRESSURESWITCHFB_TRACKED_CLASS_TRICKY 2
 
 #define PRESSURESWITCHFB_TARGET_SEARCH_RADIUS 40.0f
 #define PRESSURESWITCHFB_PARTICLE_DISTANCE    200.0f
@@ -64,8 +62,6 @@
 #define PRESSURESWITCHFB_PARTICLE_ARG3     0x12
 
 #define PRESSURESWITCHFB_MOVEMENT_SFX_CHANNEL 8
-#define PRESSURESWITCHFB_TRICKY_COMMAND_KIND  1
-#define PRESSURESWITCHFB_TRICKY_COMMAND_TYPE  3
 
 int PressureSwitchFB_animEventCallback(GameObject* obj, int unused, ObjSeqState* animUpdate) {
     s16 sequenceId;
@@ -140,7 +136,7 @@ static inline void PressureSwitchFB_addTrackedObject(GameObject* obj, GameObject
     u8 trackedIndex;
 
     trackedIndex = 0;
-    if ((state->flags & PRESSURE_SWITCH_FB_FLAG_PLAYER_ONLY) != 0) {
+    if (state->flags.playerOnly != 0) {
         if (trackedObject != Obj_GetPlayerObject()) {
             return;
         }
@@ -178,8 +174,8 @@ void PressureSwitchFB_update(GameObject* obj) {
     state = obj->extra;
     enableGameBit = ObjAnim_ReadPlacementS16(&obj->anim, &placement->enableGameBit);
     pressedGameBit = ObjAnim_ReadPlacementS16(&obj->anim, &placement->pressedGameBit);
-    if ((state->flags & PRESSURE_SWITCH_FB_FLAG_ACTIVE) != 0) {
-        if ((state->flags & PRESSURE_SWITCH_FB_FLAG_RELEASED) == 0) {
+    if (state->flags.active != 0) {
+        if (state->flags.released == 0) {
             obj->anim.resetHitboxFlags |= INTERACT_FLAG_DISABLED;
         } else {
             obj->anim.resetHitboxFlags &= ~INTERACT_FLAG_DISABLED;
@@ -199,8 +195,8 @@ void PressureSwitchFB_update(GameObject* obj) {
         if (obj->anim.hitboxTransformState->contactObjectCount > 0) {
             for (i = 0; i < obj->anim.hitboxTransformState->contactObjectCount; i++) {
                 nearbyObject = obj->anim.hitboxTransformState->contactObjects[i];
-                if ((nearbyObject->anim.classId == PRESSURESWITCHFB_TRACKED_CLASS_PLAYER) ||
-                    (nearbyObject->anim.classId == PRESSURESWITCHFB_TRACKED_CLASS_TRICKY) ||
+                if ((nearbyObject->anim.classId == OBJECT_CLASS_PLAYER) ||
+                    (nearbyObject->anim.classId == OBJECT_CLASS_TRICKY) ||
                     (nearbyObject->anim.romDefNo == PRESSURESWITCHFB_TRACKED_SEQ_ID_A) ||
                     (nearbyObject->anim.romDefNo == PRESSURESWITCHFB_TRACKED_SEQ_ID_B)) {
                     isTrackedType = 1;
@@ -219,13 +215,13 @@ void PressureSwitchFB_update(GameObject* obj) {
             state->contactTimer = PRESSURESWITCHFB_CONTACT_FRAMES;
         }
         isMoving = 0;
-        if ((state->contactTimer != 0) && (state->flags & PRESSURE_SWITCH_FB_FLAG_LATCHED) == 0) {
-            if ((state->flags & PRESSURE_SWITCH_FB_FLAG_ACTIVE) != 0) {
+        if ((state->contactTimer != 0) && (state->flags.latched == 0)) {
+            if (state->flags.active != 0) {
                 if (playerIsQuakeShockwaveActive(Obj_GetPlayerObject()) != 0) {
-                    state->flags &= ~PRESSURE_SWITCH_FB_FLAG_RELEASED;
+                    state->flags.released = 0;
                 }
             }
-            if ((state->flags & PRESSURE_SWITCH_FB_FLAG_RELEASED) == 0) {
+            if (state->flags.released == 0) {
                 targetY = state->targetPosY - (f32)(u32)placement->pressDepth;
                 currentY = obj->anim.localPosY;
                 if (currentY < targetY) {
@@ -234,24 +230,24 @@ void PressureSwitchFB_update(GameObject* obj) {
                         obj->anim.localPosY = targetY;
                     }
                     mainSetBits(pressedGameBit, 1);
-                    if ((state->flags & PRESSURE_SWITCH_FB_FLAG_ACTIVE) != 0) {
+                    if (state->flags.active != 0) {
                         texture = objFindTexture(obj, 0, 0);
                         if (texture != NULL) {
-                            texture->textureId = PRESSURESWITCHFB_PRESSED_TEXTURE_ID;
+                            texture->frameFixed = PRESSURESWITCHFB_PRESSED_TEXTURE_ID;
                         }
-                        state->flags |= PRESSURE_SWITCH_FB_FLAG_LATCHED;
+                        state->flags.latched = 1;
                     }
                 } else {
                     obj->anim.localPosY = -(state->velocityY * timeDelta - currentY);
                     if (obj->anim.localPosY < targetY) {
                         obj->anim.localPosY = targetY;
                         mainSetBits(pressedGameBit, 1);
-                        if ((state->flags & PRESSURE_SWITCH_FB_FLAG_ACTIVE) != 0) {
+                        if (state->flags.active != 0) {
                             texture = objFindTexture(obj, 0, 0);
                             if (texture != NULL) {
-                                texture->textureId = PRESSURESWITCHFB_PRESSED_TEXTURE_ID;
+                                texture->frameFixed = PRESSURESWITCHFB_PRESSED_TEXTURE_ID;
                             }
-                            state->flags |= PRESSURE_SWITCH_FB_FLAG_LATCHED;
+                            state->flags.latched = 1;
                         }
                     } else {
                         isMoving = 1;
@@ -266,7 +262,7 @@ void PressureSwitchFB_update(GameObject* obj) {
                 }
             }
         } else {
-            if ((state->flags & PRESSURE_SWITCH_FB_FLAG_LATCHED) == 0) {
+            if (state->flags.latched == 0) {
                 currentY = obj->anim.localPosY;
                 if (currentY < state->targetPosY) {
                     obj->anim.localPosY = state->velocityY * timeDelta + currentY;
@@ -281,16 +277,15 @@ void PressureSwitchFB_update(GameObject* obj) {
                 if (mainGetBit(pressedGameBit) == 0) {
                     texture = objFindTexture(obj, 0, 0);
                     if (texture != NULL) {
-                        texture->textureId = PRESSURESWITCHFB_DISABLED_TEXTURE_ID;
+                        texture->frameFixed = PRESSURESWITCHFB_DISABLED_TEXTURE_ID;
                     }
-                    state->flags &= ~PRESSURE_SWITCH_FB_FLAG_LATCHED;
-                    state->flags |= PRESSURE_SWITCH_FB_FLAG_RELEASED;
+                    state->flags.latched = 0;
+                    state->flags.released = 1;
                 }
             }
         }
-        if (((obj->objectFlags & OBJECT_OBJFLAG_RENDERED) != 0) &&
-            (state->flags & PRESSURE_SWITCH_FB_FLAG_LATCHED) == 0 &&
-            (state->flags & PRESSURE_SWITCH_FB_FLAG_ACTIVE) != 0) {
+        if (((obj->objectFlags & OBJECT_OBJFLAG_RENDERED) != 0) && (state->flags.latched == 0) &&
+            (state->flags.active != 0)) {
             scratch = Obj_GetPlayerObject();
             if (Vec_distance(&obj->anim.worldPosX, &scratch->anim.worldPosX) < PRESSURESWITCHFB_PARTICLE_DISTANCE) {
                 effectParams.posX = 0.0f;
@@ -302,8 +297,8 @@ void PressureSwitchFB_update(GameObject* obj) {
                 effectIndex = 0;
                 do {
                     (*gPartfxInterface)
-                        ->spawnObject((void*)obj, PRESSURESWITCHFB_PARTFX_ID, &effectParams,
-                                      PRESSURESWITCHFB_PARTICLE_FLAGS, -1, NULL);
+                        ->spawnEffect(obj, PRESSURESWITCHFB_PARTFX_ID, &effectParams, PRESSURESWITCHFB_PARTICLE_FLAGS,
+                                      -1, NULL);
                     effectIndex++;
                 } while (effectIndex < PRESSURESWITCHFB_PARTICLE_COUNT);
             }
@@ -317,8 +312,8 @@ void PressureSwitchFB_update(GameObject* obj) {
             (mainGetBit(pressedGameBit) == 0)) {
             obj->anim.resetHitboxFlags &= ~INTERACT_FLAG_DISABLED;
             if ((obj->anim.resetHitboxFlags & INTERACT_FLAG_IN_RANGE) != 0) {
-                TRICKY_INTERFACE(trickyObj)->sideCommandEnable(trickyObj, obj, PRESSURESWITCHFB_TRICKY_COMMAND_KIND,
-                                                               PRESSURESWITCHFB_TRICKY_COMMAND_TYPE);
+                TRICKY_INTERFACE(trickyObj)->sideCommandEnable(trickyObj, obj, TRICKY_COMMAND_KIND_PRIORITY,
+                                                               TRICKY_COMMAND_TYPE_STAY);
             }
         }
     }
@@ -329,10 +324,12 @@ void PressureSwitchFB_init(GameObject* obj, PressureSwitchFBPlacement* placement
     PressureSwitchFBState* state;
     ObjTextureRuntimeSlot* texture;
     f32 defaultVelocity;
+    PressureSwitchFBFlags* flags;
     s16 pressedGameBit;
 
     anim = (ObjAnimComponent*)obj;
     state = obj->extra;
+    flags = &state->flags;
     pressedGameBit = ObjAnim_ReadPlacementS16(&obj->anim, &placement->pressedGameBit);
     obj->anim.rotX = (s16)(placement->rotXByte << 8);
     obj->objectFlags |= OBJECT_OBJFLAG_HIDDEN | OBJECT_OBJFLAG_HITDETECT_DISABLED;
@@ -343,8 +340,9 @@ void PressureSwitchFB_init(GameObject* obj, PressureSwitchFBPlacement* placement
     defaultVelocity = PRESSURESWITCHFB_DEFAULT_VELOCITY;
     state->velocityY = defaultVelocity;
     if (obj->anim.romDefNo == PRESSURESWITCHFB_SEQ_ID_GROUNDQUAKE) {
-        state->flags |=
-            PRESSURE_SWITCH_FB_FLAG_ACTIVE | PRESSURE_SWITCH_FB_FLAG_PLAYER_ONLY | PRESSURE_SWITCH_FB_FLAG_RELEASED;
+        flags->active = 1;
+        flags->playerOnly = 1;
+        flags->released = 1;
         state->velocityY = defaultVelocity;
     }
     state->targetPosY = placement->base.posY;
@@ -352,23 +350,24 @@ void PressureSwitchFB_init(GameObject* obj, PressureSwitchFBPlacement* placement
         s16 sequenceId;
         obj->anim.localPosY = state->targetPosY - (f32)(u32)placement->pressDepth;
         state->contactTimer = PRESSURESWITCHFB_INITIAL_CONTACT_TIME;
-        state->flags &= ~PRESSURE_SWITCH_FB_FLAG_RELEASED;
+        flags->released = 0;
         sequenceId = obj->anim.romDefNo;
         if (sequenceId != PRESSURESWITCHFB_SEQ_ID_LINK_SNOWPR) {
             if (sequenceId != PRESSURESWITCHFB_SEQ_ID_SH_PRESSURE) {
                 if (sequenceId != PRESSURESWITCHFB_SEQ_ID_LINK_UNDERW) {
                     if (sequenceId != PRESSURESWITCHFB_SEQ_ID_CC_PRESSURE) {
-                        if (fhConfigRevision() == 0 || placement->base.ident != 0x41996) {
-                            state->flags |= PRESSURE_SWITCH_FB_FLAG_LATCHED;
+                        if (fhConfigRevision() == 0 ||
+                            ((ObjPlacement*)obj->anim.placementData)->ident != PRESSURESWITCHFB_SKIP_LATCH_IDENT) {
+                            flags->latched = 1;
                         }
                     }
                 }
             }
         }
-        if ((state->flags & PRESSURE_SWITCH_FB_FLAG_ACTIVE) != 0) {
+        if (flags->active) {
             texture = objFindTexture(obj, 0, 0);
             if (texture != NULL) {
-                texture->textureId = PRESSURESWITCHFB_PRESSED_TEXTURE_ID;
+                texture->frameFixed = PRESSURESWITCHFB_PRESSED_TEXTURE_ID;
             }
         }
     }

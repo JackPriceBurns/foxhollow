@@ -39,7 +39,7 @@
 #define FIREFLY_AMP_MAX           0x3c
 #define FIREFLY_RADIUS_MARGIN     0x14
 
-static const f32 sFireFlyDespawnDelay[1] = {180.0f};
+static const f32 sFireFlyDespawnDelay[] = {180.0f};
 
 int firefly_animEventCallback(GameObject* obj) {
     firefly_activeTick(obj);
@@ -74,7 +74,7 @@ void firefly_initFlightRec(GameObject* obj, FireFlyFlightState* record) {
     record->posY = obj->anim.localPosY;
     record->posZ = obj->anim.localPosZ;
     record->firstFrame = 1;
-    record->unk74 = 1200.0f;
+    record->unk78 = 1200.0f;
 }
 
 void firefly_pickWanderTarget(GameObject* obj, FireFlyFlightState* record) {
@@ -156,8 +156,8 @@ s16 gFireFlyDespawnThreshold = 0xAA;
 
 /* Fade in, advance the B-spline, spawn trail effects, and detect touch. */
 void firefly_activeTick(GameObject* obj) {
-    FireFlyState* state = (obj)->extra;
-    ObjAnimComponent* objAnim = &(obj)->anim;
+    FireFlyState* state = obj->extra;
+    ObjAnimComponent* objAnim = &obj->anim;
     uintptr_t player = (uintptr_t)Obj_GetPlayerObject();
     if ((int)objAnim->alpha < FIREFLY_ALPHA_OPAQUE) {
         int newAlpha = (int)(2.0f * timeDelta + (f32)(int)objAnim->alpha);
@@ -167,7 +167,7 @@ void firefly_activeTick(GameObject* obj) {
         objAnim->alpha = newAlpha;
     }
     if (state->flight.splineT > 1.0f) {
-        state->flight.splineT = state->flight.splineT - 1.0f;
+        state->flight.splineT -= 1.0f;
         if (state->flight.pathAge >= 4) {
             state->flight.pathAge += 1;
         } else {
@@ -182,42 +182,42 @@ void firefly_activeTick(GameObject* obj) {
         state->flight.splineX[2] = state->flight.splineX[3];
         state->flight.splineY[2] = state->flight.splineY[3];
         state->flight.splineZ[2] = state->flight.splineZ[3];
-        state->flight.splineSpeed = 0.00015f * (f32)randomGetRange(0xa0, 0xb4);
+        state->flight.splineSpeed = 0.00015f * randomGetRange(0xa0, 0xb4);
         state->flight.splineX[3] = state->flight.targetX;
         state->flight.splineY[3] = state->flight.targetY;
         state->flight.splineZ[3] = state->flight.targetZ;
     }
-    (obj)->anim.localPosX = Curve_EvalBSpline(state->flight.splineX, state->flight.splineT, 0);
-    (obj)->anim.localPosY = Curve_EvalBSpline(state->flight.splineY, state->flight.splineT, 0);
-    (obj)->anim.localPosZ = Curve_EvalBSpline(state->flight.splineZ, state->flight.splineT, 0);
+    obj->anim.localPosX = Curve_EvalBSpline(state->flight.splineX, state->flight.splineT, 0);
+    obj->anim.localPosY = Curve_EvalBSpline(state->flight.splineY, state->flight.splineT, 0);
+    obj->anim.localPosZ = Curve_EvalBSpline(state->flight.splineZ, state->flight.splineT, 0);
     state->flight.splineT = state->flight.splineSpeed * timeDelta + state->flight.splineT;
-    (obj)->anim.rotX = getAngle((obj)->anim.localPosX - (obj)->anim.previousLocalPosX,
-                                (obj)->anim.localPosZ - (obj)->anim.previousLocalPosZ);
+    obj->anim.rotX =
+        getAngle(obj->anim.localPosX - obj->anim.previousLocalPosX, obj->anim.localPosZ - obj->anim.previousLocalPosZ);
     if (state->flight.kind == FIREFLY_KIND_BLUE_MAIN || state->flight.kind == FIREFLY_KIND_BLUE_NEAR) {
         (*gPartfxInterface)
-            ->spawnObject((void*)obj, FIREFLY_PARTFX_BLUE_TRAIL, NULL, FIREFLY_PARTFX_KIND,
-                          FIREFLY_PARTFX_INVALID_HANDLE, NULL);
+            ->spawnEffect(obj, FIREFLY_PARTFX_BLUE_TRAIL, NULL, FIREFLY_PARTFX_KIND, FIREFLY_PARTFX_INVALID_HANDLE,
+                          NULL);
     } else {
         (*gPartfxInterface)
-            ->spawnObject((void*)obj, FIREFLY_PARTFX_ORANGE_TRAIL, NULL, FIREFLY_PARTFX_KIND,
-                          FIREFLY_PARTFX_INVALID_HANDLE, NULL);
+            ->spawnEffect(obj, FIREFLY_PARTFX_ORANGE_TRAIL, NULL, FIREFLY_PARTFX_KIND, FIREFLY_PARTFX_INVALID_HANDLE,
+                          NULL);
     }
     /* Compare against the player's world position. */
-    if (Vec_xzDistance((f32*)(player + 0x18), &(obj)->anim.placement->posX) < state->flight.playerRadius) {
+    if (Vec_xzDistance((f32*)(player + 0x18), &obj->anim.placement->posX) < state->flight.playerRadius) {
         f32 maxAlpha;
         f32 curAlpha;
         if (state->flight.kind == FIREFLY_KIND_BLUE_NEAR) {
             (*gPartfxInterface)
-                ->spawnObject((void*)obj, FIREFLY_PARTFX_BLUE_NEAR, NULL, FIREFLY_PARTFX_KIND,
-                              FIREFLY_PARTFX_INVALID_HANDLE, NULL);
+                ->spawnEffect(obj, FIREFLY_PARTFX_BLUE_NEAR, NULL, FIREFLY_PARTFX_KIND, FIREFLY_PARTFX_INVALID_HANDLE,
+                              NULL);
         } else if (state->flight.kind == FIREFLY_KIND_ORANGE_NEAR) {
             (*gPartfxInterface)
-                ->spawnObject((void*)obj, FIREFLY_PARTFX_ORANGE_NEAR, NULL, FIREFLY_PARTFX_KIND,
-                              FIREFLY_PARTFX_INVALID_HANDLE, NULL);
+                ->spawnEffect(obj, FIREFLY_PARTFX_ORANGE_NEAR, NULL, FIREFLY_PARTFX_KIND, FIREFLY_PARTFX_INVALID_HANDLE,
+                              NULL);
         } else if (state->flight.kind == FIREFLY_KIND_ORANGE_ALT_NEAR) {
             (*gPartfxInterface)
-                ->spawnObject((void*)obj, FIREFLY_PARTFX_ORANGE_NEAR, NULL, FIREFLY_PARTFX_KIND,
-                              FIREFLY_PARTFX_INVALID_HANDLE, NULL);
+                ->spawnEffect(obj, FIREFLY_PARTFX_ORANGE_NEAR, NULL, FIREFLY_PARTFX_KIND, FIREFLY_PARTFX_INVALID_HANDLE,
+                              NULL);
         }
         if ((curAlpha = state->flight.proximityAlpha) < (maxAlpha = 0.003f)) {
             state->flight.proximityAlpha += 0.00001f;
@@ -237,18 +237,18 @@ void firefly_activeTick(GameObject* obj) {
         }
     }
     {
-        f32 dy = (obj)->anim.localPosY - ((GameObject*)player)->anim.localPosY;
+        f32 dy = obj->anim.localPosY - ((GameObject*)player)->anim.localPosY;
         if ((state->flags & FIREFLY_FLAG_PLAYER_TOUCHED) == 0) {
             if (dy < 35.0f && dy > 0.0f) {
-                if (getXZDistanceSquared(&(obj)->anim.worldPosX, (f32*)(player + 0x18)) < 225.0f) {
+                if (getXZDistanceSquared(&obj->anim.worldPosX, (f32*)(player + 0x18)) < 225.0f) {
                     state->flags = (u8)(state->flags | FIREFLY_FLAG_PLAYER_TOUCHED);
                     if (mainGetBit(FIREFLY_FIRST_TOUCH_BIT) == 0) {
                         state->messageParam = -1;
-                        ObjMsg_SendToObject((void*)player, FIREFLY_MESSAGE_TALK, obj, (uintptr_t)&state->messageParam);
+                        ObjMsg_SendToObject((void*)player, FIREFLY_MESSAGE_TALK, obj, &state->messageParam);
                         mainSetBits(FIREFLY_FIRST_TOUCH_BIT, 1);
                     } else {
-                        FireFlyState* st = (obj)->extra;
-                        (obj)->anim.flags = (s16)((obj)->anim.flags | OBJANIM_FLAG_HIDDEN);
+                        FireFlyState* st = obj->extra;
+                        obj->anim.flags = (s16)(obj->anim.flags | OBJANIM_FLAG_HIDDEN);
                         st->flight.despawnTimer = sFireFlyDespawnDelay[0];
                         gameBitIncrement(FIREFLY_COLLECT_COUNT_BIT_A);
                         gameBitIncrement(FIREFLY_COLLECT_COUNT_BIT_B);
@@ -271,8 +271,8 @@ int firefly_getObjectTypeId(void) {
 void firefly_free(GameObject* obj) {
     FireFlyState* state = obj->extra;
 
-    modelLightStruct_freeSlot((ModelLightStruct**)state);
-    (*gExpgfxInterface)->freeSource2((uintptr_t)obj);
+    modelLightStruct_freeSlot((ModelLightStruct**)&state->flight.ownerData.pointLight);
+    (*gExpgfxInterface)->freeSource2(obj);
 }
 
 void firefly_render(void) {
@@ -311,7 +311,7 @@ void firefly_update(GameObject* obj) {
         }
         state->flight.activeFlags.active = isActive;
         if (state->flight.activeFlags.active != 0) {
-            state->light = modelLightStruct_createPointLight((void*)obj, 100, 0xFF, 100, 0);
+            state->flight.ownerData.pointLight = modelLightStruct_createPointLight(obj, 100, 0xFF, 100, 0);
         }
     } else {
         if (timerCountDown(&state->flight.lifeTimer) != 0) {
@@ -319,6 +319,7 @@ void firefly_update(GameObject* obj) {
         }
         if (state->flight.despawnTimer > 0.0f) {
             state->flight.despawnTimer -= timeDelta;
+            /* The retail threshold is 170 frames. */
             if (state->flight.despawnTimer > gFireFlyDespawnThreshold) {
                 itemPickupDoParticleFx(obj, 2.0f, 4, 5);
             }
@@ -334,10 +335,10 @@ void firefly_update(GameObject* obj) {
 void firefly_init(GameObject* obj, FireFlyMapData* mapData) {
     FireFlyState* state;
 
-    state = (obj)->extra;
+    state = obj->extra;
     firefly_initFlightRec(obj, &state->flight);
-    (obj)->anim.alpha = 0;
-    (obj)->animEventCallback = firefly_animEventCallback;
+    obj->anim.alpha = 0;
+    obj->animEventCallback = firefly_animEventCallback;
     ObjMsg_AllocQueue(obj, 1);
     storeZeroToFloatParam(&state->flight.lifeTimer);
     if (ObjAnim_ReadPlacementS16(&obj->anim, &(mapData->variantParam)) == 0x7f) {

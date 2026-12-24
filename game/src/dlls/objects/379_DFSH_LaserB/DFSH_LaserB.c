@@ -5,7 +5,7 @@
  */
 #include "dlls/objects/379_DFSH_LaserB.h"
 
-#include "dolphin/math.h"
+#include "MSL_C/PPCEABI/bare/H/math_trig_api.h"
 #include "main/audio/sfx.h"
 #include "main/audio/sfx_trigger_ids.h"
 #include "main/dll/dll_0081_modgfx.h"
@@ -129,7 +129,7 @@ void dfshLaserBeam_update(GameObject* obj) {
     beamPlane = -(obj->anim.localPosX * beamDirectionX + obj->anim.localPosZ * beamDirectionZ);
     player = Obj_GetPlayerObject();
 
-    state->damageCooldown = state->damageCooldown - framesThisStep;
+    state->damageCooldown -= framesThisStep;
     if (state->damageCooldown < 0) {
         state->damageCooldown = 0;
     }
@@ -194,7 +194,7 @@ void dfshLaserBeam_update(GameObject* obj) {
                         Sfx_PlayFromObject(obj, SFXTRIG_wp_espk2_c);
                         for (i = 0; i < DFSH_LASER_BEAM_HIT_PARTICLE_COUNT; i++) {
                             (*gPartfxInterface)
-                                ->spawnObject(Obj_GetPlayerObject(), DFSH_LASER_BEAM_HIT_PARTICLE_ID, NULL,
+                                ->spawnEffect(Obj_GetPlayerObject(), DFSH_LASER_BEAM_HIT_PARTICLE_ID, NULL,
                                               DFSH_LASER_BEAM_HIT_PARTICLE_MODE, -1, NULL);
                         }
                         state->knockbackTargetX = beamDirectionX * pushDistance + player->anim.localPosX;

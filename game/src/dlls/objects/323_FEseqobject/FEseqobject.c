@@ -39,7 +39,7 @@ typedef enum FEseqobjectMessage {
 
 static inline void FEseqobject_spawnEffect(GameObject* obj, PartFxSpawnParams* params) {
     (*gPartfxInterface)
-        ->spawnObject(obj, FESEQOBJECT_PARTICLE_EFFECT_ID, params, FESEQOBJECT_PARTICLE_SPAWN_MODE,
+        ->spawnEffect(obj, FESEQOBJECT_PARTICLE_EFFECT_ID, params, FESEQOBJECT_PARTICLE_SPAWN_MODE,
                       FESEQOBJECT_PARTICLE_MODEL_NONE, NULL);
 }
 
@@ -48,9 +48,9 @@ int FEseqobject_SeqFn(GameObject* obj, int unused, ObjSeqState* animUpdate) {
     register GameObject* self = obj;
     GameObject* receiver;
     int i;
-    uintptr_t sender;
+    GameObject* sender;
     int message;
-    u32 param;
+    void* param;
     int receiverCount;
     GameObject** receivers;
     f32 effectScale;

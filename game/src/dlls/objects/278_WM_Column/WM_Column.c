@@ -64,7 +64,7 @@ void WM_Column_update(GameObject* obj) {
 
     state = obj->extra;
     nearestDistance = WM_COLUMN_INITIAL_SEARCH_DISTANCE;
-    if ((*gCarryableInterface)->updateHeld(obj, state) != 0) {
+    if ((*gCarryableInterface)->updateHeld(obj, (CarryableState*)obj->extra) != 0) {
         if ((obj->userData1 & WM_COLUMN_USER_FLAG_CLEAR_SPOT_ON_GRAB) != 0) {
             objects = ObjList_GetObjects(&objectIndex, &objectCount);
             for (; objectIndex < objectCount; objectIndex++) {

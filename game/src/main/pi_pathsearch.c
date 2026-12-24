@@ -1,48 +1,23 @@
-#include "dolphin/PPCArch.h"
-#include "dolphin/mtx.h"
+#include "main/pi_dolphin_path.h"
 #include "main/dll/rom_curve_interface.h"
 #include "main/dll/dll_0015_curves.h"
 #include "main/dll/rom_curve_def.h"
+#include "main/gamebit_ids.h"
 #include "main/gamebits.h"
 #include "main/pi_dolphin.h"
 #include "main/mm.h"
-#include "main/texture.h"
-#include "dolphin/os/OSInterrupt.h"
 #include "main/pi_dolphin_texture.h"
-#include "main/track_dolphin.h"
-#include "PowerPC_EABI_Support/Msl/MSL_C/MSL_Common/printf.h"
-#include "dolphin/os/OSArena.h"
-#include "dolphin/gx/GXLighting.h"
-#include "dolphin/gx/GXGeometry.h"
-#include "dolphin/gx/GXCpu2Efb.h"
-#include "dolphin/gx/GXTev.h"
-#include "dolphin/gx/GXTexture.h"
-#include "dolphin/gx/GXTransform.h"
-#include "main/camera.h"
-#include "main/gameloop.h"
-#include "main/map_load.h"
-#include "main/map_texscroll.h"
-#include "main/table_file.h"
-#include "main/rcp_dolphin.h"
-#include "main/sky.h"
-#include "main/textrender.h"
 #include "main/vecmath_distance.h"
-#include "track/intersect.h"
-#include "track/intersect_depth_read.h"
-#include "main/objprint_load.h"
-#include "dolphin/os/OSAlloc.h"
-#include "main/objmodel.h"
-#include "main/rcp_dolphin_render.h"
-#include "dolphin/gx/GXBump.h"
 
 static int pathSearchNodeMatchesTarget(PathSearch* search, PathSearchNode* node) {
     RomCurveDef* point;
-    intptr_t target;
-    target = search->pathId;
+    ptrdiff_t target;
+    target = search->target;
     point = (RomCurveDef*)node->point;
     switch (point->type) {
     case ROMCURVE_TYPE_TRICKY: {
         u8 idx = node->parentIndex;
+        /* Retail rejects every high-bit parent index, not only PATH_SEARCH_NO_NODE. */
         if ((idx & 0x80) == 0) {
             if (point->walkGroup != 0) {
                 return target == point->walkGroup;
@@ -50,9 +25,9 @@ static int pathSearchNodeMatchesTarget(PathSearch* search, PathSearchNode* node)
                 RomCurveDef* parent;
                 int i;
                 parent = (RomCurveDef*)search->nodes[idx].point;
-                for (i = 0; i < 4; i++) {
+                for (i = 0; i < ROMCURVE_LINK_COUNT; i++) {
                     if (point->id == (u32)parent->linkIds[i]) {
-                        return target == ((u8*)parent)[i + 4];
+                        return target == ((u8*)parent)[i + (int)offsetof(RomCurveDef, linkWalkGroups)];
                     }
                 }
             }
@@ -60,7 +35,7 @@ static int pathSearchNodeMatchesTarget(PathSearch* search, PathSearchNode* node)
         return 0;
     }
     default:
-        return target == (intptr_t)point;
+        return target == (ptrdiff_t)point;
     }
 }
 
@@ -95,25 +70,23 @@ static void pathSearchHeapSiftDown(PathHeapEntry* heap, int size, int idx) {
 static inline void pathSearchHeapInsert(PathSearch* search, u16 index, u32 distance) {
     int i;
     u32 key;
-    u16 idx16;
+    u16 nodeIndex;
     int parent;
-    u32* heap;
-    u16* hh;
-    heap = (u32*)search->heap;
-    hh = (u16*)heap;
-    hh[++search->heapSize * 4 + 2] = index;
-    *(u32*)((uintptr_t)heap + search->heapSize * 8) = -1 - distance;
+    PathHeapEntry* heap;
+    heap = search->heap;
+    heap[++search->heapSize].nodeIndex = index;
+    heap[search->heapSize].priority = -1 - distance;
     i = search->heapSize;
-    key = *(u32*)((uintptr_t)heap + i * 8);
-    idx16 = hh[i * 4 + 2];
-    *heap = -1;
-    while (parent = i >> 1, *(u32*)(hh + parent * 4) < key) {
-        *(u16*)((uintptr_t)heap + i * 8 + 4) = *(u16*)((uintptr_t)heap + (int)((long)parent * 8) + 4);
-        *(u32*)((uintptr_t)heap + i * 8) = *(u32*)((uintptr_t)heap + (int)((long)parent * 8));
+    key = heap[i].priority;
+    nodeIndex = heap[i].nodeIndex;
+    heap[0].priority = -1;
+    while (parent = i >> 1, heap[(s32)parent].priority < key) {
+        heap[i].nodeIndex = heap[parent].nodeIndex;
+        heap[i].priority = heap[parent].priority;
         i = parent;
     }
-    *(u32*)((uintptr_t)heap + i * 8) = key;
-    hh[i * 4 + 2] = idx16;
+    heap[i].priority = key;
+    heap[i].nodeIndex = nodeIndex;
 }
 
 static inline void pathSearchClear(PathSearch* search) {
@@ -121,7 +94,7 @@ static inline void pathSearchClear(PathSearch* search) {
 
     search->heapSize = 0;
     search->nodeCount = 0;
-    for (i = 0; i < 0xfe; i++) {
+    for (i = 0; i < PATH_SEARCH_NODE_CAPACITY; i++) {
         search->heap[i].priority = 0;
         search->nodes[i].visited = 0;
     }
@@ -145,92 +118,93 @@ static inline int pathSearchFindPointNode(PathSearch* search, RomCurveDef* point
     return -1;
 }
 
-void pathSearchAddNeighbor(PathSearch* search, PathSearchNode* previousNode, int previousNodeIndex, u32 routeDistance,
-                           RomCurveDef* candidatePoint) {
+static inline void pathSearchHeapSiftUp(PathHeapEntry* heap, int heapIndex) {
+    PathHeapEntry* entry = &heap[heapIndex];
+    u32 priority = entry->priority;
+    u16 nodeIndex = entry->nodeIndex;
+    int parent;
+    heap[0].priority = -1;
+    while (parent = heapIndex >> 1, heap[(s32)parent].priority < priority) {
+        heap[heapIndex].nodeIndex = heap[parent].nodeIndex;
+        heap[heapIndex].priority = heap[parent].priority;
+        heapIndex = parent;
+    }
+    heap[heapIndex].priority = priority;
+    heap[heapIndex].nodeIndex = nodeIndex;
+}
+
+static inline void pathSearchHeapChangePriority(PathHeapEntry* heap, int heapSize, u16 targetNodeIndex,
+                                                u32 newPriority) {
     int heapIndex;
-    u16* heapHalves;
+    int searchIndex;
+    PathHeapEntry* entry;
+    u32 oldPriority;
+    searchIndex = 0;
+    for (; searchIndex <= heapSize; searchIndex++) {
+        if (targetNodeIndex == heap[searchIndex].nodeIndex) {
+            heapIndex = searchIndex;
+            searchIndex = heapSize + 1;
+        }
+    }
+    entry = &heap[heapIndex];
+    oldPriority = entry->priority;
+    entry->priority = newPriority;
+    if (newPriority < oldPriority) {
+        pathSearchHeapSiftDown(heap, heapSize, heapIndex);
+    } else if (newPriority > oldPriority) {
+        pathSearchHeapSiftUp(heap, heapIndex);
+    }
+}
+
+void pathSearchAddNeighbor(PathSearch* search, PathSearchNode* previousNode, int previousNodeIndex, u32 routeCost,
+                           RomCurveDef* candidatePoint) {
     int pointCount;
     PathSearchNode* newNode;
-    u32* heap;
-    int foundNodeIndex[2];
+    int foundNodeIndex;
     PathSearchNode* addedNode;
     int visited;
     int pointIndex;
     if (pathSearchNodeMatchesTarget(search, previousNode) != 0) {
         pointIndex = search->nodeCount;
-        if (pointIndex != 0xfe) {
+        if (pointIndex != PATH_SEARCH_NODE_CAPACITY) {
             newNode = &search->nodes[search->nodeCount++];
             newNode->point = candidatePoint;
-            newNode->routeDistance = routeDistance;
+            newNode->routeCost = routeCost;
             newNode->parentIndex = (u16)previousNodeIndex;
-            newNode->distanceToTarget = (u32)vec3f_distanceSquared(&newNode->point->x, search->targetPosition);
+            newNode->distanceToTargetSq = (u32)vec3f_distanceSquared(&newNode->point->x, search->targetPosition);
         }
         pathSearchHeapInsert(search, pointIndex, 1);
     }
-    foundNodeIndex[0] = pathSearchFindPointNode(search, candidatePoint, &pointCount, &visited);
-    if (foundNodeIndex[0] >= 0 && visited == 0) {
-        PathSearchNode* existingNode = &search->nodes[foundNodeIndex[0]];
-        if (routeDistance < existingNode->routeDistance) {
-            int heapSize;
-            u16 targetNodeIndex;
-            int searchIndex;
+    foundNodeIndex = pathSearchFindPointNode(search, candidatePoint, &pointCount, &visited);
+    if (foundNodeIndex >= 0 && visited == 0) {
+        PathSearchNode* existingNode = &search->nodes[foundNodeIndex];
+        if (routeCost < existingNode->routeCost) {
             u32 newPriority;
-            u32* entry;
-            u32 oldPriority;
             existingNode->parentIndex = previousNodeIndex;
-            existingNode->routeDistance = routeDistance;
-            newPriority = existingNode->distanceToTarget + existingNode->routeDistance;
-            heapSize = search->heapSize;
-            heap = (u32*)search->heap;
-            heapHalves = (u16*)heap;
-            searchIndex = 0;
-            targetNodeIndex = foundNodeIndex[0];
-            for (; searchIndex <= heapSize; searchIndex++) {
-                if (targetNodeIndex == *(u16*)(heap + searchIndex * 2 + 1)) {
-                    heapIndex = searchIndex;
-                    searchIndex = heapSize + 1;
-                }
-            }
-            entry = heap + heapIndex * 2;
-            oldPriority = *entry;
-            *entry = newPriority;
-            if (newPriority < oldPriority) {
-                pathSearchHeapSiftDown((PathHeapEntry*)heap, heapSize, heapIndex);
-            } else if (newPriority > oldPriority) {
-                u32 priority = *entry;
-                int parent;
-                u16 nodeIndex = ((u16*)entry)[2];
-                *heap = -1;
-                while (parent = heapIndex >> 1, *(u32*)(heapHalves + parent * 4) < priority) {
-                    *(u16*)((uintptr_t)heap + heapIndex * 8 + 4) =
-                        *(u16*)((uintptr_t)heap + (int)((long)parent * 8) + 4);
-                    *(u32*)((uintptr_t)heap + heapIndex * 8) = *(u32*)((uintptr_t)heap + (int)((long)parent * 8));
-                    heapIndex = parent;
-                }
-                *(u32*)((uintptr_t)heap + heapIndex * 8) = priority;
-                heapHalves[heapIndex * 4 + 2] = nodeIndex;
-            }
+            existingNode->routeCost = routeCost;
+            newPriority = existingNode->distanceToTargetSq + existingNode->routeCost;
+            pathSearchHeapChangePriority(search->heap, search->heapSize, foundNodeIndex, newPriority);
         }
-    } else if (foundNodeIndex[0] < 0) {
-        if (pointCount == 0xfe) {
+    } else if (foundNodeIndex < 0) {
+        if (pointCount == PATH_SEARCH_NODE_CAPACITY) {
             addedNode = NULL;
         } else {
             addedNode = &search->nodes[search->nodeCount++];
             addedNode->point = candidatePoint;
-            addedNode->routeDistance = routeDistance;
+            addedNode->routeCost = routeCost;
             addedNode->parentIndex = (u16)previousNodeIndex;
-            addedNode->distanceToTarget = (u32)vec3f_distanceSquared(&addedNode->point->x, search->targetPosition);
+            addedNode->distanceToTargetSq = (u32)vec3f_distanceSquared(&addedNode->point->x, search->targetPosition);
         }
         if (addedNode != NULL) {
-            if (addedNode->distanceToTarget > search->closestDistance) {
-                u32 newPriority = addedNode->distanceToTarget + addedNode->routeDistance;
+            if (addedNode->distanceToTargetSq > search->closestDistanceSq) {
+                u32 newPriority = addedNode->distanceToTargetSq + addedNode->routeCost;
                 pathSearchHeapInsert(search, pointCount, newPriority);
             } else {
                 u32 newPriority;
-                if (addedNode->distanceToTarget < search->closestDistance) {
-                    search->closestDistance = addedNode->distanceToTarget;
+                if (addedNode->distanceToTargetSq < search->closestDistanceSq) {
+                    search->closestDistanceSq = addedNode->distanceToTargetSq;
                 }
-                newPriority = addedNode->distanceToTarget + addedNode->routeDistance;
+                newPriority = addedNode->distanceToTargetSq + addedNode->routeCost;
                 pathSearchHeapInsert(search, pointCount, newPriority);
             }
         }
@@ -245,16 +219,16 @@ void pathSearchExpandNode(PathSearch* search, PathSearchNode* node, int idx) {
     int bit;
     int t;
     point = (RomCurveDef*)node->point;
-    if (search->routeFlags != 0) {
-        t = point->blockedLinkMask;
+    if (search->reverse != 0) {
+        t = point->backwardLinkMask;
     } else {
-        t = ~point->blockedLinkMask;
+        t = ~point->backwardLinkMask;
     }
     bit = 0;
     link = (char*)point;
     mask = t;
-    for (; bit < 4; bit++) {
-        int linkId = ((RomCurveDef*)link)->linkIds[0];
+    for (; bit < ROMCURVE_LINK_COUNT; bit++) {
+        int linkId = *(s32*)(link + offsetof(RomCurveDef, linkIds));
         if (linkId > -1 && (mask & (1 << bit)) != 0) {
             linked = (RomCurveDef*)(*gRomCurveInterface)->getById(linkId);
             if (linked != NULL) {
@@ -262,21 +236,23 @@ void pathSearchExpandNode(PathSearch* search, PathSearchNode* node, int idx) {
                 case ROMCURVE_TYPE_TRICKY: {
                     s16 requiredBit;
                     s16 forbiddenBit;
-                    mainGetBit(0x4e2);
+                    mainGetBit(GAMEBIT_TrickyPathRelated04E2);
                     requiredBit = fhReadBES16(&linked->requiredBit);
                     if (requiredBit == -1 || mainGetBit(requiredBit) != 0) {
                         forbiddenBit = fhReadBES16(&linked->forbiddenBit);
                         if (forbiddenBit == -1 || mainGetBit(forbiddenBit) == 0) {
-                            if (!(linked->unk1A == 8 && point->unk1A == 9)) {
-                                f32 d = vec3f_distanceSquared(&point->x, &linked->x);
-                                pathSearchAddNeighbor(search, node, idx, (u32)((f32)node->routeDistance + d), linked);
+                            if (!(linked->subtype == ROMCURVE_TRICKY_SUBTYPE_BLOCKED_PAIR_A &&
+                                  point->subtype == ROMCURVE_TRICKY_SUBTYPE_BLOCKED_PAIR_B)) {
+                                f32 segmentDistanceSq = vec3f_distanceSquared(&point->x, &linked->x);
+                                pathSearchAddNeighbor(search, node, idx,
+                                                      (u32)((f32)node->routeCost + segmentDistanceSq), linked);
                             }
                         }
                     }
                     break;
                 }
                 default:
-                    lbl_803DCD08 = (char*)linked;
+                    gPathSearchLastNonTrickyPoint = (char*)linked;
                     break;
                 }
             }
@@ -299,32 +275,29 @@ int pathSearchBuildPath(PathSearch* search) {
     PathSearchNode* node;
     u32 cur;
     u32 prev;
-    int i;
     int count;
     PathSearchNode* entry;
 
     prev = search->currentNode;
     node = &search->nodes[prev];
-    node->childIndex = 0xff;
-    while ((cur = node->parentIndex) != 0xff) {
+    node->childIndex = PATH_SEARCH_NO_NODE;
+    while ((cur = node->parentIndex) != PATH_SEARCH_NO_NODE) {
         node = &search->nodes[cur];
         node->childIndex = prev;
         prev = cur;
     }
-    if (node->childIndex == 0xff) {
+    if (node->childIndex == PATH_SEARCH_NO_NODE) {
         entry = NULL;
     } else {
         entry = &search->nodes[node->childIndex];
     }
     count = 0;
-    i = 0;
     while (entry != NULL) {
-        *(RomCurveDef**)((char*)search->path + i) = entry->point;
-        i += sizeof(RomCurveDef*);
+        search->path[count] = entry->point;
         count++;
-        if (count >= 100) {
+        if (count >= PATH_SEARCH_PATH_CAPACITY) {
             entry = NULL;
-        } else if (entry->childIndex == 0xff) {
+        } else if (entry->childIndex == PATH_SEARCH_NO_NODE) {
             entry = NULL;
         } else {
             entry = &search->nodes[entry->childIndex];
@@ -335,67 +308,67 @@ int pathSearchBuildPath(PathSearch* search) {
     return count;
 }
 
-int pathSearchStep(PathSearch* search, u32 n_) {
-    int n;
-    PathSearch* q = search;
+int pathSearchStep(PathSearch* search, u32 maxSteps) {
+    int stepsRemaining;
+    PathSearch* state = (void*)search;
     int idx;
     int done;
     int result;
     PathSearchNode* elem;
     PathHeapEntry* heap;
-    n = n_;
+    stepsRemaining = maxSteps;
     done = 0;
-    result = 0;
-    while (done == 0 && n != 0) {
-        heap = q->heap;
-        if (q->heapSize == 0) {
+    result = PATH_SEARCH_PENDING;
+    while (done == 0 && stepsRemaining != 0) {
+        heap = state->heap;
+        if (state->heapSize == 0) {
             idx = -1;
         } else {
             idx = heap[1].nodeIndex;
-            heap[1].priority = heap[q->heapSize].priority;
-            heap[1].nodeIndex = heap[q->heapSize--].nodeIndex;
-            pathSearchHeapSiftDown(heap, q->heapSize, 1);
+            heap[1].priority = heap[state->heapSize].priority;
+            heap[1].nodeIndex = heap[state->heapSize--].nodeIndex;
+            pathSearchHeapSiftDown(heap, state->heapSize, 1);
         }
         if (idx >= 0) {
-            elem = &q->nodes[idx];
-            q->currentNode = idx;
-            if (pathSearchNodeMatchesTarget(q, elem) != 0) {
+            elem = &state->nodes[idx];
+            state->currentNode = idx;
+            if (pathSearchNodeMatchesTarget(state, elem) != 0) {
                 done = 1;
-                result = 1;
+                result = PATH_SEARCH_REACHED_TARGET;
             } else {
                 elem->visited = 1;
-                pathSearchExpandNode(q, elem, idx);
+                pathSearchExpandNode(state, elem, idx);
             }
         } else {
             done = 1;
-            result = -1;
+            result = PATH_SEARCH_EXHAUSTED;
         }
-        n--;
+        stepsRemaining--;
     }
     return result;
 }
 
-int pathSearchBegin(PathSearch* queue, RomCurveDef* startPoint, f32* targetPosition, intptr_t pathId, u32 routeFlags) {
+int pathSearchBegin(PathSearch* queue, RomCurveDef* startPoint, f32* targetPosition, ptrdiff_t target, u32 reverse) {
     PathSearchNode* node;
     int nodeCount;
 
     pathSearchClear(queue);
     queue->startPoint = startPoint;
     queue->targetPosition = targetPosition;
-    queue->pathId = pathId;
-    queue->routeFlags = routeFlags & 1;
-    queue->closestDistance = 10000;
+    queue->target = target;
+    queue->reverse = reverse & 1;
+    queue->closestDistanceSq = 10000;
     nodeCount = queue->nodeCount;
-    if (nodeCount == 0xfe) {
+    if (nodeCount == PATH_SEARCH_NODE_CAPACITY) {
         node = NULL;
     } else {
         node = &queue->nodes[queue->nodeCount++];
         node->point = startPoint;
-        node->routeDistance = 0;
-        node->parentIndex = 0xff;
-        node->distanceToTarget = (u32)vec3f_distanceSquared(&node->point->x, queue->targetPosition);
+        node->routeCost = 0;
+        node->parentIndex = PATH_SEARCH_NO_NODE;
+        node->distanceToTargetSq = (u32)vec3f_distanceSquared(&node->point->x, queue->targetPosition);
     }
-    pathSearchHeapInsert(queue, queue->nodeCount - 1, node->distanceToTarget + node->routeDistance);
+    pathSearchHeapInsert(queue, queue->nodeCount - 1, node->distanceToTargetSq + node->routeCost);
     return 0;
 }
 
@@ -407,10 +380,12 @@ void freeAndNull(void** p) {
 }
 
 void pathSearchInit(PathSearch* search) {
-    search->nodes = (PathSearchNode*)mmAlloc(
-        0xfe * sizeof(PathSearchNode) + 0xfe * sizeof(PathHeapEntry) + 100 * sizeof(RomCurveDef*), 0x10, 0);
-    search->heap = (PathHeapEntry*)&search->nodes[0xfe];
-    search->path = (RomCurveDef**)&search->heap[0xfe];
+    search->nodes = (PathSearchNode*)mmAlloc(PATH_SEARCH_NODE_CAPACITY * sizeof(PathSearchNode) +
+                                                 PATH_SEARCH_NODE_CAPACITY * sizeof(PathHeapEntry) +
+                                                 PATH_SEARCH_PATH_CAPACITY * sizeof(RomCurveDef*),
+                                             0x10, 0);
+    search->heap = (PathHeapEntry*)&search->nodes[PATH_SEARCH_NODE_CAPACITY];
+    search->path = (RomCurveDef**)&search->heap[PATH_SEARCH_NODE_CAPACITY];
 }
 
 void allocSomething32bytes(void) {

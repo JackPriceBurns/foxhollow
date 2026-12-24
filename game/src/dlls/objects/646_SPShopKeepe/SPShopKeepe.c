@@ -36,8 +36,8 @@
 #include "main/vecmath.h"
 #include "main/dll/SP/dll_0285_spshop.h"
 #include "main/dll/SP/dll_0286_spshopkeeper.h"
-#include "dolphin/math.h"
-#include "dolphin/MSL_C/PPCEABI/bare/H/math_float_helpers.h"
+#include "MSL_C/PPCEABI/bare/H/math_api.h"
+#include "MSL_C/PPCEABI/bare/H/math_float_helpers.h"
 #include "main/object_render.h"
 #include "dlls/object_descriptor.h"
 #include "main/game_timer_control.h"
@@ -202,7 +202,7 @@ int ShopKeeper_moveToCurvePoint(GameObject* obj, BaddieState* baddie)
 
     *(RomCurveSearchPair*)head = gShopKeeperCurveSearchKinds;
     playerObj = Obj_GetPlayerObject();
-    state = (obj)->extra;
+    state = obj->extra;
 
     if (baddie->moveJustStartedA != 0)
     {
@@ -215,9 +215,9 @@ int ShopKeeper_moveToCurvePoint(GameObject* obj, BaddieState* baddie)
             if (found != -1)
             {
                 node = (ShopKeeperCurveNode*)(*gRomCurveInterface)->getById(found);
-                (obj)->anim.localPosX = node->x;
-                (obj)->anim.localPosY = 6.0f + node->y;
-                (obj)->anim.localPosZ = node->z;
+                obj->anim.localPosX = node->x;
+                obj->anim.localPosY = 6.0f + node->y;
+                obj->anim.localPosZ = node->z;
                 obj->anim.rotX = (s16)((s32)node->rotZ << 8);
                 state->bobBaseY = 6.0f + node->y;
                 state->bobPhase = 0;
@@ -278,15 +278,14 @@ int ShopKeeper_updateScarabGame(GameObject* obj)
     int now;
     int limit;
 
-    state = (obj)->extra;
-    (obj)->anim.resetHitboxFlags =
-        (u8)((obj)->anim.resetHitboxFlags | INTERACT_FLAG_DISABLED);
+    state = obj->extra;
+    obj->anim.resetHitboxFlags = (u8)(obj->anim.resetHitboxFlags | INTERACT_FLAG_DISABLED);
     state->opacity = 0;
     ObjHits_DisableObject(obj);
 
     SHOP_INTERFACE(state->vendorObj)->func17(state->vendorObj, &elapsed, &now, &limit);
 
-    now = now - elapsed;
+    now -= elapsed;
 
     if (isGameTimerDisabled() != 0 || now >= limit || elapsed != 0)
     {
@@ -305,7 +304,7 @@ int ShopKeeper_updateScarabGame(GameObject* obj)
 
         setHudForceShowMask(2);
 
-        (*gMapEventInterface)->setObjGroupStatus((s32)(obj)->anim.mapEventSlot, 6, 0);
+        (*gMapEventInterface)->setObjGroupStatus((s32)obj->anim.mapEventSlot, 6, 0);
 
         gTitleMenuControlInterfaceCopy->vtable->func04(NULL, 0xf3, 0, 0, 0);
     }
@@ -397,7 +396,7 @@ int ShopKeeper_updateTracking(GameObject* obj, BaddieState* baddie)
     {
         rng = randomGetRange(0x1f4, 0x3e8);
         state->actionTimer = rng;
-        state->flags9D4 = state->flags9D4 & ~SHOPKEEPER_FLAG_IDLE_ANIM;
+        state->flags9D4 &= ~SHOPKEEPER_FLAG_IDLE_ANIM;
     }
     if ((state->flags9D4 & SHOPKEEPER_FLAG_IDLE_ANIM) != 0)
     {
@@ -412,7 +411,7 @@ int ShopKeeper_updateTracking(GameObject* obj, BaddieState* baddie)
                 ObjAnim_SetCurrentMove(obj, SHOPKEEPER_ANIM_IDLE, 0.0f, 0);
             }
             baddie->moveSpeed = 0.007f;
-            state->flags9D4 = state->flags9D4 & ~SHOPKEEPER_FLAG_IDLE_ANIM;
+            state->flags9D4 &= ~SHOPKEEPER_FLAG_IDLE_ANIM;
             rng = randomGetRange(0x1f4, 0x3e8);
             state->actionTimer = rng;
         }
@@ -425,7 +424,7 @@ int ShopKeeper_updateTracking(GameObject* obj, BaddieState* baddie)
             baddie->moveSpeed = 0.007f;
         }
     }
-    state->actionTimer = state->actionTimer - timeDelta;
+    state->actionTimer -= timeDelta;
     if (state->actionTimer <= 0.0f && (state->flags9D4 & SHOPKEEPER_FLAG_IDLE_ANIM) == 0)
     {
         Sfx_PlayFromObject(obj, SHOPKEEPER_SFX_IDLE_ANIM);
@@ -440,7 +439,7 @@ int ShopKeeper_updateTracking(GameObject* obj, BaddieState* baddie)
             ObjAnim_SetCurrentMove(obj, gShopKeeperIdleAnimMoves[rng], 0.0f, 0);
             baddie->moveSpeed = gShopKeeperIdleAnimStepScales[rng];
         }
-        state->flags9D4 = state->flags9D4 | SHOPKEEPER_FLAG_IDLE_ANIM;
+        state->flags9D4 |= SHOPKEEPER_FLAG_IDLE_ANIM;
     }
     if (mainGetBit(GAMEBIT_SHOP_Unk0617) == 0)
     {
@@ -561,15 +560,15 @@ int ShopKeeper_handlePromptChoice(GameObject* obj, void* param2, int dispatch)
             state->priceShown = (s16)(state->price >> 1);
         }
         cv = state->priceShown;
-        texture = objFindTexture((GameObject*)(obj), SHOPKEEPER_ONES_TEXTURE_SLOT, 0);
-        texture->textureId = (cv % 10) << SHOPKEEPER_DIGIT_TEXTURE_SHIFT;
-        texture = objFindTexture((GameObject*)(obj), SHOPKEEPER_TENS_TEXTURE_SLOT, 0);
-        texture->textureId = ((cv / 10) % 10) << SHOPKEEPER_DIGIT_TEXTURE_SHIFT;
-        cv = cv / 100;
+        texture = objFindTexture(obj, SHOPKEEPER_ONES_TEXTURE_SLOT, 0);
+        texture->frameFixed = (cv % 10) << SHOPKEEPER_DIGIT_TEXTURE_SHIFT;
+        texture = objFindTexture(obj, SHOPKEEPER_TENS_TEXTURE_SLOT, 0);
+        texture->frameFixed = ((cv / 10) % 10) << SHOPKEEPER_DIGIT_TEXTURE_SHIFT;
+        cv /= 100;
         if (cv > SHOPKEEPER_MAX_DIGIT)
             cv = SHOPKEEPER_MAX_DIGIT;
-        texture = objFindTexture((GameObject*)(obj), SHOPKEEPER_HUNDREDS_TEXTURE_SLOT, 0);
-        texture->textureId = cv << SHOPKEEPER_DIGIT_TEXTURE_SHIFT;
+        texture = objFindTexture(obj, SHOPKEEPER_HUNDREDS_TEXTURE_SLOT, 0);
+        texture->frameFixed = cv << SHOPKEEPER_DIGIT_TEXTURE_SHIFT;
     }
     else if (dispatch == SHOPKEEPER_PROMPT_ADJUST_AMOUNT)
     {
@@ -599,19 +598,19 @@ int ShopKeeper_handlePromptChoice(GameObject* obj, void* param2, int dispatch)
         {
             cv = state->amount;
             texture = objFindTexture((GameObject*)(obj), SHOPKEEPER_ONES_TEXTURE_SLOT, 0);
-            texture->textureId = (cv % 10) << SHOPKEEPER_DIGIT_TEXTURE_SHIFT;
+            texture->frameFixed = (cv % 10) << SHOPKEEPER_DIGIT_TEXTURE_SHIFT;
             texture = objFindTexture((GameObject*)(obj), SHOPKEEPER_TENS_TEXTURE_SLOT, 0);
-            texture->textureId = ((cv / 10) % 10) << SHOPKEEPER_DIGIT_TEXTURE_SHIFT;
-            cv = cv / 100;
+            texture->frameFixed = ((cv / 10) % 10) << SHOPKEEPER_DIGIT_TEXTURE_SHIFT;
+            cv /= 100;
             if (cv > SHOPKEEPER_MAX_DIGIT)
                 cv = SHOPKEEPER_MAX_DIGIT;
             texture = objFindTexture((GameObject*)(obj), SHOPKEEPER_HUNDREDS_TEXTURE_SLOT, 0);
-            texture->textureId = cv << SHOPKEEPER_DIGIT_TEXTURE_SHIFT;
+            texture->frameFixed = cv << SHOPKEEPER_DIGIT_TEXTURE_SHIFT;
         }
         btn = getButtonsJustPressed(0);
         if ((btn & SHOPKEEPER_BUTTON_CANCEL) != 0u)
         {
-            state->flags9D4 = state->flags9D4 | SHOPKEEPER_FLAG_LEAVING;
+            state->flags9D4 |= SHOPKEEPER_FLAG_LEAVING;
             (*gScreenTransitionInterface)->start(0x1e, SCREEN_TRANSITION_BLACK);
             return 1;
         }
@@ -659,8 +658,8 @@ void ShopKeeper_startScarabGame(GameObject* obj)
     if ((state->flags9D4 & SHOPKEEPER_FLAG_PURCHASED) != 0)
     {
         GameObject* target;
-        gameTimerInit(0x11, 0x1e);
-        timerSetToCountUp();
+        gameTimerInit(GAME_TIMER_COUNT_DOWN | GAME_TIMER_DISPLAY, 0x1e);
+        gameTimerResume();
         setTrickyHudShowNearestInfo(1);
         mainSetBits(GAMEBIT_SHOP_ScarabGameRunning, 1);
         target = state->vendorObj;
@@ -738,8 +737,7 @@ int ShopKeeper_SeqFn(GameObject* obj, int unused, ObjSeqState* seq, s8 advance)
     {
         ObjAnim_AdvanceCurrentMove(obj, speed, timeDelta, NULL);
     }
-    if ((obj)->seqIndex == -1)
-    {
+    if (obj->seqIndex == -1) {
         if (seq->movementState != 0)
         {
             slot = SHOP_INTERFACE(state->vendorObj)
@@ -756,16 +754,16 @@ int ShopKeeper_SeqFn(GameObject* obj, int unused, ObjSeqState* seq, s8 advance)
                 state->haggleCount = 0;
                 digit = state->price;
                 tex = objFindTexture(obj, 8, 0);
-                tex->textureId = (digit % 10) * 0x100;
+                tex->frameFixed = (digit % 10) * 0x100;
                 tex = objFindTexture(obj, 7, 0);
-                tex->textureId = ((digit / 10) % 10) * 0x100;
+                tex->frameFixed = ((digit / 10) % 10) * 0x100;
                 hundreds = digit / 100;
                 if (hundreds > 9)
                 {
                     hundreds = 9;
                 }
                 tex = objFindTexture(obj, 6, 0);
-                tex->textureId = hundreds << 8;
+                tex->frameFixed = hundreds << 8;
             }
             seq->movementState = 0;
             seq->conditionCallback = (ObjAnimSequenceConditionCallback)ShopKeeper_handlePromptChoice;
@@ -782,16 +780,16 @@ int ShopKeeper_SeqFn(GameObject* obj, int unused, ObjSeqState* seq, s8 advance)
         switch (seq->eventIds[i])
         {
         case 1:
-            ShopKeeper_spawnScarabs(obj, (ShopkeeperState*)state, state->amount);
+            ShopKeeper_spawnScarabs(obj, state, state->amount);
             state->flags9D4 |= SHOPKEEPER_FLAG_PURCHASED;
             break;
         case 2:
-            (*gPlayerInterface)->setState((void*)obj, (void*)state2, 3);
+            (*gPlayerInterface)->setState(obj, &state2->baddie, 3);
             (*gBoneParticleEffectInterface)->spawnEffect((void*)obj, 0x7EF, &range, 0x50, NULL);
             state->opacity = 0;
             break;
         case 3:
-            (*gPlayerInterface)->setState((void*)obj, (void*)state2, 2);
+            (*gPlayerInterface)->setState(obj, &state2->baddie, 2);
             state->flags9D4 |= SHOPKEEPER_FLAG_TICK;
             state->opacity = 0xFF;
             break;
@@ -839,20 +837,20 @@ int ShopKeeper_SeqFn(GameObject* obj, int unused, ObjSeqState* seq, s8 advance)
             state->amount = 1;
             digit = state->amount;
             tex = objFindTexture(obj, 8, 0);
-            tex->textureId = (digit % 10) * 0x100;
+            tex->frameFixed = (digit % 10) * 0x100;
             tex = objFindTexture(obj, 7, 0);
-            tex->textureId = ((digit / 10) % 10) * 0x100;
-            digit = digit / 100;
+            tex->frameFixed = ((digit / 10) % 10) * 0x100;
+            digit /= 100;
             if (digit > 9)
             {
                 digit = 9;
             }
             tex = objFindTexture(obj, 6, 0);
-            tex->textureId = digit << 8;
+            tex->frameFixed = digit << 8;
             break;
         }
     }
-    (obj)->anim.alpha = state->opacity;
+    obj->anim.alpha = state->opacity;
     return 0;
 }
 
@@ -912,46 +910,47 @@ void ShopKeeper_spawnScarabs(GameObject* obj, ShopkeeperState* state, int count)
     int i;
     f32 groundHeight;
     ShopkeeperSpawnSetup* setup;
+    u8 canSetupObject;
 
-    if (Obj_IsLoadingLocked() == 0)
+    canSetupObject = Obj_CanSetupObject();
+    if (canSetupObject == 0)
         return;
 
-    (*gMapEventInterface)->setObjGroupStatus((s32)(obj)->anim.mapEventSlot, 6, 1);
+    (*gMapEventInterface)->setObjGroupStatus((s32)obj->anim.mapEventSlot, 6, 1);
 
-    trackGetNearestGroundOffset(obj, (obj)->anim.localPosX, (obj)->anim.localPosY, (obj)->anim.localPosZ, &groundHeight,
-                         0);
+    trackGetNearestGroundOffset(obj, obj->anim.localPosX, obj->anim.localPosY, obj->anim.localPosZ, &groundHeight, 0);
 
     for (i = 0; i < count; i++)
     {
         setup = (ShopkeeperSpawnSetup*)Obj_AllocObjectSetup(sizeof(ShopkeeperSpawnSetup), OBJTYPE_SPSCARAB);
-        setup->base.posX = (obj)->anim.localPosX;
-        setup->base.posY = (obj)->anim.localPosY;
-        setup->base.posZ = (obj)->anim.localPosZ;
+        setup->base.posX = obj->anim.localPosX;
+        setup->base.posY = obj->anim.localPosY;
+        setup->base.posZ = obj->anim.localPosZ;
         setup->rotXByte = randomGetRange(-128, 127);
-        setup->groundY = (obj)->anim.localPosY - groundHeight;
+        setup->groundY = obj->anim.localPosY - groundHeight;
         setup->base.color[1] = 1;
         setup->base.color[3] = 255;
         setup->base.color[0] = 16;
         setup->base.color[2] = 6;
         setup->vendorObj = state->vendorObj;
-        objSetupObject((ObjPlacement*)setup, 5, (obj)->anim.mapEventSlot, -1, (obj)->anim.parent);
+        objSetupObject((ObjPlacement*)setup, 5, obj->anim.mapEventSlot, -1, obj->anim.parent);
     }
 
     for (i = 0; i < count; i++)
     {
         setup = (ShopkeeperSpawnSetup*)Obj_AllocObjectSetup(sizeof(ShopkeeperSpawnSetup), OBJTYPE_SPSCARAB);
-        setup->base.posX = (obj)->anim.localPosX;
-        setup->base.posY = (obj)->anim.localPosY;
-        setup->base.posZ = (obj)->anim.localPosZ;
+        setup->base.posX = obj->anim.localPosX;
+        setup->base.posY = obj->anim.localPosY;
+        setup->base.posZ = obj->anim.localPosZ;
         setup->rotXByte = randomGetRange(-128, 127);
-        setup->groundY = (obj)->anim.localPosY - groundHeight;
+        setup->groundY = obj->anim.localPosY - groundHeight;
         setup->base.color[1] = 1;
         setup->base.color[3] = 255;
         setup->base.color[0] = 16;
         setup->base.color[2] = 6;
         setup->kind = 1;
         setup->vendorObj = state->vendorObj;
-        objSetupObject((ObjPlacement*)setup, 5, (obj)->anim.mapEventSlot, -1, (obj)->anim.parent);
+        objSetupObject((ObjPlacement*)setup, 5, obj->anim.mapEventSlot, -1, obj->anim.parent);
     }
 }
 
@@ -1003,7 +1002,7 @@ void ShopKeeper_update(GameObject* obj)
     if (state->textTimer > 0.0f)
     {
         gameTextShow(0x433);
-        state->textTimer = state->textTimer - timeDelta;
+        state->textTimer -= timeDelta;
         if (state->textTimer < 0.0f)
         {
             state->textTimer = 0.0f;
@@ -1013,25 +1012,26 @@ void ShopKeeper_update(GameObject* obj)
     {
         ShopKeeper_turnTowardPlayer(obj, player, 1);
     }
-    (obj)->anim.rootMotionScale = (obj)->anim.modelInstance->rootMotionScaleBase;
+    obj->anim.rootMotionScale = obj->anim.modelInstance->rootMotionScaleBase;
     if (state->vendorObj == NULL)
     {
         state->vendorObj =
             objGetNearestTypeTo(SHOPKEEPER_VENDOR_OBJGROUP, obj, &dist);
     }
     state->playerMoney = playerGetMoney(player);
-    (*gPlayerInterface)->update((void*)obj, (void*)state, timeDelta, timeDelta, gShopKeeperStateHandlers, &gShopKeeperDefaultStateHandler);
+    (*gPlayerInterface)
+        ->update(obj, &state->baddie, timeDelta, timeDelta, gShopKeeperStateHandlers, &gShopKeeperDefaultStateHandler);
     dll_2E_updateLookAt(obj, &state->moveLib);
     characterDoEyeAnims(obj, &state->eyeAnimState);
-    (obj)->anim.alpha = state->opacity;
+    obj->anim.alpha = state->opacity;
 }
 
 void ShopKeeper_init(GameObject* obj)
 {
     ShopkeeperState* state = obj->extra;
-    (obj)->objectFlags |= SHOPKEEPER_OBJFLAG_HITDETECT_DISABLED;
-    (obj)->animEventCallback = ShopKeeper_SeqFn;
-    (obj)->anim.modelState->flags |= (OBJ_MODEL_STATE_UNREAD_0800 | OBJ_MODEL_STATE_UNREAD_0010);
+    obj->objectFlags |= SHOPKEEPER_OBJFLAG_HITDETECT_DISABLED;
+    obj->animEventCallback = ShopKeeper_SeqFn;
+    obj->anim.modelState->flags |= 0x810;
     state->bobAmplitude = 0.1f * (f32)(s32)randomGetRange(0xF, 0x23);
     state->msgStack = Queue_Alloc(4, 4);
     state->opacity = 0xFF;

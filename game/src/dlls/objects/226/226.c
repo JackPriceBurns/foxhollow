@@ -13,12 +13,13 @@
  * in staffDoGrowShrinkAnim.
  *
  */
+#include "dlls/objects/226.h"
 #include "main/model.h"
 #include "dolphin/mtx.h"
 #include "main/texture.h"
 #include "dolphin/math.h"
 #include "main/shader.h"
-#include "dolphin/MSL_C/PPCEABI/bare/H/math_float_helpers.h"
+#include "MSL_C/PPCEABI/bare/H/math_float_helpers.h"
 #include "main/dll/ppcwgpipe_struct.h"
 #include "game/objects/object_setup.h"
 #include "game/objects/object.h"
@@ -39,7 +40,6 @@
 #include "main/curve.h"
 #include "dolphin/gx/GXDraw.h"
 #include "dolphin/gx/GXEnum.h"
-#include "main/dll/dll_00E2_staff.h"
 #include "main/dll/dll_005A_staffcollision.h"
 #include "main/audio/sfx_trigger_ids.h"
 #include "main/gamebit_ids.h"
@@ -89,40 +89,14 @@ s16 sStaffSwipeTextureIdTable[4] = {0xC7F, 0x3EC, 0, 0};
 /* swipe/attack lingering trail: single follow-up spawn after the burst cluster */
 #define STAFF_PARTFX_SWIPE_TRAIL 0x7b3
 
-typedef struct StaffQuakeSpellState {
-    f32 posX;        /* 0x00 */
-    f32 posY;        /* 0x04 */
-    f32 posZ;        /* 0x08 */
-    f32 scale;       /* 0x0C: torus scale (PSMTXScale + hitbox radius) */
-    f32 radius;      /* 0x10: GXDrawTorus radius */
-    f32 heightScale; /* 0x14: y-axis scale multiplier */
-    f32 fade;        /* 0x18: fade/alpha driver (quakeSpellTextureFn arg, anim.alpha) */
-    GameObject* object; /* 0x1C: spawned quake-spell object */
-    u8 active;       /* 0x20: spell active flag */
-    u8 pad21[7];
-} StaffQuakeSpellState;
+#define CLAMP_EXPR(value, low, high) ((value) < (low) ? (low) : ((value) > (high) ? (high) : (value)))
+#define STAFF_SWIPE_SLOT_COUNT       3
+#define STAFF_SWIPE_VERTEX_CAPACITY  3000
+#define STAFF_SWIPE_VERTEX_LIMIT     (STAFF_SWIPE_VERTEX_CAPACITY - 2)
+#define STAFF_SWIPE_FLAG_START       1
+#define STAFF_SWIPE_FLAG_ACTIVE      2
+
 extern StaffQuakeSpellState gStaffQuakeSpellState;
-typedef struct SwipeColorTable {
-    StaffCollisionColorArgs colors[4];
-} SwipeColorTable;
-typedef struct SwipeVertex {
-    f32 x;
-    f32 y;
-    f32 z;
-    f32 life;
-    s16 alpha;
-    s16 pad12;
-} SwipeVertex;
-typedef struct StaffEffectParams {
-    u16 id;
-    u16 a;
-    u16 b;
-    s16 count;
-    f32 scale;
-    f32 posX;
-    f32 posY;
-    f32 posZ;
-} StaffEffectParams;
 
 static inline void swipePos3f32(const f32 x, const f32 y, const f32 z) {
     GXPosition3f32(x, y, z);
@@ -134,9 +108,14 @@ static inline void swipeTexCoord2f32(const f32 s, const f32 t) {
     GXTexCoord2f32(s, t);
 }
 
+static inline f32 staffGetSwipeAlpha(f32 age) {
+    f32 fade = 255.0f * (age / 8.0f);
+    return 255.0f - CLAMP_EXPR(fade, 0.0f, 255.0f);
+}
+
 void staffUpdateAttackEffects(GameObject* obj, GameObject* player) {
-    StaffEffectParams fxB;
-    StaffEffectParams fxA;
+    PartFxSpawnParams fxB;
+    PartFxSpawnParams fxA;
     int moveId;
     f32 chargeLevel;
     f32 chargeRatio;
@@ -156,130 +135,128 @@ void staffUpdateAttackEffects(GameObject* obj, GameObject* player) {
                 burstScale = 0.4f;
             }
             if (staffState->glowAttackType == 7) {
-                objfx_spawnArcedBurst(obj, staffState->glowAttackType, 0.5f,
-                                      staffState->glowEnable, 1, (int)(30.0f * burstScale), 0.5f, 0.5f,
-                                      45.0f * chargeLevel, NULL, 0);
+                objfx_spawnArcedBurst(obj, staffState->glowAttackType, 0.5f, staffState->glowEnable, 1,
+                                      (int)(30.0f * burstScale), 0.5f, 0.5f, 45.0f * chargeLevel, NULL, 0);
             } else {
-                objfx_spawnArcedBurst(obj, staffState->glowAttackType, 1.0f,
-                                      staffState->glowEnable, 1, (int)(30.0f * burstScale), 1.0f, 1.0f,
-                                      45.0f * chargeLevel, NULL, 0);
+                objfx_spawnArcedBurst(obj, staffState->glowAttackType, 1.0f, staffState->glowEnable, 1,
+                                      (int)(30.0f * burstScale), 1.0f, 1.0f, 45.0f * chargeLevel, NULL, 0);
             }
         }
         playerGetMoveAndChargeLevel(player, &moveId, &chargeLevel);
-        fxB.id = 0;
-        fxB.a = 0;
-        fxB.b = 0;
+        fxB.unsignedArgs[0] = 0;
+        fxB.arg1 = 0;
+        fxB.arg2 = 0;
         fxB.scale = 1.0f;
         switch (moveId) {
         case 135:
-            fxB.count = 21 - (int)(15.0f * ((chargeRatio = chargeLevel) / 30.0f));
+            fxB.effectParam = 21 - (int)(15.0f * ((chargeRatio = chargeLevel) / 30.0f));
             fxB.posX = 40.0f * (chargeRatio / 10.0f - 0.5f);
-            fxB.id = 0xc94;
-            (*gPartfxInterface)->spawnObject(obj, STAFF_PARTFX_SWIPE_BURST, &fxB, 2, -1, NULL);
-            (*gPartfxInterface)->spawnObject(obj, STAFF_PARTFX_SWIPE_BURST, &fxB, 2, -1, NULL);
-            (*gPartfxInterface)->spawnObject(obj, STAFF_PARTFX_SWIPE_BURST, &fxB, 2, -1, NULL);
-            (*gPartfxInterface)->spawnObject(obj, STAFF_PARTFX_SWIPE_BURST, &fxB, 2, -1, NULL);
-            fxB.count = 9;
+            fxB.unsignedArgs[0] = 0xc94;
+            (*gPartfxInterface)->spawnEffect(obj, STAFF_PARTFX_SWIPE_BURST, &fxB, 2, -1, NULL);
+            (*gPartfxInterface)->spawnEffect(obj, STAFF_PARTFX_SWIPE_BURST, &fxB, 2, -1, NULL);
+            (*gPartfxInterface)->spawnEffect(obj, STAFF_PARTFX_SWIPE_BURST, &fxB, 2, -1, NULL);
+            (*gPartfxInterface)->spawnEffect(obj, STAFF_PARTFX_SWIPE_BURST, &fxB, 2, -1, NULL);
+            fxB.effectParam = 9;
             fxB.scale = 0.9f * (chargeLevel / 10.0f) + 0.1f;
             fxB.posY = 0.0f;
-            fxB.id = 0xc0e;
-            (*gPartfxInterface)->spawnObject(obj, STAFF_PARTFX_SWIPE_TRAIL, &fxB, 2, -1, NULL);
+            fxB.unsignedArgs[0] = 0xc0e;
+            (*gPartfxInterface)->spawnEffect(obj, STAFF_PARTFX_SWIPE_TRAIL, &fxB, 2, -1, NULL);
             break;
         case 67:
             if (chargeLevel > 0.0f) {
-                fxB.count = (int)(15.0f * (chargeLevel / 30.0f)) + 6;
+                fxB.effectParam = (int)(15.0f * (chargeLevel / 30.0f)) + 6;
                 fxB.posX = 40.0f * (chargeLevel / 10.0f - 0.5f);
-                fxB.id = 0xc94;
-                (*gPartfxInterface)->spawnObject(obj, 0x7b4, &fxB, 2, -1, NULL);
-                (*gPartfxInterface)->spawnObject(obj, 0x7b4, &fxB, 2, -1, NULL);
-                fxB.count = 9;
+                fxB.unsignedArgs[0] = 0xc94;
+                (*gPartfxInterface)->spawnEffect(obj, 0x7b4, &fxB, 2, -1, NULL);
+                (*gPartfxInterface)->spawnEffect(obj, 0x7b4, &fxB, 2, -1, NULL);
+                fxB.effectParam = 9;
                 fxB.scale = 0.9f * (chargeLevel / 10.0f) + 0.1f;
                 fxB.posY = 0.0f;
-                fxB.id = 0xc0e;
-                (*gPartfxInterface)->spawnObject(obj, STAFF_PARTFX_SWIPE_TRAIL, &fxB, 2, -1, NULL);
+                fxB.unsignedArgs[0] = 0xc0e;
+                (*gPartfxInterface)->spawnEffect(obj, STAFF_PARTFX_SWIPE_TRAIL, &fxB, 2, -1, NULL);
             }
             break;
         case 136:
             fxB.scale = 1.0f;
-            fxB.count = 35;
+            fxB.effectParam = 35;
             fxB.posY = 0.0f;
             fxB.posX = 20.0f;
-            fxB.id = 0xc0e;
-            (*gPartfxInterface)->spawnObject(obj, STAFF_PARTFX_SWIPE_TRAIL, &fxB, 2, -1, NULL);
-            fxB.count = 18;
+            fxB.unsignedArgs[0] = 0xc0e;
+            (*gPartfxInterface)->spawnEffect(obj, STAFF_PARTFX_SWIPE_TRAIL, &fxB, 2, -1, NULL);
+            fxB.effectParam = 18;
             fxB.posY = 0.005f;
-            (*gPartfxInterface)->spawnObject(obj, STAFF_PARTFX_SWIPE_TRAIL, &fxB, 2, -1, NULL);
+            (*gPartfxInterface)->spawnEffect(obj, STAFF_PARTFX_SWIPE_TRAIL, &fxB, 2, -1, NULL);
             break;
         case 127:
             fxB.scale = 0.75f;
-            fxB.count = 10;
+            fxB.effectParam = 10;
             fxB.posY = 0.005f;
             fxB.posX = 20.0f;
-            fxB.id = 0xc0e;
-            (*gPartfxInterface)->spawnObject(obj, STAFF_PARTFX_SWIPE_TRAIL, &fxB, 2, -1, NULL);
+            fxB.unsignedArgs[0] = 0xc0e;
+            (*gPartfxInterface)->spawnEffect(obj, STAFF_PARTFX_SWIPE_TRAIL, &fxB, 2, -1, NULL);
             break;
         case 133:
             if (chargeLevel > 0.0f) {
                 if (mainGetBit(GAMEBIT_STAFF_ABILITY_SUPER_QUAKE) != 0) {
-                    fxB.count = 21 - (int)(15.0f * (chargeRatio = chargeLevel / 20.0f));
+                    fxB.effectParam = 21 - (int)(15.0f * (chargeRatio = chargeLevel / 20.0f));
                     fxB.posX = 50.0f * (0.4f - chargeRatio);
-                    fxB.id = 0xc75;
+                    fxB.unsignedArgs[0] = 0xc75;
                 } else {
-                    fxB.count = 21 - (int)(15.0f * (chargeRatio = chargeLevel / 10.0f));
+                    fxB.effectParam = 21 - (int)(15.0f * (chargeRatio = chargeLevel / 10.0f));
                     fxB.posX = 50.0f * (0.4f - chargeRatio);
-                    fxB.id = 0xc94;
+                    fxB.unsignedArgs[0] = 0xc94;
                 }
-                (*gPartfxInterface)->spawnObject(obj, STAFF_PARTFX_SWIPE_BURST, &fxB, 2, -1, NULL);
-                (*gPartfxInterface)->spawnObject(obj, STAFF_PARTFX_SWIPE_BURST, &fxB, 2, -1, NULL);
-                (*gPartfxInterface)->spawnObject(obj, STAFF_PARTFX_SWIPE_BURST, &fxB, 2, -1, NULL);
-                (*gPartfxInterface)->spawnObject(obj, STAFF_PARTFX_SWIPE_BURST, &fxB, 2, -1, NULL);
-                fxB.count = 9;
+                (*gPartfxInterface)->spawnEffect(obj, STAFF_PARTFX_SWIPE_BURST, &fxB, 2, -1, NULL);
+                (*gPartfxInterface)->spawnEffect(obj, STAFF_PARTFX_SWIPE_BURST, &fxB, 2, -1, NULL);
+                (*gPartfxInterface)->spawnEffect(obj, STAFF_PARTFX_SWIPE_BURST, &fxB, 2, -1, NULL);
+                (*gPartfxInterface)->spawnEffect(obj, STAFF_PARTFX_SWIPE_BURST, &fxB, 2, -1, NULL);
+                fxB.effectParam = 9;
                 if (mainGetBit(GAMEBIT_STAFF_ABILITY_SUPER_QUAKE) != 0) {
                     fxB.scale = 0.9f * (chargeLevel / 20.0f) + 0.1f;
-                    fxB.id = 0xc75;
+                    fxB.unsignedArgs[0] = 0xc75;
                 } else {
                     fxB.scale = 0.9f * (chargeLevel / 10.0f) + 0.1f;
-                    fxB.id = 0xc0e;
+                    fxB.unsignedArgs[0] = 0xc0e;
                 }
                 fxB.posY = 0.0f;
-                (*gPartfxInterface)->spawnObject(obj, STAFF_PARTFX_SWIPE_TRAIL, &fxB, 2, -1, NULL);
+                (*gPartfxInterface)->spawnEffect(obj, STAFF_PARTFX_SWIPE_TRAIL, &fxB, 2, -1, NULL);
             }
             break;
         case 1135:
             if (chargeLevel > 0.0f) {
-                fxB.count = 21 - (int)(15.0f * (chargeLevel / 60.0f));
+                fxB.effectParam = 21 - (int)(15.0f * (chargeLevel / 60.0f));
                 fxB.posX = 50.0f * (0.4f - chargeLevel / 60.0f);
-                fxB.id = 0xc94;
-                (*gPartfxInterface)->spawnObject(obj, STAFF_PARTFX_SWIPE_BURST, &fxB, 2, -1, NULL);
-                (*gPartfxInterface)->spawnObject(obj, STAFF_PARTFX_SWIPE_BURST, &fxB, 2, -1, NULL);
-                (*gPartfxInterface)->spawnObject(obj, STAFF_PARTFX_SWIPE_BURST, &fxB, 2, -1, NULL);
-                (*gPartfxInterface)->spawnObject(obj, STAFF_PARTFX_SWIPE_BURST, &fxB, 2, -1, NULL);
-                fxB.count = 9;
+                fxB.unsignedArgs[0] = 0xc94;
+                (*gPartfxInterface)->spawnEffect(obj, STAFF_PARTFX_SWIPE_BURST, &fxB, 2, -1, NULL);
+                (*gPartfxInterface)->spawnEffect(obj, STAFF_PARTFX_SWIPE_BURST, &fxB, 2, -1, NULL);
+                (*gPartfxInterface)->spawnEffect(obj, STAFF_PARTFX_SWIPE_BURST, &fxB, 2, -1, NULL);
+                (*gPartfxInterface)->spawnEffect(obj, STAFF_PARTFX_SWIPE_BURST, &fxB, 2, -1, NULL);
+                fxB.effectParam = 9;
                 fxB.scale = 0.9f * (chargeLevel / 60.0f) + 0.1f;
                 fxB.posY = 0.0f;
-                fxB.id = 0xc0e;
-                (*gPartfxInterface)->spawnObject(obj, STAFF_PARTFX_SWIPE_TRAIL, &fxB, 2, -1, NULL);
+                fxB.unsignedArgs[0] = 0xc0e;
+                (*gPartfxInterface)->spawnEffect(obj, STAFF_PARTFX_SWIPE_TRAIL, &fxB, 2, -1, NULL);
             }
             break;
         case 1128:
             if (chargeLevel > 0.0f) {
-                fxA.count = 21 - (int)(15.0f * (chargeLevel / 60.0f));
-                fxA.id = 0xc95;
+                fxA.effectParam = 21 - (int)(15.0f * (chargeLevel / 60.0f));
+                fxA.unsignedArgs[0] = 0xc95;
                 playerGetFxOffsets((GameObject*)obj->ownerObj, &effectOffsets);
                 fxB.posX = effectOffsets[3];
                 fxB.posY = effectOffsets[4];
                 fxB.posZ = effectOffsets[5];
-                (*gPartfxInterface)->spawnObject(obj->ownerObj, 0x7b9, &fxB, 0x200001, -1, &fxA);
-                (*gPartfxInterface)->spawnObject(obj->ownerObj, 0x7b9, &fxB, 0x200001, -1, &fxA);
-                (*gPartfxInterface)->spawnObject(obj->ownerObj, 0x7b9, &fxB, 0x200001, -1, &fxA);
-                (*gPartfxInterface)->spawnObject(obj->ownerObj, 0x7b9, &fxB, 0x200001, -1, &fxA);
-                fxA.count = 9;
-                fxA.id = 0xc95;
+                (*gPartfxInterface)->spawnEffect(obj->ownerObj, 0x7b9, &fxB, 0x200001, -1, &fxA);
+                (*gPartfxInterface)->spawnEffect(obj->ownerObj, 0x7b9, &fxB, 0x200001, -1, &fxA);
+                (*gPartfxInterface)->spawnEffect(obj->ownerObj, 0x7b9, &fxB, 0x200001, -1, &fxA);
+                (*gPartfxInterface)->spawnEffect(obj->ownerObj, 0x7b9, &fxB, 0x200001, -1, &fxA);
+                fxA.effectParam = 9;
+                fxA.unsignedArgs[0] = 0xc95;
                 fxA.scale = 0.8f * (chargeLevel / 60.0f) + 0.1f;
                 fxB.posX = effectOffsets[3];
                 fxB.posY = effectOffsets[4];
                 fxB.posZ = effectOffsets[5];
-                (*gPartfxInterface)->spawnObject(obj->ownerObj, 0x7ba, &fxB, 0x200001, -1, &fxA);
+                (*gPartfxInterface)->spawnEffect(obj->ownerObj, 0x7ba, &fxB, 0x200001, -1, &fxA);
             }
             break;
         case 134: {
@@ -290,20 +267,20 @@ void staffUpdateAttackEffects(GameObject* obj, GameObject* player) {
             } else {
                 effectParamId = 0xc0e;
             }
-            fxB.id = effectParamId;
+            fxB.unsignedArgs[0] = effectParamId;
             progress = player->anim.currentMoveProgress;
             if (progress < 0.05f) {
                 fxB.posX = -25.0f;
-                fxB.count = 9;
+                fxB.effectParam = 9;
                 fxB.scale = 1.0f;
                 fxB.posY = 0.0f;
-                (*gPartfxInterface)->spawnObject(obj, STAFF_PARTFX_SWIPE_TRAIL, &fxB, 2, -1, NULL);
+                (*gPartfxInterface)->spawnEffect(obj, STAFF_PARTFX_SWIPE_TRAIL, &fxB, 2, -1, NULL);
             } else if (progress < 0.2f) {
                 fxB.posX = 50.0f * (6.667f * (progress - 0.05f) - 0.5f);
-                fxB.count = 9;
+                fxB.effectParam = 9;
                 fxB.scale = 1.0f;
                 fxB.posY = 0.0f;
-                (*gPartfxInterface)->spawnObject(obj, STAFF_PARTFX_SWIPE_TRAIL, &fxB, 2, -1, NULL);
+                (*gPartfxInterface)->spawnEffect(obj, STAFF_PARTFX_SWIPE_TRAIL, &fxB, 2, -1, NULL);
             }
             break;
         }
@@ -320,19 +297,17 @@ static void staffUpdateQuakeSpell(void) {
     StaffQuakeSpellState* q = &gStaffQuakeSpellState;
 
     if (q->active != 0) {
-        f32 fade;
         q->scale += 5.5f;
-        ObjHitbox_SetSphereRadius((ObjAnimComponent*)q->object, q->scale);
-        ObjHits_SetHitVolumeSlot((ObjAnimComponent*)q->object, STAFF_QUAKE_HIT_VOLUME_SLOT, 5, 0);
+        ObjHitbox_SetSphereRadius(&q->object->anim, q->scale);
+        ObjHits_SetHitVolumeSlot(&q->object->anim, STAFF_QUAKE_HIT_VOLUME_SLOT, 5, 0);
         gStaffQuakeSpellState.fade += -4.0f;
-        fade = gStaffQuakeSpellState.fade;
         gStaffQuakeSpellState.radius *= 0.97f;
         gStaffQuakeSpellState.heightScale *= 1.01f;
-        ((GameObject*)q->object)->anim.alpha = fade;
-        ((GameObject*)q->object)->anim.rootMotionScale += 0.07f;
+        q->object->anim.alpha = gStaffQuakeSpellState.fade;
+        q->object->anim.rootMotionScale += 0.07f;
         if (gStaffQuakeSpellState.fade < 1.0f) {
             q->active = 0;
-            Obj_FreeObject((GameObject*)q->object);
+            Obj_FreeObject(q->object);
             q->object = NULL;
         }
     }
@@ -340,9 +315,10 @@ static void staffUpdateQuakeSpell(void) {
 
 void staffStartQuakeSpell(f32* pos) {
     GameObject* player;
+    u8 canSetupObject;
 
     if (gStaffQuakeSpellState.active != 0) {
-        Obj_FreeObject((GameObject*)gStaffQuakeSpellState.object);
+        Obj_FreeObject(gStaffQuakeSpellState.object);
         gStaffQuakeSpellState.object = NULL;
     }
     gStaffQuakeSpellState.posX = pos[0];
@@ -354,7 +330,7 @@ void staffStartQuakeSpell(f32* pos) {
     gStaffQuakeSpellState.heightScale = 1.0f;
     CameraShake_StartDampened(5.0f, 10.0f, 4.0f);
     player = Obj_GetPlayerObject();
-    if (player != NULL && Obj_IsLoadingLocked() != 0) {
+    if (player != NULL && (canSetupObject = Obj_CanSetupObject()) > 0) {
         PartFxSpawnParams v;
         ObjPlacement* setup;
         gStaffQuakeSpellState.active = 1;
@@ -365,7 +341,7 @@ void staffStartQuakeSpell(f32* pos) {
         v.rotX = 0;
         v.rotZ = 0;
         v.rotY = 0;
-        (*gPartfxInterface)->spawnObject(player, STAFF_PARTFX_QUAKE, &v, 0x200000, -1, NULL);
+        (*gPartfxInterface)->spawnEffect(player, STAFF_PARTFX_QUAKE, &v, 0x200000, -1, NULL);
         setup = Obj_AllocObjectSetup(36, STAFF_CHILD_OBJ_QUAKE);
         setup->color[0] = 1;
         setup->color[2] = 0xff;
@@ -375,15 +351,14 @@ void staffStartQuakeSpell(f32* pos) {
         setup->posY = gStaffQuakeSpellState.posY;
         setup->posZ = gStaffQuakeSpellState.posZ;
         gStaffQuakeSpellState.object =
-            objSetupObject((ObjPlacement*)setup, 5, player->anim.mapEventSlot, -1, player->anim.parent);
+            (GameObject*)objSetupObject(setup, 5, player->anim.mapEventSlot, -1, player->anim.parent);
         if (mainGetBit(GAMEBIT_STAFF_ABILITY_SUPER_QUAKE) != 0) {
-            ((ObjAnimComponent*)gStaffQuakeSpellState.object)->bankIndex = 1;
+            gStaffQuakeSpellState.object->anim.bankIndex = 1;
         }
-        ObjHitbox_SetSphereRadius((ObjAnimComponent*)gStaffQuakeSpellState.object, 1);
-        ObjHits_SetHitVolumeSlot((ObjAnimComponent*)gStaffQuakeSpellState.object,
-                                 STAFF_QUAKE_HIT_VOLUME_SLOT, 5, 0);
-        ((GameObject*)gStaffQuakeSpellState.object)->anim.rootMotionScale = 0.05f;
-        ((GameObject*)gStaffQuakeSpellState.object)->anim.alpha = 0xff;
+        ObjHitbox_SetSphereRadius(&gStaffQuakeSpellState.object->anim, 1);
+        ObjHits_SetHitVolumeSlot(&gStaffQuakeSpellState.object->anim, STAFF_QUAKE_HIT_VOLUME_SLOT, 5, 0);
+        gStaffQuakeSpellState.object->anim.rootMotionScale = 0.05f;
+        gStaffQuakeSpellState.object->anim.alpha = 0xff;
     }
 }
 
@@ -407,8 +382,7 @@ void staffDrawQuakeSpellRing(void) {
         scale = gStaffQuakeSpellState.scale;
         PSMTXScale(mScale, scale, scale * gStaffQuakeSpellState.heightScale, scale);
         PSMTXConcat(mScale, mRot, mScale);
-        PSMTXTrans(mTrans, gStaffQuakeSpellState.posX - playerMapOffsetX,
-                   gStaffQuakeSpellState.posY,
+        PSMTXTrans(mTrans, gStaffQuakeSpellState.posX - playerMapOffsetX, gStaffQuakeSpellState.posY,
                    gStaffQuakeSpellState.posZ - playerMapOffsetZ);
         PSMTXConcat(mView, mTrans, mView);
         PSMTXConcat(mView, mScale, mResult);
@@ -427,7 +401,7 @@ void staffDrawSwipe(GameObject* obj, StaffState* swipe) {
     StaffSwipeSlot* swp;
     int i;
 
-    selectTexture((Texture*)gStaffSwipeTextures[swipe->swipeTextureIndex], 0);
+    selectTexture(gStaffSwipeTextures[swipe->swipeTextureIndex], 0);
     gxTevResetStages();
     gxTevTextureTimesRasStage();
     gxTevCommitStages();
@@ -444,14 +418,14 @@ void staffDrawSwipe(GameObject* obj, StaffState* swipe) {
     GXSetCurrentMtx(GX_PNMTX0);
 
     i = 0;
-    swp = (StaffSwipeSlot*)swipe;
-    for (; i < 3; i++) {
-        if ((swp->flags & 2) && swp->vertexCount >= 4) {
+    for (; i < STAFF_SWIPE_SLOT_COUNT; i++) {
+        swp = &swipe->slots[i];
+        if ((swp->flags & STAFF_SWIPE_FLAG_ACTIVE) && swp->vertexCount >= 4) {
             SwipeVertex* vp;
             int j;
             f32 v1, v0, u;
             j = swp->startIndex;
-            vp = (SwipeVertex*)(swp->vertexData + j * 20);
+            vp = &swp->vertexData[j];
             for (; j < swp->endIndex - 2; j += 2) {
                 u = 0.5f;
                 v0 = 0.0f;
@@ -472,185 +446,162 @@ void staffDrawSwipe(GameObject* obj, StaffState* swipe) {
                 vp += 2;
             }
         }
-        swp++;
     }
 }
-void staff_setupSwipe(GameObject* unused1, StaffState* swipe, void* unused3, GameObject* obj) {
-    ObjWeaponDaTable* weaponDaTable;
-    StaffSwipeSlot* slot;
-    ObjAnimState* model2;
-    s16* tbl;
-    int count;
-    int count2;
-    int ibase;
-    int first;
-    SwipeVertex* vp;
-    int idx[4];
-    f32 ptAx[4];
-    f32 ptAy[4];
-    f32 ptAz[4];
-    f32 ptBx[4];
-    f32 ptBy[4];
-    f32 ptBz[4];
-    f32 sinv, cosv, vidx, flb, tmax, step, fla, angle, frac, acc, prog, m4;
-    int ang;
+void staff_setupSwipe(GameObject* unusedStaff, StaffState* state, void* unusedContext, GameObject* playerArg) {
+    StaffWeaponSample* samples;
+    int sampleCount;
+    int subdivisions;
+    int sampleIndex;
+    int refreshControlPoints;
+    SwipeVertex* vertices;
+    int sampleIndices[4];
+    f32 endpointAX[4];
+    f32 endpointAY[4];
+    f32 endpointAZ[4];
+    f32 endpointBX[4];
+    f32 endpointBY[4];
+    f32 endpointBZ[4];
+    f32 sinAngle, cosAngle, samplePosition, endPosition, lastFrame, step, startPosition, angle, splineT, movementT,
+        swipeEnd, frame;
+    int yaw;
 
-    if (swipe->activeSlot == NULL || swipe->hudSuppressed != 0) {
-        return;
-    }
     {
-        ang = obj->anim.rotX;
-        if ((s16*)obj->anim.parent != NULL) {
-            ang += *(s16*)obj->anim.parent;
+        ObjAnimState* animation;
+        StaffSwipeSlot* slot;
+        GameObject* player;
+
+        player = playerArg;
+        if (state->activeSlot == NULL || state->hudSuppressed != 0) {
+            return;
         }
-        angle = (gStaffPi[0] * (f32)(int)-ang) / gStaffAngleUnitScale[0];
-        sinv = mathSinf(angle);
-        cosv = mathCosf(angle);
-        model2 = ((ObjModel*)Obj_GetActiveModel(obj))->animStateA;
-        weaponDaTable = obj->anim.weaponDaTable;
-        if (weaponDaTable != NULL && weaponDaTable->byteCount > 0) {
-            f32 sw;
-            slot = swipe->activeSlot;
-            count = (int)(2.0f * model2->frameLength);
-            prog = slot->lengthScale * model2->frameLength;
-            if (slot->flags & 1) {
-                swipe->anchorX = obj->anim.worldPosX;
-                swipe->anchorY = obj->anim.worldPosY;
-                swipe->anchorZ = obj->anim.worldPosZ;
-                swipe->progress = 0.0f;
-                slot->flags &= ~1;
+        yaw = player->anim.rotX;
+        if (player->anim.parentAnim != NULL) {
+            yaw += player->anim.parentAnim->rotX;
+        }
+        angle = (gStaffPi[0] * (f32)(int)-yaw) / gStaffAngleUnitScale[0];
+        sinAngle = mathSinf(angle);
+        cosAngle = mathCosf(angle);
+        animation = Obj_GetActiveModel(player)->currentState;
+        if (player->anim.weaponDaTable != NULL && player->anim.weaponDaTable->byteCount > 0) {
+            f32 previousFrame;
+            slot = state->activeSlot;
+            sampleCount = (int)(2.0f * animation->frameLength);
+            swipeEnd = slot->lengthScale * animation->frameLength;
+            if (slot->flags & STAFF_SWIPE_FLAG_START) {
+                state->anchorX = player->anim.worldPosX;
+                state->anchorY = player->anim.worldPosY;
+                state->anchorZ = player->anim.worldPosZ;
+                state->progress = 0.0f;
+                slot->flags &= ~STAFF_SWIPE_FLAG_START;
             }
-            sw = swipe->progress;
-            m4 = model2->framePhase;
-            tmax = m4;
-            if (sw > prog) {
-                swipe->progress = m4;
+            previousFrame = state->progress;
+            frame = animation->framePhase;
+            lastFrame = frame;
+            if (previousFrame > swipeEnd) {
+                state->progress = frame;
                 return;
             }
-            if (m4 > prog) {
-                tmax = prog;
+            if (frame > swipeEnd) {
+                lastFrame = swipeEnd;
             }
-            tbl = obj->anim.weaponDaTable->entries;
-            if (sw >= 0.0f) {
-                sw *= 40.0f;
-                fla = fastFloorf(sw) / 40.0f;
-                fla *= 2.0f;
-                tmax *= 40.0f;
-                flb = fastFloorf(tmax) / 40.0f;
-                flb *= 2.0f;
-                ibase = fla;
-                frac = fla - ibase;
-                count2 = (int)((flb - fla) / 0.1f);
-                if (count2 == 0) {
-                    if (model2->framePhase > prog) {
-                        swipe->progress = model2->framePhase;
+            samples = (StaffWeaponSample*)player->anim.weaponDaTable->entries;
+            if (previousFrame >= 0.0f) {
+                previousFrame *= 40.0f;
+                startPosition = fastFloorf(previousFrame) / 40.0f;
+                startPosition *= 2.0f;
+                lastFrame *= 40.0f;
+                endPosition = fastFloorf(lastFrame) / 40.0f;
+                endPosition *= 2.0f;
+                sampleIndex = startPosition;
+                splineT = startPosition - sampleIndex;
+                subdivisions = (int)((endPosition - startPosition) / 0.1f);
+                if (subdivisions == 0) {
+                    if (animation->framePhase > swipeEnd) {
+                        state->progress = animation->framePhase;
                     }
                     return;
                 }
-                acc = 0.0f;
-                step = 1.0f / count2;
-                first = 1;
-                while (count2 != 0) {
-                    if (slot->endIndex == 2998) {
-                        count2 = 0;
+                movementT = 0.0f;
+                step = 1.0f / subdivisions;
+                refreshControlPoints = 1;
+                while (subdivisions != 0) {
+                    if (slot->endIndex == STAFF_SWIPE_VERTEX_LIMIT) {
+                        subdivisions = 0;
                     } else {
-                        frac += 0.1f;
-                        if (frac >= 1.0f) {
-                            frac -= 1.0f;
-                            ibase += 1;
-                            first = 1;
+                        splineT += 0.1f;
+                        if (splineT >= 1.0f) {
+                            splineT -= 1.0f;
+                            sampleIndex += 1;
+                            refreshControlPoints = 1;
                         }
-                        acc += step;
-                        if (first) {
+                        movementT += step;
+                        if (refreshControlPoints) {
                             int n;
-                            int* pidx;
-                            f32 *pAx, *pAy, *pAz, *pBx, *pBy, *pBz;
-                            idx[0] = ibase - 1;
-                            idx[1] = ibase;
-                            idx[2] = ibase + 1;
-                            idx[3] = ibase + 2;
-                            if (ibase - 1 < 0) {
-                                idx[0] = 0;
+                            sampleIndices[0] = sampleIndex - 1;
+                            sampleIndices[1] = sampleIndex;
+                            sampleIndices[2] = sampleIndex + 1;
+                            sampleIndices[3] = sampleIndex + 2;
+                            if (sampleIndex - 1 < 0) {
+                                sampleIndices[0] = 0;
                             }
-                            if (idx[1] >= count) {
-                                idx[1] = count;
+                            if (sampleIndices[1] >= sampleCount) {
+                                sampleIndices[1] = sampleCount;
                             }
-                            if (idx[2] >= count) {
-                                idx[2] = count;
+                            if (sampleIndices[2] >= sampleCount) {
+                                sampleIndices[2] = sampleCount;
                             }
-                            if (idx[3] >= count) {
-                                idx[3] = count;
+                            if (sampleIndices[3] >= sampleCount) {
+                                sampleIndices[3] = sampleCount;
                             }
-                            pidx = idx;
-                            pAx = ptAx;
-                            pAy = ptAy;
-                            pAz = ptAz;
-                            pBx = ptBx;
-                            pBy = ptBy;
-                            pBz = ptBz;
-                            for (n = 4; n != 0; n--) {
+                            for (n = 0; n < 4; n++) {
                                 f32 t1, t2;
-                                *pAx = (f32)tbl[*pidx * 6] / 255.0f;
-                                *pAy = (f32)tbl[*pidx * 6 + 1] / 255.0f;
-                                *pAz = (f32)tbl[*pidx * 6 + 2] / 255.0f;
-                                *pBx = (f32)tbl[*pidx * 6 + 3] / 255.0f;
-                                *pBy = (f32)tbl[*pidx * 6 + 4] / 255.0f;
-                                *pBz = (f32)tbl[*pidx * 6 + 5] / 255.0f;
-                                t1 = cosv * *pAx - sinv * *pAz;
-                                t2 = sinv * *pAx + cosv * *pAz;
-                                *pAx = t1;
-                                *pAz = t2;
-                                t2 = sinv * *pBx + cosv * *pBz;
-                                t1 = cosv * *pBx - sinv * *pBz;
-                                *pBx = t1;
-                                *pBz = t2;
-                                pidx++;
-                                pAx++;
-                                pAy++;
-                                pAz++;
-                                pBx++;
-                                pBy++;
-                                pBz++;
+                                endpointAX[n] = (f32)samples[sampleIndices[n]].endpointA[0] / 255.0f;
+                                endpointAY[n] = (f32)samples[sampleIndices[n]].endpointA[1] / 255.0f;
+                                endpointAZ[n] = (f32)samples[sampleIndices[n]].endpointA[2] / 255.0f;
+                                endpointBX[n] = (f32)samples[sampleIndices[n]].endpointB[0] / 255.0f;
+                                endpointBY[n] = (f32)samples[sampleIndices[n]].endpointB[1] / 255.0f;
+                                endpointBZ[n] = (f32)samples[sampleIndices[n]].endpointB[2] / 255.0f;
+                                t1 = cosAngle * endpointAX[n] - sinAngle * endpointAZ[n];
+                                t2 = sinAngle * endpointAX[n] + cosAngle * endpointAZ[n];
+                                endpointAX[n] = t1;
+                                endpointAZ[n] = t2;
+                                t2 = sinAngle * endpointBX[n] + cosAngle * endpointBZ[n];
+                                t1 = cosAngle * endpointBX[n] - sinAngle * endpointBZ[n];
+                                endpointBX[n] = t1;
+                                endpointBZ[n] = t2;
                             }
-                            first = 0;
+                            refreshControlPoints = 0;
                         }
-                        vp = (SwipeVertex*)(slot->vertexData + slot->endIndex * 20);
-                        vp[0].x = Curve_EvalBSpline(ptBx, frac, NULL);
-                        vp[0].y = Curve_EvalBSpline(ptBy, frac, NULL);
-                        vp[0].z = Curve_EvalBSpline(ptBz, frac, NULL);
-                        vp[0].x += swipe->anchorX + acc * (obj->anim.worldPosX - swipe->anchorX);
-                        vp[0].y += swipe->anchorY + acc * (obj->anim.worldPosY - swipe->anchorY);
-                        vp[0].z += swipe->anchorZ + acc * (obj->anim.worldPosZ - swipe->anchorZ);
-                        vidx = ibase + frac;
-                        vp[0].life = vidx;
-                        {
-                            f32 t = 255.0f * ((flb - vp[0].life) / 8.0f);
-                            f32 clamped = (t < 0.0f) ? 0.0f : ((t > 255.0f) ? 255.0f : t);
-                            vp[0].alpha = 255.0f - clamped;
-                        }
-                        vp[1].x = Curve_EvalBSpline(ptAx, frac, NULL);
-                        vp[1].y = Curve_EvalBSpline(ptAy, frac, NULL);
-                        vp[1].z = Curve_EvalBSpline(ptAz, frac, NULL);
-                        vp[1].x += swipe->anchorX + acc * (obj->anim.worldPosX - swipe->anchorX);
-                        vp[1].y += swipe->anchorY + acc * (obj->anim.worldPosY - swipe->anchorY);
-                        vp[1].z += swipe->anchorZ + acc * (obj->anim.worldPosZ - swipe->anchorZ);
-                        vp[1].life = vidx;
-                        {
-                            f32 t = 255.0f * ((flb - vp[1].life) / 8.0f);
-                            f32 clamped = (t < 0.0f) ? 0.0f : ((t > 255.0f) ? 255.0f : t);
-                            vp[1].alpha = 255.0f - clamped;
-                        }
+                        vertices = &slot->vertexData[slot->endIndex];
+                        vertices[0].x = Curve_EvalBSpline(endpointBX, splineT, NULL);
+                        vertices[0].y = Curve_EvalBSpline(endpointBY, splineT, NULL);
+                        vertices[0].z = Curve_EvalBSpline(endpointBZ, splineT, NULL);
+                        vertices[0].x += state->anchorX + movementT * (player->anim.worldPosX - state->anchorX);
+                        vertices[0].y += state->anchorY + movementT * (player->anim.worldPosY - state->anchorY);
+                        vertices[0].z += state->anchorZ + movementT * (player->anim.worldPosZ - state->anchorZ);
+                        samplePosition = sampleIndex + splineT;
+                        vertices[0].life = samplePosition;
+                        vertices[0].alpha = staffGetSwipeAlpha(endPosition - vertices[0].life);
+                        vertices[1].x = Curve_EvalBSpline(endpointAX, splineT, NULL);
+                        vertices[1].y = Curve_EvalBSpline(endpointAY, splineT, NULL);
+                        vertices[1].z = Curve_EvalBSpline(endpointAZ, splineT, NULL);
+                        vertices[1].x += state->anchorX + movementT * (player->anim.worldPosX - state->anchorX);
+                        vertices[1].y += state->anchorY + movementT * (player->anim.worldPosY - state->anchorY);
+                        vertices[1].z += state->anchorZ + movementT * (player->anim.worldPosZ - state->anchorZ);
+                        vertices[1].life = samplePosition;
+                        vertices[1].alpha = staffGetSwipeAlpha(endPosition - vertices[1].life);
                         slot->vertexCount += 2;
                         slot->endIndex += 2;
-                        count2 -= 1;
+                        subdivisions -= 1;
                     }
                 }
             }
         }
-        swipe->anchorX = obj->anim.worldPosX;
-        swipe->anchorY = obj->anim.worldPosY;
-        swipe->anchorZ = obj->anim.worldPosZ;
-        swipe->progress = model2->framePhase;
+        state->anchorX = player->anim.worldPosX;
+        state->anchorY = player->anim.worldPosY;
+        state->anchorZ = player->anim.worldPosZ;
+        state->progress = animation->framePhase;
     }
 }
 
@@ -678,7 +629,7 @@ void staffDoGrowShrinkAnim(GameObject* obj, u8 grow, u8 flag2, int unused) {
 }
 
 void staff_getHitGeometryPoints(GameObject* obj, f32* outA, f32* outB) {
-    StaffState* state = *(StaffState**)&obj->extra;
+    StaffState* state = obj->extra;
     outA[0] = state->geometryPointAX[0];
     outA[1] = state->geometryPointAY[0];
     outA[2] = state->geometryPointAZ[0];
@@ -714,24 +665,25 @@ void objSetAnimField48to0(GameObject* obj) {
     state->activeSlot = NULL;
 }
 
-void staff_startSwipe(GameObject* obj, f32 arg2, f32 lengthScale) {
+void staff_startSwipe(GameObject* obj, s16 idx, f32 start, f32 lengthScale) {
     StaffSwipeSlot* slot;
     int n;
-    StaffSwipeSlot* slots = (StaffSwipeSlot*)obj->extra;
-    for (n = 0; n < 3; n++) {
+    StaffState* state = obj->extra;
+    StaffSwipeSlot* slots = state->slots;
+    for (n = 0; n < STAFF_SWIPE_SLOT_COUNT; n++) {
         slot = &slots[n];
-        if ((slot->flags & 0x2) == 0) {
+        if ((slot->flags & STAFF_SWIPE_FLAG_ACTIVE) == 0) {
             break;
         }
     }
-    slot->flags = (u8)(slot->flags | 0x3);
-    slot->unk4 = arg2;
+    slot->flags = (u8)(slot->flags | STAFF_SWIPE_FLAG_START | STAFF_SWIPE_FLAG_ACTIVE);
+    slot->start = start;
     slot->lengthScale = lengthScale;
     slot->startIndex = 0;
     slot->endIndex = 0;
     slot->vertexCount = 0;
-    slot->idx = -1;
-    ((StaffState*)slots)->activeSlot = slot;
+    slot->idx = idx;
+    state->activeSlot = slot;
 }
 
 void staff_setHitReactValue(GameObject* obj, s32 value) {
@@ -743,7 +695,7 @@ void staff_setHitReactValue(GameObject* obj, s32 value) {
 }
 
 void staff_func10(GameObject* obj, s32 value) {
-    ((StaffState*)obj->extra)->fieldB2 = value;
+    ((StaffState*)obj->extra)->orientationSegmentIndex = value;
 }
 
 void staff_func0F(void) {
@@ -781,7 +733,7 @@ void staff_hitDetectGeometry(GameObject* obj) {
             (*gWaterfxInterface)
                 ->spawnSplashBurst(obj, hitState->contactPosX, hitState->contactPosY, hitState->contactPosZ, 0.0f);
             (*gWaterfxInterface)
-                ->spawnRipple(hitState->contactPosX, hitState->contactPosY, hitState->contactPosZ, 0, 0.0f, 2);
+                ->spawnCircularRipple(hitState->contactPosX, hitState->contactPosY, hitState->contactPosZ, 0, 0.0f, 2);
         } else {
             PartFxSpawnParams v;
             v.scale = 1.0f;
@@ -801,9 +753,9 @@ void staff_hitDetectGeometry(GameObject* obj) {
     }
 }
 
-void staff_updateSwipe(GameObject* obj, GameObject* p4, void* p5) {
+void staff_updateSwipe(GameObject* obj, GameObject* player, void* context) {
     StaffState* inner = obj->extra;
-    staff_setupSwipe(obj, inner, p5, p4);
+    staff_setupSwipe(obj, inner, context, player);
     if (getHudHiddenFrameCount() != 0) {
         inner->hudSuppressed = 1;
     } else {
@@ -853,79 +805,61 @@ int staff_getObjectTypeId(void) {
 }
 
 void staff_free(GameObject* obj) {
-    StaffSwipeSlot* slot;
+    StaffState* state = obj->extra;
     int i;
     i = 0;
-    slot = (StaffSwipeSlot*)obj->extra;
-    for (; i < 3; i++) {
-        mm_free(slot->vertexData);
-        slot++;
+    for (; i < STAFF_SWIPE_SLOT_COUNT; i++) {
+        mm_free(state->slots[i].vertexData);
     }
-    (*gExpgfxInterface)->freeSource2((uintptr_t)obj);
+    (*gExpgfxInterface)->freeSource2(obj);
 }
 
 void staff_render(void) {
 }
 
-STATIC_ASSERT(sizeof(SwipeColorTable) == 0x40);
-
-void staffDrawSwipe(GameObject* obj, StaffState* swipe);
-
 void staff_hitDetect(void) {
+}
+
+static inline s16 staffClampSwipeAlpha(s16 alpha) {
+    return CLAMP_EXPR(alpha, 0, 255);
 }
 
 void staff_update(GameObject* obj) {
     StaffState* state = obj->extra;
-    StaffSwipeSlot* swp;
+    StaffSwipeSlot* slot;
     int n;
     ObjModel* model = Obj_GetActiveModel(obj);
     model->bufferFlags &= ~0x8;
     ObjAnim_AdvanceCurrentMove(obj, state->moveSpeed, timeDelta, NULL);
 
-    swp = (StaffSwipeSlot*)state;
-    for (n = 3; n != 0; n--) {
-        if (swp->flags & 2) {
-            int j;
-            SwipeVertex* vp;
-            j = swp->startIndex;
-            vp = (SwipeVertex*)(swp->vertexData + j * 20);
-            for (; j < swp->endIndex; j += 2) {
-                if (swp == state->activeSlot) {
-                    f32 t = 255.0f * ((2.0f * state->progress - vp[0].life) / 8.0f);
-                    f32 clamped = (t < 0.0f) ? 0.0f : ((t > 255.0f) ? 255.0f : t);
-                    vp[0].alpha = 255.0f - clamped;
-                    vp[1].alpha = vp[0].alpha;
+    for (n = 0; n < STAFF_SWIPE_SLOT_COUNT; n++) {
+        slot = &state->slots[n];
+        if (slot->flags & STAFF_SWIPE_FLAG_ACTIVE) {
+            SwipeVertex* vertices;
+            int vertexIndex;
+
+            vertexIndex = slot->startIndex;
+            vertices = &slot->vertexData[vertexIndex];
+            for (; vertexIndex < slot->endIndex; vertexIndex += 2) {
+                if (slot == state->activeSlot) {
+                    vertices[0].alpha = staffGetSwipeAlpha(2.0f * state->progress - vertices[0].life);
+                    vertices[1].alpha = vertices[0].alpha;
                 } else {
-                    vp[0].alpha = -(16.0f * timeDelta - (f32)(int)vp[0].alpha);
-                    vp[1].alpha = vp[0].alpha;
+                    vertices[0].alpha = -(16.0f * timeDelta - (f32)(int)vertices[0].alpha);
+                    vertices[1].alpha = vertices[0].alpha;
                 }
-                {
-                    int c = vp[0].alpha;
-                    if (c < 0) {
-                        c = 0;
-                    } else if (c > 255) {
-                        c = 255;
-                    }
-                    vp[0].alpha = c;
-                    c = vp[1].alpha;
-                    if (c < 0) {
-                        c = 0;
-                    } else if (c > 255) {
-                        c = 255;
-                    }
-                    vp[1].alpha = c;
+                vertices[0].alpha = staffClampSwipeAlpha(vertices[0].alpha);
+                vertices[1].alpha = staffClampSwipeAlpha(vertices[1].alpha);
+                if (vertices[0].alpha <= 0 && vertices[1].alpha <= 0) {
+                    slot->vertexCount += -2;
+                    slot->startIndex += 2;
                 }
-                if (vp[0].alpha <= 0 && vp[1].alpha <= 0) {
-                    swp->vertexCount += -2;
-                    swp->startIndex += 2;
-                }
-                vp += 2;
+                vertices += 2;
             }
-            if (swp != state->activeSlot && swp->vertexCount == 0) {
-                swp->flags &= ~2;
+            if (slot != state->activeSlot && slot->vertexCount == 0) {
+                slot->flags &= ~STAFF_SWIPE_FLAG_ACTIVE;
             }
         }
-        swp++;
     }
 
     staffUpdateAttackEffects(obj, (GameObject*)obj->ownerObj);
@@ -940,31 +874,28 @@ void staff_init(GameObject* obj) {
     StaffSwipeSlot* slot;
     int i;
     state->unkAA = 1;
-    state->unkB0 = 2;
+    state->geometrySegmentCount = 2;
     state->moveSpeed = -1.0f;
     hitState = (ObjHitsPriorityState*)obj->anim.hitReactState;
     if (hitState != NULL) {
         hitState->trackContactMask = 0x109;
     }
     i = 0;
-    slot = (StaffSwipeSlot*)state;
-    for (; i < 3; i++) {
-        slot->vertexData = (u8*)mmAlloc(0xEA60, 0x1a, 0);
+    for (; i < STAFF_SWIPE_SLOT_COUNT; i++) {
+        slot = &state->slots[i];
+        slot->vertexData = mmAlloc(sizeof(SwipeVertex) * STAFF_SWIPE_VERTEX_CAPACITY, 0x1a, 0);
         slot->idx = -1;
-        slot++;
     }
     gStaffQuakeSpellState.active = 0;
     gStaffQuakeSpellState.object = 0;
 }
 
 void staff_release(void) {
-    Texture** p;
     int i;
     if (gStaffSwipeTextures[0] != NULL) {
-        for (i = 0, p = gStaffSwipeTextures; i < 2; i++) {
-            textureFree(*p);
-            *p = NULL;
-            p++;
+        for (i = 0; i < 2; i++) {
+            textureFree(gStaffSwipeTextures[i]);
+            gStaffSwipeTextures[i] = NULL;
         }
     }
     if (gStaffSwipeResource != NULL) {

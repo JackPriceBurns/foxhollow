@@ -90,14 +90,6 @@ typedef struct WarpStonePlacement {
     u8 initialYaw;
 } WarpStonePlacement;
 
-typedef struct WarpStoneDustEffectParams {
-    s16 flags;
-    s16 count;
-    s16 effectType;
-    s16 radius;
-    f32 scale;
-    Vec position;
-} WarpStoneDustEffectParams;
 
 typedef struct WarpStoneState {
     GameObject* child;
@@ -147,12 +139,12 @@ static void warpstone_updateDustEffects(GameObject* obj) {
     GameObject* player = Obj_GetPlayerObject();
     WarpStoneState* state = obj->extra;
 
-    WarpStoneDustEffectParams effectParams;
-    effectParams.position.x = 0.0f;
-    effectParams.position.y = 55.0f;
-    effectParams.position.z = 0.0f;
-    effectParams.effectType = 0xC0E;
-    effectParams.count = 1;
+    PartFxSpawnParams effectParams;
+    effectParams.pos.x = 0.0f;
+    effectParams.pos.y = 55.0f;
+    effectParams.pos.z = 0.0f;
+    effectParams.arg2 = 0xC0E;
+    effectParams.arg1 = 1;
 
     if ((state->dustEffectFlags & WARPSTONE_DUST_ACTIVE) == 0) {
         return;
@@ -160,7 +152,7 @@ static void warpstone_updateDustEffects(GameObject* obj) {
 
     if (state->dustEffectTimer < 120.0f) {
         if ((f32)randomGetRange(0, 0x1E0) < state->dustEffectTimer / 2.0f) {
-            (*gPartfxInterface)->spawnObject(player, WARPSTONE_DUST_PUFF_EFFECT, &effectParams, 2, -1, NULL);
+            (*gPartfxInterface)->spawnEffect(player, WARPSTONE_DUST_PUFF_EFFECT, &effectParams, 2, -1, NULL);
         }
 
         state->dustEffectTimer += timeDelta;
@@ -169,13 +161,13 @@ static void warpstone_updateDustEffects(GameObject* obj) {
 
     if (state->dustEffectTimer < 360.0f) {
         if ((f32)randomGetRange(0, 0x1E0) < state->dustEffectTimer / 3.0f) {
-            (*gPartfxInterface)->spawnObject(player, WARPSTONE_DUST_PUFF_EFFECT, &effectParams, 2, -1, NULL);
+            (*gPartfxInterface)->spawnEffect(player, WARPSTONE_DUST_PUFF_EFFECT, &effectParams, 2, -1, NULL);
         }
 
-        effectParams.radius = 0x28;
-        effectParams.flags = 0;
+        effectParams.arg3 = 0x28;
+        effectParams.arg0 = 0;
         effectParams.scale = 0.0009f * ((state->dustEffectTimer - 120.0f) / 240.0f);
-        (*gPartfxInterface)->spawnObject(player, WARPSTONE_DUST_CLOUD_EFFECT, &effectParams, 2, -1, NULL);
+        (*gPartfxInterface)->spawnEffect(player, WARPSTONE_DUST_CLOUD_EFFECT, &effectParams, 2, -1, NULL);
         state->dustEffectFlags |= WARPSTONE_DUST_BURST_READY;
         state->dustEffectTimer += timeDelta;
         return;
@@ -183,15 +175,15 @@ static void warpstone_updateDustEffects(GameObject* obj) {
 
     if (state->dustEffectTimer < 420.0f) {
         if ((f32)randomGetRange(0, 0x1E0) < state->dustEffectTimer / 2.0f) {
-            (*gPartfxInterface)->spawnObject(player, WARPSTONE_DUST_PUFF_EFFECT, &effectParams, 2, -1, NULL);
+            (*gPartfxInterface)->spawnEffect(player, WARPSTONE_DUST_PUFF_EFFECT, &effectParams, 2, -1, NULL);
         }
 
         if ((state->dustEffectFlags & WARPSTONE_DUST_BURST_READY) != 0) {
             state->dustEffectFlags &= ~WARPSTONE_DUST_BURST_READY;
-            effectParams.radius = 0x46;
+            effectParams.arg3 = 0x46;
             effectParams.scale = 0.00036f;
             for (int i = 0; i < 15; i++) {
-                (*gPartfxInterface)->spawnObject(player, WARPSTONE_DUST_CLOUD_EFFECT, &effectParams, 2, -1, NULL);
+                (*gPartfxInterface)->spawnEffect(player, WARPSTONE_DUST_CLOUD_EFFECT, &effectParams, 2, -1, NULL);
             }
         }
 
@@ -215,7 +207,7 @@ static u32 warpstone_advanceAnimEvents(GameObject* lantern, f32 moveStepScale) {
     sWarpStoneAnimEvents.rootCurveValid = 0;
     u32 advanceResult = ObjAnim_AdvanceCurrentMove(lantern, moveStepScale, timeDelta, &sWarpStoneAnimEvents);
     if (sWarpStoneAnimEvents.rootCurveValid != 0) {
-        lantern->anim.rotX += sWarpStoneAnimEvents.rootPitch;
+        lantern->anim.rotX += sWarpStoneAnimEvents.rootRotation[OBJANIM_ROOT_ROTATION_YAW];
     }
 
     for (int i = 0; i < sWarpStoneAnimEvents.triggerCount; i++) {
@@ -429,7 +421,7 @@ static int warpstone_SeqFn(GameObject* obj, u32 unused, ObjSeqState* animObj) {
             break;
 
         case 0xa:
-            state->sequenceToggle = state->sequenceToggle ^ 1;
+            state->sequenceToggle ^= 1;
             break;
 
         case 9:
@@ -529,7 +521,7 @@ static void warpstone_hitDetect(GameObject* obj) {
         0) {
         lightParams.posX += playerMapOffsetX;
         lightParams.posZ += playerMapOffsetZ;
-        objDoHitParticleFx((void*)obj, 0.01f, &lightParams, 1, 0);
+        objDoHitParticleFx(obj, 0.01f, &lightParams, 1, 0);
         if (randomChanceOneIn(3) != 0) {
             Sfx_PlayFromObject(obj, SFXTRIG_swapstone_move_short_2bc);
         } else {
@@ -563,7 +555,7 @@ static void warpstone_update(GameObject* obj) {
             state->behaviorFlags ^= WARPSTONE_LOOK_AT_PLAYER;
         }
         if ((state->behaviorFlags & WARPSTONE_LOOK_AT_PLAYER) == 0 &&
-            mainGetBit(GAMEBIT_SH_WarpStoneLookAtPlayer) != 0) {
+            mainGetBit(GAMEBIT_WarpstoneRelated0A45) != 0) {
             state->behaviorFlags |= WARPSTONE_LOOK_AT_PLAYER;
         }
     }

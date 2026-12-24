@@ -16,10 +16,13 @@ typedef struct SkyRotQ {
 } SkyRotQ;
 
 typedef struct SkyBestIdx {
-    u8 best;
-    u8 second;
-    u8 pad;
+    u8 indices[2];
+    u8 unused;
 } SkyBestIdx;
+
+STATIC_ASSERT(offsetof(SkyBestIdx, indices) == 0);
+STATIC_ASSERT(offsetof(SkyBestIdx, unused) == 2);
+STATIC_ASSERT(sizeof(SkyBestIdx) == 3);
 
 typedef struct SkySlotAnim {
     s32 unk00;         /* 0x00 */
@@ -69,6 +72,7 @@ STATIC_ASSERT(offsetof(SkySlotAnim, fogNear) == 0x14);
 STATIC_ASSERT(offsetof(SkySlotAnim, colorR) == 0x24);
 STATIC_ASSERT(offsetof(SkySlotAnim, wobbleOffset) == 0x6C);
 STATIC_ASSERT(offsetof(SkySlotAnim, cur) == 0x70);
+STATIC_ASSERT(offsetof(SkySlotAnim, cur2) == 0x1FC);
 STATIC_ASSERT(sizeof(SkySlotAnim) == 0x318);
 
 typedef struct SkyTimeBlend {
@@ -169,7 +173,7 @@ void skyGetObjectLightDirection(GameObject* obj, f32* x, f32* y, f32* z);
 void skyApplyLightSlot(int slot);
 void skyGetAmbientColor(int slot, u8* red, u8* green, u8* blue);
 void objGetSunColor(int slot, u8* red, u8* green, u8* blue);
-int skyGetSlotFlag80(int slot);
+u8 skyGetSlotFlag80(int slot);
 void skySetSlotFlag80(int flags, u8 mode);
 void skySetLightIndex(int mode, f32 brightness);
 void skySetLightDirection(int flags, f32 x, f32 y, f32 z);

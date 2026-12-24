@@ -107,8 +107,8 @@ void CurveFish_update(GameObject* obj) {
                         ->getById((*gRomCurveInterface)
                                       ->find(obj->anim.localPosX, obj->anim.localPosY, obj->anim.localPosZ, &curveQuery,
                                              CURVEFISH_QUERY_TYPE_COUNT, CURVEFISH_QUERY_ACTION_ANY));
-        secondNode = (*gRomCurveInterface)->getById((*gRomCurveInterface)->getRandomUnblockedLink(firstNode, 0));
-        thirdNode = (*gRomCurveInterface)->getById((*gRomCurveInterface)->getRandomUnblockedLink(secondNode, 0));
+        secondNode = (*gRomCurveInterface)->getById((*gRomCurveInterface)->getRandomForwardLink(firstNode, 0));
+        thirdNode = (*gRomCurveInterface)->getById((*gRomCurveInterface)->getRandomForwardLink(secondNode, 0));
 
         if (RomCurve_setupHermiteSegment(&state->route, firstNode, secondNode, thirdNode) != 0) {
             return;
@@ -136,7 +136,7 @@ void CurveFish_update(GameObject* obj) {
                 state->speed = boostedMaxSpeed;
             }
         } else {
-            speedDelta = (f32)randomGetRange(-placementReloaded->speedChange, placementReloaded->speedChange << 1);
+            speedDelta = randomGetRange(-placementReloaded->speedChange, placementReloaded->speedChange << 1);
             state->speed += (speedDelta * timeDelta) / CURVEFISH_SPEED_SCALE;
             if (state->speed < 0.0f) {
                 state->speed = 0.0f;
@@ -149,21 +149,21 @@ void CurveFish_update(GameObject* obj) {
         if (state->speed < slowSpeedThreshold) {
             if (obj->anim.currentMove == CURVEFISH_MOVE_GLIDE && state->moveTimer > CURVEFISH_SLOW_MOVE_DELAY) {
                 ObjAnim_SetCurrentMove(obj, CURVEFISH_MOVE_SWIM, 0.0f, 0);
-                ObjAnim_SetCurrentEventStepFrames((ObjAnimComponent*)obj, CURVEFISH_MOVE_EVENT_STEP_FRAMES);
+                ObjAnim_SetCurrentEventStepFrames(obj, CURVEFISH_MOVE_EVENT_STEP_FRAMES);
                 state->moveTimer = 0.0f;
             }
             state->animStep = CURVEFISH_SLOW_ANIM_STEP;
         } else if (state->speed > CURVEFISH_FAST_BAND_MULTIPLIER * state->maxSpeed / CURVEFISH_SPEED_BAND_DIVISOR) {
             if (obj->anim.currentMove == CURVEFISH_MOVE_GLIDE && state->moveTimer > CURVEFISH_FAST_MOVE_DELAY) {
                 ObjAnim_SetCurrentMove(obj, CURVEFISH_MOVE_SWIM, 0.0f, 0);
-                ObjAnim_SetCurrentEventStepFrames((ObjAnimComponent*)obj, CURVEFISH_MOVE_EVENT_STEP_FRAMES);
+                ObjAnim_SetCurrentEventStepFrames(obj, CURVEFISH_MOVE_EVENT_STEP_FRAMES);
                 state->moveTimer = 0.0f;
             }
             state->animStep = CURVEFISH_FAST_ANIM_STEP;
         } else {
             if (obj->anim.currentMove == CURVEFISH_MOVE_SWIM && state->moveTimer > CURVEFISH_FAST_MOVE_DELAY) {
                 ObjAnim_SetCurrentMove(obj, CURVEFISH_MOVE_GLIDE, 0.0f, 0);
-                ObjAnim_SetCurrentEventStepFrames((ObjAnimComponent*)obj, CURVEFISH_MOVE_EVENT_STEP_FRAMES);
+                ObjAnim_SetCurrentEventStepFrames(obj, CURVEFISH_MOVE_EVENT_STEP_FRAMES);
                 state->moveTimer = 0.0f;
             }
             state->animStep = (CURVEFISH_FAST_ANIM_STEP * state->speed) / state->maxSpeed;
@@ -181,7 +181,7 @@ void CurveFish_update(GameObject* obj) {
             }
 
             if (state->route.curve.idx != 0) {
-                nextNode = (*gRomCurveInterface)->getRandomUnblockedLink((RomCurveDef*)state->route.nodeA4, 0);
+                nextNode = (*gRomCurveInterface)->getRandomForwardLink((RomCurveDef*)state->route.nextNode, 0);
                 if (RomCurve_advanceToNextSegment(&state->route, (*gRomCurveInterface)->getById(nextNode)) != 0) {
                     state->mode = CURVEFISH_MODE_WAIT;
                     state->modeTimer = 0.0f;

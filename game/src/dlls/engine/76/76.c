@@ -27,7 +27,7 @@ void CameraModeFixed_init(CameraObject* camera, int unused, const CameraModeFixe
     camera->anim.rotX = pose->rotX;
     camera->anim.rotY = pose->rotY;
     camera->anim.rotZ = pose->rotZ;
-    camera->fov = pose->fov;
+    camera->fovY = pose->fov;
 }
 
 void CameraModeFixed_release(void) {

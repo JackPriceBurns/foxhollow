@@ -1,7 +1,7 @@
 #include "main/sky_state.h"
 #include "main/dll/savegame_env.h"
 #include "main/dll/savegame_load.h"
-#include "dolphin/math.h"
+#include "MSL_C/PPCEABI/bare/H/math_api.h"
 #include "main/render_envfx.h"
 #include "main/gamebit_ids.h"
 #include "main/gamebits.h"
@@ -42,6 +42,7 @@
 #include "dolphin/mtx.h"
 #include "main/track_dolphin_sky.h"
 #include "main/track_dolphin_shadow.h"
+#include "main/newshadows.h"
 #include "dolphin/mtx/vec.h"
 #include "main/vecmath.h"
 
@@ -99,7 +100,6 @@ extern f32 gSkyOverrideLightDirection[];
 STATIC_ASSERT(sizeof(Vec) == 0xC);
 const Vec gSkyBaseSunDirection = {0.0f, 0.0f, 4600.0f};
 const Vec gSkyBaseMoonDirection = {0.0f, 0.0f, 4600.0f};
-extern int lbl_803E8458;
 int skyReservedReturnZeroB(void) {
     return 0x0;
 }
@@ -246,26 +246,14 @@ void loadSunAndMoon(void) {
     }
 }
 
-typedef struct SkyTimeOfDayLighting {
-    f32 sunDirection[3];
-    f32 moonDirection[3];
-    f32 moonIntensityCurve[5];
-    f32 ambientIntensityCurve[5];
-    f32 blendAlphaCurve[5];
-} SkyTimeOfDayLighting;
+f32 gSkySunDirection[3] = {0.0f, 1.0f, 0.0f};
 
-STATIC_ASSERT(offsetof(SkyTimeOfDayLighting, moonDirection) == 0xC);
-STATIC_ASSERT(offsetof(SkyTimeOfDayLighting, moonIntensityCurve) == 0x18);
-STATIC_ASSERT(offsetof(SkyTimeOfDayLighting, ambientIntensityCurve) == 0x2C);
-STATIC_ASSERT(offsetof(SkyTimeOfDayLighting, blendAlphaCurve) == 0x40);
+f32 gSkyMoonDirection[3] = {0.0f, 1.0f, 0.0f};
 
-SkyTimeOfDayLighting gSkyTimeOfDayLighting = {
-    {0.0f, 1.0f, 0.0f},
-    {0.0f, 1.0f, 0.0f},
-    {80.0f, 120.0f, 165.0f, 120.0f, 80.0f},
-    {80.0f, 100.0f, 125.0f, 100.0f, 80.0f},
-    {255.0f, 220.0f, 190.0f, 220.0f, 255.0f},
-};
+/* Quarter-day samples, including the endpoint at the following midnight. */
+f32 gSkyMoonIntensityCurve[5] = {80.0f, 120.0f, 165.0f, 120.0f, 80.0f};
+f32 gSkyAmbientIntensityCurve[5] = {80.0f, 100.0f, 125.0f, 100.0f, 80.0f};
+f32 gSkyBlendAlphaCurve[5] = {255.0f, 220.0f, 190.0f, 220.0f, 255.0f};
 
 u8 gSkyColorBlendTable[248] = {
     0,   29,  164, 0,   0,   72,  155, 68,  29,  12,  53,  28,  255, 143, 191, 255, 116, 186, 255, 219, 255, 255, 176,
@@ -374,7 +362,7 @@ void skySetSlotFlag80(int flags, u8 mode) {
     }
 }
 
-int skyGetSlotFlag80(int slot) {
+static inline u8 skyReadSlotFlag80(int slot) {
     SkyState* sky;
 
     sky = (SkyState*)gSkyState;
@@ -382,6 +370,10 @@ int skyGetSlotFlag80(int slot) {
         return sky->lights[slot].flags.unused80;
     }
     return 0;
+}
+
+u8 skyGetSlotFlag80(int slot) {
+    return skyReadSlotFlag80(slot);
 }
 
 int skyGetSlotBlendAlpha(int slot) {
@@ -971,7 +963,7 @@ void skyUpdateLightingFromTimeOfDay(void) {
     int blueCurveOffset;
     int slotIndex;
     int lightSlotOffset;
-    SkyTimeOfDayLighting* lightingData;
+    f32* sunDirection;
     int rawR;
     int blue;
     int rawG;
@@ -986,11 +978,11 @@ void skyUpdateLightingFromTimeOfDay(void) {
     f32 segmentFraction;
     f32 dayStart;
 
-    lightingData = &gSkyTimeOfDayLighting;
+    sunDirection = gSkySunDirection;
     if (gSkyState == NULL) {
         for (slotIndex = 0; slotIndex < 3; slotIndex++) {
-            skySetLightSlot(slotIndex, lightingData->sunDirection[0], lightingData->sunDirection[1],
-                            lightingData->sunDirection[2], 0xff, 0xff, 0xff, 0xff, 0xff, 0xff);
+            skySetLightSlot(slotIndex, sunDirection[0], sunDirection[1], sunDirection[2], 0xff, 0xff, 0xff, 0xff, 0xff,
+                            0xff);
         }
     } else {
         normalizedTime = (((SkyState*)gSkyState)->timeOfDay / gSkySecondsPerDay[0] < 0.0f)
@@ -1012,9 +1004,9 @@ void skyUpdateLightingFromTimeOfDay(void) {
             curveSegment = 3;
         }
         for (slotIndex = 0; slotIndex < 2; slotIndex++) {
-            blendAlphaCurve = &lightingData->blendAlphaCurve[curveSegment];
-            moonIntensityCurve = &lightingData->moonIntensityCurve[curveSegment];
-            ambientIntensityCurve = &lightingData->ambientIntensityCurve[curveSegment];
+            blendAlphaCurve = &gSkyBlendAlphaCurve[curveSegment];
+            moonIntensityCurve = &gSkyMoonIntensityCurve[curveSegment];
+            ambientIntensityCurve = &gSkyAmbientIntensityCurve[curveSegment];
             greenCurveOffset = (curveSegment + 7) * 4;
             blueCurveOffset = (curveSegment + 0xe) * 4;
             zero = 0.0f;
@@ -1065,13 +1057,11 @@ void skyUpdateLightingFromTimeOfDay(void) {
             }
             timeOfDay = ((SkyState*)gSkyState)->timeOfDay;
             if (timeOfDay >= dayStart && timeOfDay <= 75600.0f) {
-                skySetLightSlot(slotIndex, lightingData->sunDirection[0], lightingData->sunDirection[1],
-                                lightingData->sunDirection[2], red, green, blue, moonIntensity, ambientIntensity,
-                                blendAlpha);
+                skySetLightSlot(slotIndex, sunDirection[0], sunDirection[1], sunDirection[2], red, green, blue,
+                                moonIntensity, ambientIntensity, blendAlpha);
             } else {
-                skySetLightSlot(slotIndex, -lightingData->moonDirection[0], lightingData->moonDirection[1],
-                                -lightingData->moonDirection[2], red, green, blue, moonIntensity, ambientIntensity,
-                                blendAlpha);
+                skySetLightSlot(slotIndex, -gSkyMoonDirection[0], gSkyMoonDirection[1], -gSkyMoonDirection[2], red,
+                                green, blue, moonIntensity, ambientIntensity, blendAlpha);
             }
         }
         skySetLightSlot(2, 0.0f, 0.0f, 0.0f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff);
@@ -1084,121 +1074,111 @@ void skyUpdateShadowLightDirection(void) {
     f32 time;
 
     if (gSkyState != NULL) {
-        dot = gSkyTimeOfDayLighting.sunDirection[2] * gSkyTimeOfDayLighting.sunDirection[2] +
-              (gSkyTimeOfDayLighting.sunDirection[0] * gSkyTimeOfDayLighting.sunDirection[0] +
-               gSkyTimeOfDayLighting.sunDirection[1] * gSkyTimeOfDayLighting.sunDirection[1]);
+        dot = gSkySunDirection[2] * gSkySunDirection[2] +
+              (gSkySunDirection[0] * gSkySunDirection[0] + gSkySunDirection[1] * gSkySunDirection[1]);
         if (dot != 0.0f) {
             len = sqrtf(dot);
         } else {
             len = 1.0f;
         }
-        *gSkyTimeOfDayLighting.sunDirection = *gSkyTimeOfDayLighting.sunDirection / len;
-        gSkyTimeOfDayLighting.sunDirection[1] = gSkyTimeOfDayLighting.sunDirection[1] / len;
-        gSkyTimeOfDayLighting.sunDirection[2] = gSkyTimeOfDayLighting.sunDirection[2] / len;
-        dot = gSkyTimeOfDayLighting.moonDirection[2] * gSkyTimeOfDayLighting.moonDirection[2] +
-              (gSkyTimeOfDayLighting.moonDirection[0] * gSkyTimeOfDayLighting.moonDirection[0] +
-               gSkyTimeOfDayLighting.moonDirection[1] * gSkyTimeOfDayLighting.moonDirection[1]);
+        *gSkySunDirection = *gSkySunDirection / len;
+        gSkySunDirection[1] /= len;
+        gSkySunDirection[2] /= len;
+        dot = gSkyMoonDirection[2] * gSkyMoonDirection[2] +
+              (gSkyMoonDirection[0] * gSkyMoonDirection[0] + gSkyMoonDirection[1] * gSkyMoonDirection[1]);
         if (dot != 0.0f) {
             len = sqrtf(dot);
         } else {
             len = 1.0f;
         }
-        *gSkyTimeOfDayLighting.moonDirection = *gSkyTimeOfDayLighting.moonDirection / len;
-        gSkyTimeOfDayLighting.moonDirection[1] = gSkyTimeOfDayLighting.moonDirection[1] / len;
-        gSkyTimeOfDayLighting.moonDirection[2] = gSkyTimeOfDayLighting.moonDirection[2] / len;
+        *gSkyMoonDirection = *gSkyMoonDirection / len;
+        gSkyMoonDirection[1] /= len;
+        gSkyMoonDirection[2] /= len;
         time = ((SkyState*)gSkyState)->timeOfDay;
         if (time >= 18000.0f && time <= 75600.0f) {
             if (gSkyOverrideLightDirectionEnabled != 0) {
                 shadowSetLightDirection(gSkyOverrideLightDirection[0], gSkyOverrideLightDirection[1],
                                         gSkyOverrideLightDirection[2], gSkyOverrideLightIntensity);
             } else {
-                shadowSetLightDirection(*gSkyTimeOfDayLighting.sunDirection, gSkyTimeOfDayLighting.sunDirection[1],
-                                        gSkyTimeOfDayLighting.sunDirection[2], 100);
+                shadowSetLightDirection(*gSkySunDirection, gSkySunDirection[1], gSkySunDirection[2], 100);
             }
-            (*gCloudActionInterface)
-                ->func08Nop(*gSkyTimeOfDayLighting.sunDirection, gSkyTimeOfDayLighting.sunDirection[1],
-                            gSkyTimeOfDayLighting.sunDirection[2], 1);
+            (*gCloudActionInterface)->func08Nop(*gSkySunDirection, gSkySunDirection[1], gSkySunDirection[2], 1);
         } else {
             if (gSkyOverrideLightDirectionEnabled != 0) {
                 shadowSetLightDirection(gSkyOverrideLightDirection[0], gSkyOverrideLightDirection[1],
                                         gSkyOverrideLightDirection[2], gSkyOverrideLightIntensity);
             } else {
-                shadowSetLightDirection(-(*gSkyTimeOfDayLighting.moonDirection), gSkyTimeOfDayLighting.moonDirection[1],
-                                        -gSkyTimeOfDayLighting.moonDirection[2], 100);
+                shadowSetLightDirection(-(*gSkyMoonDirection), gSkyMoonDirection[1], -gSkyMoonDirection[2], 100);
             }
-            (*gCloudActionInterface)
-                ->func08Nop(-(*gSkyTimeOfDayLighting.moonDirection), gSkyTimeOfDayLighting.moonDirection[1],
-                            -gSkyTimeOfDayLighting.moonDirection[2], 0);
+            (*gCloudActionInterface)->func08Nop(-(*gSkyMoonDirection), gSkyMoonDirection[1], -gSkyMoonDirection[2], 0);
         }
     }
 }
 
 void renderSunAndMoon(int a, int b, int c, int d, int visible) {
-    SkyRotQ q1;
-    f32 moonTC;
-    f32 vec[3];
+    SkyRotQ sunRotation;
+    f32 direction[3];
     Vec sunDir;
     Vec moonDir;
-    int v;
-    Camera* cam;
-    f32 far;
+    int transitionTimer;
+    Camera* camera;
+    f32 savedFarPlane;
     f32 yaw;
     f32 riseScale;
-    f32 sunT;
-    f32 moonT;
-    SkyRotQ q2;
-    u8 vis;
+    f32 phase;
+    f32 moonTime;
+    SkyRotQ moonRotation;
     ObjModel* model;
     SkyState* sky;
 
-    cam = Camera_GetCurrent();
+    camera = Camera_GetCurrent();
     sunDir = gSkyBaseSunDirection;
     moonDir = gSkyBaseMoonDirection;
-    v = 0;
-    q1.x = 0.0f;
-    q1.y = 0.0f;
-    q1.z = 0.0f;
-    q1.w = 1.0f;
-    q1.rz = 0;
-    q1.ry = 0;
-    q1.rx = 0;
-    q2.x = 0.0f;
-    q2.y = 0.0f;
-    q2.z = 0.0f;
-    q2.w = 1.0f;
-    q2.rz = 0;
-    q2.ry = 0;
-    q2.rx = 0;
-    (*gSkyInterface)->getTransitionTimer(&v);
-    if (cam != NULL && gSkyState != NULL) {
-        far = Camera_GetFarPlane();
+    transitionTimer = 0;
+    sunRotation.x = 0.0f;
+    sunRotation.y = 0.0f;
+    sunRotation.z = 0.0f;
+    sunRotation.w = 1.0f;
+    sunRotation.rz = 0;
+    sunRotation.ry = 0;
+    sunRotation.rx = 0;
+    moonRotation.x = 0.0f;
+    moonRotation.y = 0.0f;
+    moonRotation.z = 0.0f;
+    moonRotation.w = 1.0f;
+    moonRotation.rz = 0;
+    moonRotation.ry = 0;
+    moonRotation.rx = 0;
+    (*gSkyInterface)->getTransitionTimer(&transitionTimer);
+    if (camera != NULL && gSkyState != NULL) {
+        savedFarPlane = Camera_GetFarPlane();
         Camera_SetFarPlane(15000.0f, 0);
         Camera_RebuildProjectionMatrix();
         sky = (SkyState*)gSkyState;
-        sunT = (sky->timeOfDay - 18000.0f) / 57600.0f;
-        if (sunT < 0.0f) {
-            sunT = 0.0f;
-        } else if (sunT > 1.0f) {
-            sunT = 1.0f;
+        phase = (sky->timeOfDay - 18000.0f) / 57600.0f;
+        if (phase < 0.0f) {
+            phase = 0.0f;
+        } else if (phase > 1.0f) {
+            phase = 1.0f;
         }
-        if (sunT < 0.1f) {
-            if (sunT < 0.0f) {
+        if (phase < 0.1f) {
+            if (phase < 0.0f) {
                 gSkySunAlpha = 0;
             } else {
-                *(s16*)&gSkySunAlpha = (2550.0f * sunT);
+                *(s16*)&gSkySunAlpha = (2550.0f * phase);
             }
         } else {
-            if (sunT > 0.9f) {
-                if (sunT > 1.0f) {
+            if (phase > 0.9f) {
+                if (phase > 1.0f) {
                     gSkySunAlpha = 0;
                 } else {
-                    *(s16*)&gSkySunAlpha = (2550.0f * (0.1f - (sunT - 0.9f)));
+                    *(s16*)&gSkySunAlpha = (2550.0f * (0.1f - (phase - 0.9f)));
                 }
             } else {
                 gSkySunAlpha = 0xff;
             }
         }
-        sunT *= 32676.0f;
+        phase *= 32676.0f;
         riseScale = (sky->timeOfDay - 18000.0f) / 28800.0f;
         if (riseScale < 0.0f) {
             riseScale = 0.0f;
@@ -1206,110 +1186,101 @@ void renderSunAndMoon(int a, int b, int c, int d, int visible) {
             riseScale = 1.0f - (riseScale - 1.0f);
         }
         riseScale = -(0.55f * riseScale - 1.0f);
-        vec[0] = 2.0f * sunDir.x;
-        vec[1] = 2.0f * sunDir.y;
-        vec[2] = 2.0f * sunDir.z;
+        direction[0] = 2.0f * sunDir.x;
+        direction[1] = 2.0f * sunDir.y;
+        direction[2] = 2.0f * sunDir.z;
         yaw = sky->sunYaw;
-        q1.rx = sunT;
-        vecRotateZXY(&q1.rx, vec);
-        q1.w = 1.0f;
-        q1.rz = yaw;
-        q1.ry = 0;
-        q1.rx = 0;
-        vecRotateZXY(&q1.rx, vec);
-        gSkyTimeOfDayLighting.sunDirection[0] = vec[0];
-        gSkyTimeOfDayLighting.sunDirection[1] = vec[1];
-        gSkyTimeOfDayLighting.sunDirection[2] = vec[2];
-        gSkySunObject->anim.localPosX = cam->worldX + (f32)(s16)(int)vec[0];
-        gSkySunObject->anim.localPosY = cam->worldY + (f32)(s16)(int)vec[1];
-        gSkySunObject->anim.localPosZ = cam->worldZ + (f32)(s16)(int)vec[2];
+        sunRotation.rx = phase;
+        vecRotateZXY(&sunRotation.rx, direction);
+        sunRotation.w = 1.0f;
+        sunRotation.rz = yaw;
+        sunRotation.ry = 0;
+        sunRotation.rx = 0;
+        vecRotateZXY(&sunRotation.rx, direction);
+        gSkySunDirection[0] = direction[0];
+        gSkySunDirection[1] = direction[1];
+        gSkySunDirection[2] = direction[2];
+        gSkySunObject->anim.localPosX = camera->worldX + (f32)(s16)direction[0];
+        gSkySunObject->anim.localPosY = camera->worldY + (f32)(s16)direction[1];
+        gSkySunObject->anim.localPosZ = camera->worldZ + (f32)(s16)direction[2];
         gSkySunObject->anim.rootMotionScale = 400.0f * riseScale;
-        *(s16*)gSkySunObject = 0x10000 - cam->yaw;
-        gSkySunObject->anim.rotY = cam->pitch;
+        gSkySunObject->anim.rotX = 0x10000 - camera->yaw;
+        gSkySunObject->anim.rotY = camera->pitch;
         gSkySunObject->anim.rotZ = 0;
         gSkySunObject->anim.renderAlpha = *(s16*)&gSkySunAlpha;
-        moonT = ((SkyState*)gSkyState)->timeOfDay;
-        if (moonT >= 75600.0f) {
-            moonT -= 75600.0f;
+        moonTime = ((SkyState*)gSkyState)->timeOfDay;
+        if (moonTime >= 75600.0f) {
+            moonTime -= 75600.0f;
         } else {
-            moonT += 10800.0f;
+            moonTime += 10800.0f;
         }
-        moonTC = moonT / 28800.0f;
-        if (moonTC < 0.0f) {
-            moonTC = 0.0f;
-        } else if (moonTC > 1.0f) {
-            moonTC = 1.0f;
+        phase = moonTime / 28800.0f;
+        if (phase < 0.0f) {
+            phase = 0.0f;
+        } else if (phase > 1.0f) {
+            phase = 1.0f;
         }
-        if (moonTC < 0.1f) {
-            if (moonTC < 0.0f) {
+        if (phase < 0.1f) {
+            if (phase < 0.0f) {
                 gSkyMoonAlpha = 0;
             } else {
-                *(s16*)&gSkyMoonAlpha = (2550.0f * moonTC);
+                *(s16*)&gSkyMoonAlpha = (2550.0f * phase);
             }
         } else {
-            if (moonTC > 0.9f) {
-                if (moonTC > 1.0f) {
+            if (phase > 0.9f) {
+                if (phase > 1.0f) {
                     gSkyMoonAlpha = 0;
                 } else {
-                    *(s16*)&gSkyMoonAlpha = (2550.0f * (0.1f - (moonTC - 0.9f)));
+                    *(s16*)&gSkyMoonAlpha = (2550.0f * (0.1f - (phase - 0.9f)));
                 }
             } else {
                 gSkyMoonAlpha = 0xff;
             }
         }
-        moonTC *= 32676.0f;
-        riseScale = moonT / 14400.0f;
+        phase *= 32676.0f;
+        riseScale = moonTime / 14400.0f;
         if (riseScale < 0.0f) {
             riseScale = 0.0f;
         } else if (riseScale > 1.0f) {
             riseScale = 1.0f - (riseScale - 1.0f);
         }
         riseScale = -(0.55f * riseScale - 1.0f);
-        vec[0] = 2.0f * moonDir.x;
-        vec[1] = 2.0f * moonDir.y;
-        vec[2] = 2.0f * moonDir.z;
-        q2.rx = moonTC;
-        vecRotateZXY(&q2.rx, vec);
-        q2.w = 1.0f;
-        q2.rz = yaw;
-        q2.ry = 0;
-        q2.rx = 0;
-        vecRotateZXY(&q2.rx, vec);
-        gSkyTimeOfDayLighting.moonDirection[0] = vec[0];
-        gSkyTimeOfDayLighting.moonDirection[1] = vec[1];
-        gSkyTimeOfDayLighting.moonDirection[2] = vec[2];
-        gSkyMoonObject->anim.localPosX = cam->worldX + (f32)(s16)(int)vec[0];
-        gSkyMoonObject->anim.localPosY = cam->worldY + (f32)(s16)(int)vec[1];
-        gSkyMoonObject->anim.localPosZ = cam->worldZ + (f32)(s16)(int)vec[2];
+        direction[0] = 2.0f * moonDir.x;
+        direction[1] = 2.0f * moonDir.y;
+        direction[2] = 2.0f * moonDir.z;
+        moonRotation.rx = phase;
+        vecRotateZXY(&moonRotation.rx, direction);
+        moonRotation.w = 1.0f;
+        moonRotation.rz = yaw;
+        moonRotation.ry = 0;
+        moonRotation.rx = 0;
+        vecRotateZXY(&moonRotation.rx, direction);
+        gSkyMoonDirection[0] = direction[0];
+        gSkyMoonDirection[1] = direction[1];
+        gSkyMoonDirection[2] = direction[2];
+        gSkyMoonObject->anim.localPosX = camera->worldX + (f32)(s16)direction[0];
+        gSkyMoonObject->anim.localPosY = camera->worldY + (f32)(s16)direction[1];
+        gSkyMoonObject->anim.localPosZ = camera->worldZ + (f32)(s16)direction[2];
         gSkyMoonObject->anim.rootMotionScale = 400.0f * riseScale;
-        gSkyMoonObject->anim.rotX = 0x10000 - cam->yaw;
-        gSkyMoonObject->anim.rotY = cam->pitch;
-        vis = 0;
+        gSkyMoonObject->anim.rotX = 0x10000 - camera->yaw;
+        gSkyMoonObject->anim.rotY = camera->pitch;
         gSkyMoonObject->anim.rotZ = 0;
         gSkyMoonObject->anim.renderAlpha = *(s16*)&gSkyMoonAlpha;
         if (gSkySunObject->anim.renderAlpha != 0) {
-            if (gSkyState != NULL) {
-                vis = ((SkyState*)gSkyState)->lights[2].flags.unused80;
-            }
-            if (vis == 0 && (u8)visible != 0) {
+            if (skyReadSlotFlag80(2) == 0 && (u8)visible != 0) {
                 model = Obj_GetActiveModel(gSkySunObject);
                 model->bufferFlags &= ~8;
                 objRender(a, b, c, d, gSkySunObject, 1);
             }
         }
         if (gSkyMoonObject->anim.renderAlpha != 0) {
-            if (gSkyState != NULL) {
-                vis = ((SkyState*)gSkyState)->lights[2].flags.unused80;
-            } else {
-                vis = 0;
-            }
-            if (vis == 0 && (u8)visible != 0) {
+            if (skyReadSlotFlag80(2) == 0 && (u8)visible != 0) {
                 model = Obj_GetActiveModel(gSkyMoonObject);
                 model->bufferFlags &= ~8;
                 objRender(a, b, c, d, gSkyMoonObject, 1);
             }
         }
-        Camera_SetFarPlane(far, 0);
+        Camera_SetFarPlane(savedFarPlane, 0);
         Camera_RebuildProjectionMatrix();
     }
 }
@@ -1342,9 +1313,8 @@ void skyRenderTimeOfDayBackdrop(void) {
     f32 blend;
     f32 v;
     f32 ang0;
-    GXColor fogColor;
+    GXColor fogColor = {0, 0, 0, 0};
 
-    fogColor = *(GXColor*)&lbl_803E8458;
     if (gSkyState != NULL) {
         if ((player = Obj_GetPlayerObject()) != NULL &&
             (((cell = coordsToMapCell(player->anim.localPosX, player->anim.localPosZ)) == 0x30) || cell == 0x2b)) {
@@ -1437,7 +1407,7 @@ void skyRenderTimeOfDayBackdrop(void) {
         texC = SKY_TEXTURE_SLOT(((SkyTimeBlend*)sky)->texSel + 2);
         cam = Camera_GetCurrent();
         frac = Camera_GetFovY();
-        frac = frac / 2.0f;
+        frac /= 2.0f;
         texHeightF = (f32)(u32)texC->height;
         sinProd = texHeightF * frac / 180.0f;
         sinProd *= 3.0f;
@@ -1577,8 +1547,6 @@ void skyUpdateTimeOfDay(void) {
     int i;
     int count;
     f32 val;
-    u8* p;
-    int idx;
 
     time = 0.0f;
     env = (u8*)saveGameGetEnvState();
@@ -1676,12 +1644,12 @@ void skyLoadLights(void) {
     skySetLightIndex(0, 0.0f);
     skyUpdateShadowLightDirection();
     skyUpdateLightingFromTimeOfDay();
-    gSkyTimeOfDayLighting.sunDirection[0] = 0.0f;
-    gSkyTimeOfDayLighting.sunDirection[1] = (-1.0f);
-    gSkyTimeOfDayLighting.sunDirection[2] = 0.0f;
-    gSkyTimeOfDayLighting.moonDirection[0] = 0.0f;
-    gSkyTimeOfDayLighting.moonDirection[1] = (-1.0f);
-    gSkyTimeOfDayLighting.moonDirection[2] = 0.0f;
+    gSkySunDirection[0] = 0.0f;
+    gSkySunDirection[1] = (-1.0f);
+    gSkySunDirection[2] = 0.0f;
+    gSkyMoonDirection[0] = 0.0f;
+    gSkyMoonDirection[1] = (-1.0f);
+    gSkyMoonDirection[2] = 0.0f;
     gSkySkyTexture = textureLoadAsset(SKY_TEXTURE_SKY);
 }
 

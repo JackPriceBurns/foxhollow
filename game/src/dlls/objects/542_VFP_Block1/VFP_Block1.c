@@ -16,7 +16,7 @@ int VFP_Block1_getObjectTypeId(void) {
 }
 
 void VFP_Block1_free(GameObject* obj) {
-    (*gExpgfxInterface)->freeSource2((uintptr_t)obj);
+    (*gExpgfxInterface)->freeSource2(obj);
 }
 
 void VFP_Block1_render(void) {

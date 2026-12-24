@@ -3,7 +3,7 @@
  */
 #include "main/dll/dll_0052_cameramodeforcebehind.h"
 
-#include "dolphin/math.h"
+#include "MSL_C/PPCEABI/bare/H/math_api.h"
 #include "game/objects/object.h"
 #include "main/dll/dll_0042_cameramodenormal.h"
 #include "main/dll/player_motion.h"
@@ -25,7 +25,7 @@ void CameraModeForceBehind_free(void) {
 
 void CameraModeForceBehind_update(CameraObject* camera) {
     extern const f32 gCamForceBehindEaseRate[1];
-    GameObject* target = (GameObject*)camera->anim.targetObj;
+    GameObject* target = (GameObject*)camera->focusObject;
     s16 yaw;
     s16 pitch;
     s16 traceRotY;
@@ -70,7 +70,7 @@ void CameraModeForceBehind_update(CameraObject* camera) {
         yaw = yaw - 0xffff;
     }
     if (yaw < -0x8000) {
-        yaw = yaw + 0xffff;
+        yaw += 0xffff;
     }
     camera->anim.rotX = (f32)(s32)camera->anim.rotX + interpolate((f32)yaw, gCamForceBehindEaseRate[0], timeDelta);
 
@@ -79,7 +79,7 @@ void CameraModeForceBehind_update(CameraObject* camera) {
         pitch = pitch - 0xffff;
     }
     if (pitch < -0x8000) {
-        pitch = pitch + 0xffff;
+        pitch += 0xffff;
     }
     camera->anim.rotY = (f32)(s32)camera->anim.rotY + interpolate((f32)pitch, gCamForceBehindEaseRate[0], timeDelta);
 
@@ -92,7 +92,7 @@ void CameraModeForceBehind_update(CameraObject* camera) {
         f32 verticalOffset = radius * pitchVerticalScale;
         f32 horizontalRadius = radius * pitchHorizontalScale;
         f32 xOffset = horizontalRadius * yawZ;
-        horizontalRadius = horizontalRadius * yawX;
+        horizontalRadius *= yawX;
         camera->anim.worldPosX = targetX + xOffset;
         camera->anim.worldPosY = targetY + verticalOffset;
         camera->anim.worldPosZ = targetZ + horizontalRadius;
@@ -103,10 +103,10 @@ void CameraModeForceBehind_update(CameraObject* camera) {
                                    (GameObject*)camera->anim.parent);
 }
 
-const f32 gCamForceBehindEaseRate[1] = {0.25f};
+const f32 gCamForceBehindEaseRate[] = {0.25f};
 
 void CameraModeForceBehind_init(CameraObject* camera, int unused, CameraModeForceBehindInitParams* params) {
-    GameObject* target = (GameObject*)camera->anim.targetObj;
+    GameObject* target = (GameObject*)camera->focusObject;
     f32 radians;
     f32 orbitSin;
     f32 orbitCos;

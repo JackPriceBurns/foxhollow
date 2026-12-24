@@ -3,37 +3,28 @@
 
 #include "game/objects/object.h"
 #include "main/objtexture.h"
+#include "main/joint_pose.h"
 
-#define OBJPRINT_OBJECT(obj)            ((ObjAnimComponent*)(obj))
-#define OBJPRINT_MODEL_INSTANCE(obj)    (OBJPRINT_OBJECT(obj)->modelInstance)
-#define OBJPRINT_BANK_TABLE(obj)        ((int**)OBJPRINT_OBJECT(obj)->modelBanks)
-#define OBJPRINT_ACTIVE_BANK_INDEX(obj) (OBJPRINT_OBJECT(obj)->bankIndex)
-#define OBJPRINT_ACTIVE_BANK(obj)       ((int*)OBJPRINT_BANK_TABLE(obj)[OBJPRINT_ACTIVE_BANK_INDEX(obj)])
-#define OBJPRINT_MODEL_COUNT(model)     (((ObjDef*)(model))->modelCount)
-#define OBJPRINT_JOINT_COUNT(model)     (((ObjDef*)(model))->jointCount)
-
-/*
- * Per-joint pose scratch written by the head/eye/tail tracking helpers in
- * this file: anim.jointPoseData is an array of these, one per jointData
- * record, stride 0x12.  v[0]/v[1]/v[2] of each vector are the s16 angle
- * deltas (pitch/yaw/roll) applied on top of the animated joint.
- */
-typedef struct {
-    s16 v[9];
-} ObjJointPose18;
+#define OBJPRINT_OBJECT(obj)                ((ObjAnimComponent*)(obj))
+#define OBJPRINT_MODEL_INSTANCE(obj)        (OBJPRINT_OBJECT(obj)->modelInstance)
+#define OBJPRINT_BANK_TABLE(obj)            ((int**)OBJPRINT_OBJECT(obj)->banks)
+#define OBJPRINT_ACTIVE_BANK_INDEX(obj)     (OBJPRINT_OBJECT(obj)->bankIndex)
+#define OBJPRINT_ACTIVE_BANK(obj)           ((int*)OBJPRINT_BANK_TABLE(obj)[OBJPRINT_ACTIVE_BANK_INDEX(obj)])
+#define OBJPRINT_MODEL_COUNT(model)         (((ObjDef*)(model))->modelCount)
+#define OBJPRINT_JOINT_BINDING_COUNT(model) (((ObjDef*)(model))->jointBindingCount)
 
 /*
- * ObjDef.jointData (+0x10) is a packed joint-binding table scanned by every
- * finder loop in this file: jointCount (+0x5A) records, each
+ * ObjDef.jointBindings (+0x10) is a packed joint-binding table scanned by every
+ * lookup helper: jointBindingCount (+0x5A) records, each
  * (1 + modelCount (+0x55)) bytes:
  *   byte 0             - joint key (0 = head, 1 = jaw, ...; see the key list
  *                        at gObjLookAtJointKeys used by objJointTracksAimAtTarget)
  *   byte 1 + bankIndex - joint index in that bank's model, 0xFF = the joint
  *                        does not exist in that bank
- * The record's ordinal selects the matching ObjJointPose18 in
- * anim.jointPoseData (poseOffset advances by 0x12 per record).  The stride
- * is runtime-variable, so the record cannot be a fixed C struct; the raw
- * byte walk below is the original access pattern.
+ * The record's ordinal selects the matching ObjJointPose in
+ * anim.jointPoseData, whose records have a fixed 0x12-byte stride. The
+ * joint-binding stride is runtime-variable, so those binding records use
+ * a byte walk with the canonical ObjJointBinding offsets.
  */
 static inline s16* objFindJointVecByKey(GameObject* obj, int key) {
     int i;
@@ -45,12 +36,13 @@ static inline s16* objFindJointVecByKey(GameObject* obj, int key) {
     table = (obj)->anim.modelInstance;
     if (table != NULL) {
         i = 0;
-        for (k = 0; k < (s32)(u32)table->jointCount; k++) {
-            if ((int)*(u8*)(table->jointData + OBJPRINT_ACTIVE_BANK_INDEX(obj) + i + 1) != 0xff &&
-                (int)*(u8*)(table->jointData + i) == key) {
-                found = (s16*)&((ObjJointPose18*)(obj)->anim.jointPoseData)[k];
+        for (k = 0; k < (s32)(u32)table->jointBindingCount; k++) {
+            if ((int)*(u8*)(table->jointBindingBytes + OBJPRINT_ACTIVE_BANK_INDEX(obj) + i +
+                            (int)offsetof(ObjJointBinding, modelJoints)) != OBJ_JOINT_BINDING_MISSING &&
+                (int)(table->jointBindingBytes)[i + (int)offsetof(ObjJointBinding, tag)] == key) {
+                found = (s16*)&((ObjJointPose*)(obj)->anim.jointPoseData)[k];
             }
-            i = i + table->modelCount + 1;
+            i = i + table->modelCount + (int)sizeof(ObjJointBinding);
         }
     }
     return found;

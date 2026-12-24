@@ -3,12 +3,12 @@
 
 #include "types.h"
 
-/* TEX0.tab/TEX1.tab/TEXPRE.tab entry (bankWord): high bits select source map, */
-/* bits 29..24 are the mipmap/animation-frame count. */
-#define TEX_TAB_MAP_A           0x80000000u
-#define TEX_TAB_MAP_B           0x40000000u
-#define TEX_TAB_MIP_COUNT_SHIFT 24
-#define TEX_TAB_MIP_COUNT_MASK  0x3f
+/* TEX0.tab/TEX1.tab/TEXPRE.tab entry (bankWord): high bits select the MLDF A/B resource slots; */
+/* bits 29..24 are the animation-frame count (each frame has its own mip levels). */
+#define TEX_TAB_MAP_A             0x40000000
+#define TEX_TAB_MAP_B             0x80000000u
+#define TEX_TAB_FRAME_COUNT_SHIFT 24
+#define TEX_TAB_FRAME_COUNT_MASK  0x3f
 
 /* extern-cleanup: defining-file public prototypes */
 void loadTextureFiles(void);
@@ -28,7 +28,6 @@ void gxSetScissorRect(int p1, int p2, int x, int y, int x2, int y2);
 void* textureAlloc(u16 width, u16 height, int format, u8 mip, u8 maxLod, u8 wrapS, u8 wrapT, u8 minFilter,
                    u8 magFilter);
 void* textureLoad(int texId, u8 flag);
-void* textureIdxToPtr(uintptr_t index);
 void Rcp_ResetTextureStageState(void);
 void Rcp_ApplyTextureStageCounts(void);
 void addVertexColorStage(void);
@@ -45,11 +44,7 @@ void Rcp_DisableHeatEffect(void);
 void Rcp_EnableHeatEffect(void);
 void setMotionBlur(u8 enabled, f32 amount);
 void warpToMap(int idx, s8 transType);
-void textureSetAnimationFrameStep(Texture* texture, u16 frameStep);
-void textureSelectAnimationFramePair(void* context, Texture* texture, Texture* forcedTexture, int flags, int packed,
-                                     int unused0, int unused1);
 void Rcp_ResetRenderState(void);
-void textureUpdateAnimationFrame(const Texture* texture, u32* flags, s32* frame);
 void addTexLayerStage(Texture* texture, f32 (*texMtx)[4], int mode);
 void addTexLayerStageKColor(Texture* texture, f32 (*texMtx)[4], int mode, GXColor* color);
 void addTexLayerStageKAlpha(Texture* texture, f32 (*texMtx)[4], int mode, GXColor* color);
@@ -58,7 +53,6 @@ void addTexLayerStageSwizzled(Texture* texture, f32 (*texMtx)[4], int mode, GXCo
 void addVertexColorKAlphaStage(GXColor* color);
 void addKColorModulateStage(GXColor* color);
 void addColorFadeStage(GXColor* color);
-Texture* textureGetAnimationFrame(Texture* texture, int frame);
 
 /* Pending warp destination saved by warpToMap from the map-warp tab entry and
  * applied to the player position on map reload (vec3 + a map-layer s16 and a

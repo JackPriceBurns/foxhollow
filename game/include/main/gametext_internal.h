@@ -2,6 +2,7 @@
 #define MAIN_GAMETEXT_INTERNAL_H_
 
 #include "global.h"
+#include "main/gametext_lookup.h"
 #include "main/gametext_box.h"
 
 typedef struct TaskTextEntry {
@@ -10,15 +11,25 @@ typedef struct TaskTextEntry {
     u16 objSeqId;
 } TaskTextEntry;
 
-typedef struct GameTextDef {
-    u16 identifier;
-    u16 count;
-    u8 boxId;
-    u8 alignH;
-    u8 alignV;
-    u8 language;
-    char** strings;
-} GameTextDef;
+STATIC_ASSERT(sizeof(TaskTextEntry) == 6);
+STATIC_ASSERT(offsetof(TaskTextEntry, textSeqId) == 0);
+STATIC_ASSERT(offsetof(TaskTextEntry, dirId) == 2);
+STATIC_ASSERT(offsetof(TaskTextEntry, objSeqId) == 4);
+
+#define GAMETEXT_TASK_TEXT_COUNT 122
+
+#define GAMETEXT_FALLBACK_COUNT       8
+#define GAMETEXT_FALLBACK_BUFFER_SIZE 0x40
+
+extern f32 sGameTextFallbackElapsedFrames[GAMETEXT_FALLBACK_COUNT];
+extern f32 sGameTextFallbackRequestDelta[GAMETEXT_FALLBACK_COUNT];
+extern GameTextDef sGameTextFallbackDefs[GAMETEXT_FALLBACK_COUNT];
+extern char* sGameTextFallbackStrings[GAMETEXT_FALLBACK_COUNT];
+extern char sGameTextFallbackBuffers[GAMETEXT_FALLBACK_COUNT][GAMETEXT_FALLBACK_BUFFER_SIZE];
+extern GameTextDef* gGameTextLastEntry;
+extern f32* gGameTextFallbackRequestDelta;
+extern char sGameTextPath[0x40];
+extern char sGameTextCommandStringBuffer[0x800];
 
 typedef struct TextGlyph {
     u32 key;
@@ -33,6 +44,12 @@ typedef struct TextGlyph {
     u8 font;
     u8 page;
 } TextGlyph;
+
+STATIC_ASSERT(sizeof(TextGlyph) == 0x10);
+STATIC_ASSERT(offsetof(TextGlyph, u) == 0x4);
+STATIC_ASSERT(offsetof(TextGlyph, offsetX) == 0x8);
+STATIC_ASSERT(offsetof(TextGlyph, width) == 0xc);
+STATIC_ASSERT(offsetof(TextGlyph, font) == 0xe);
 
 struct Texture;
 
@@ -63,17 +80,24 @@ typedef struct LanguageName {
     u8 pad5[3];
 } LanguageName;
 
+#define GAMETEXT_FONT_COLOR_TEXTURE 1
+
 typedef struct FontMetrics {
     u16 glyphCount;
     u8 unk02[2];
     u8 unk04;
     u8 unk05;
-    u8 unk06;
+    u8 colorMode; /* Texture RGB for mode 1; text RGB for other values. */
     u8 pad07;
     u16 maxWidth;
     u16 lineHeight;
     u8 padc[4];
 } FontMetrics;
+
+STATIC_ASSERT(sizeof(FontMetrics) == 0x10);
+STATIC_ASSERT(offsetof(FontMetrics, colorMode) == 0x6);
+STATIC_ASSERT(offsetof(FontMetrics, maxWidth) == 0x8);
+STATIC_ASSERT(offsetof(FontMetrics, lineHeight) == 0xa);
 
 typedef struct CtrlCharEntry {
     u32 key;
@@ -91,9 +115,9 @@ struct TextDisplayState {
 typedef void (*GameTextDrawFunc)(int x0, int y0, int x1, int y1, f32 u0, f32 v0, f32 u1, f32 v1);
 
 extern GameTextBox gTextBoxes[GAMETEXT_BOX_COUNT];
-extern void* gCurTextBox;
+extern GameTextBox* gCurTextBox;
 extern GameTextDrawFunc gameTextDrawFunc;
-extern TaskTextEntry gTaskTextTable[];
+extern TaskTextEntry gTaskTextTable[GAMETEXT_TASK_TEXT_COUNT];
 extern u8 gUtf8CharClassTable[];
 extern int gUtf8ClassOffsetTable[];
 extern TextFont* gameTextFonts;
@@ -103,26 +127,6 @@ extern LanguageName sLanguageNameTable[];
 extern FontMetrics gGameTextFontMetrics[];
 extern CtrlCharEntry gGameTextCtrlCodeArgCounts[];
 
-extern char sMapDirectoryNameArwing[];
-extern char sMapDirectoryNameBoot[];
-extern char sMapDirectoryNameCRFort[];
-extern char sMapDirectoryNameDFPTop[];
-extern char sMapDirectoryNameDesert[];
-extern char sMapDirectoryNameLINKG[];
-extern char sMapDirectoryNameLink[];
-extern char sMapDirectoryNameLinkB[];
-extern char sMapDirectoryNameLinkC[];
-extern char sMapDirectoryNameLinkD[];
-extern char sMapDirectoryNameLinkE[];
-extern char sMapDirectoryNameLinkF[];
-extern char sMapDirectoryNameLinkH[];
-extern char sMapDirectoryNameLinkJ[];
-extern char sMapDirectoryNameMMPass[];
-extern char sMapDirectoryNameNWastes[];
-extern char sMapDirectoryNameShop[];
-extern char sMapDirectoryNameSwapHol[];
-extern char sMapDirectoryNameVolcano[];
-extern char sMapDirectoryNameWarlock[];
 extern char sLanguageNameEnglish[];
 extern char sLanguageNameFrench[];
 extern char sLanguageNameGerman[];

@@ -3,8 +3,8 @@
  */
 #include "main/dll/dll_0047_cameramodepath.h"
 
-#include "dolphin/math.h"
-#include "dolphin/MSL_C/PPCEABI/bare/H/math_float_helpers.h"
+#include "MSL_C/PPCEABI/bare/H/math_api.h"
+#include "MSL_C/PPCEABI/bare/H/math_float_helpers.h"
 #include "game/objects/object.h"
 #include "main/camera_interface.h"
 #include "main/curve.h"
@@ -142,13 +142,9 @@ u32 CameraModePath_updateTransition(CameraObject* camera, u32 flagsIn);
 void pathcam_buildWindowSamples(int* nodeIds, f32* outX, f32* outY, f32* outZ, f32* outRotationX, f32* outRotationY,
                                 f32* outRotationZ, f32* outFov) {
     f32* angleCursor;
-    int* nodeIdCursor;
     f32 *writeX, *writeY, *writeZ, *writeRotationX, *writeRotationY, *writeRotationZ, *writeFov;
-    RomCurvePathNode** nodeCursor;
-    f32 *sampleX, *sampleY, *sampleZ, *sampleRotationX, *sampleRotationY, *sampleRotationZ, *sampleFov;
     RomCurvePathNode* node;
     int fillIndex;
-    RomCurvePathNode** fillNodeCursor;
     int nodeIndex;
     int segmentIndex;
     f32* rotationSamples;
@@ -157,37 +153,18 @@ void pathcam_buildWindowSamples(int* nodeIds, f32* outX, f32* outY, f32* outZ, f
     RomCurvePathNode* windowNodes[4];
 
     nodeIndex = 0;
-    nodeIdCursor = nodeIds;
-    fillNodeCursor = windowNodes;
-    nodeCursor = fillNodeCursor;
-    sampleX = outX;
-    sampleY = outY;
-    sampleZ = outZ;
-    sampleRotationX = outRotationX;
-    sampleRotationY = outRotationY;
-    sampleRotationZ = outRotationZ;
-    sampleFov = outFov;
     for (; nodeIndex < 4; nodeIndex++) {
-        *nodeCursor = (RomCurvePathNode*)(*gRomCurveInterface)->getById(*nodeIdCursor);
-        node = *nodeCursor;
+        windowNodes[nodeIndex] = (RomCurvePathNode*)(*gRomCurveInterface)->getById(nodeIds[nodeIndex]);
+        node = windowNodes[nodeIndex];
         if (node != NULL) {
-            *sampleX = node->x;
-            *sampleY = node->y;
-            *sampleZ = node->z;
-            *sampleRotationX = (f32)fhReadBES16(&node->sampleA);
-            *sampleRotationY = (f32)fhReadBES16(&node->sampleB);
-            *sampleRotationZ = (f32)fhReadBES16(&node->sampleC);
-            *sampleFov = (f32)node->sampleD;
+            outX[nodeIndex] = node->x;
+            outY[nodeIndex] = node->y;
+            outZ[nodeIndex] = node->z;
+            outRotationX[nodeIndex] = (f32)fhReadBES16(&node->sampleA);
+            outRotationY[nodeIndex] = (f32)fhReadBES16(&node->sampleB);
+            outRotationZ[nodeIndex] = (f32)fhReadBES16(&node->sampleC);
+            outFov[nodeIndex] = (f32)node->sampleD;
         }
-        nodeIdCursor++;
-        nodeCursor++;
-        sampleX++;
-        sampleY++;
-        sampleZ++;
-        sampleRotationX++;
-        sampleRotationY++;
-        sampleRotationZ++;
-        sampleFov++;
     }
 
     if (windowNodes[1] == NULL || windowNodes[2] == NULL) {
@@ -195,6 +172,7 @@ void pathcam_buildWindowSamples(int* nodeIds, f32* outX, f32* outY, f32* outZ, f
     }
     {
         fillIndex = 0;
+        nodeIndex = 0;
         writeX = outX;
         writeY = outY;
         writeZ = outZ;
@@ -203,7 +181,7 @@ void pathcam_buildWindowSamples(int* nodeIds, f32* outX, f32* outY, f32* outZ, f
         writeRotationZ = outRotationZ;
         writeFov = outFov;
         for (; fillIndex < 4; fillIndex++) {
-            if (*fillNodeCursor == NULL) {
+            if (windowNodes[nodeIndex] == NULL) {
                 if (fillIndex == 0) {
                     node = windowNodes[1];
                     *writeX = node->x + (node->x - windowNodes[2]->x);
@@ -230,7 +208,7 @@ void pathcam_buildWindowSamples(int* nodeIds, f32* outX, f32* outY, f32* outZ, f
                     *writeFov = (f32)node->sampleD + ((f32)node->sampleD - (f32)windowNodes[1]->sampleD);
                 }
             }
-            fillNodeCursor++;
+            nodeIndex++;
             writeX++;
             writeY++;
             writeZ++;
@@ -375,8 +353,8 @@ f32 pathcam_segmentParam(f32 x, f32 unusedY, f32 z, int* nodeIds) {
     nz = 0.5f * (sz + dz1);
     len = sqrtf(nx * nx + nz * nz);
     if (len != 0.0f) {
-        nx = nx / len;
-        nz = nz / len;
+        nx /= len;
+        nz /= len;
     }
     p1x = windowNodes[1]->x;
     p1z = windowNodes[1]->z;
@@ -399,8 +377,8 @@ f32 pathcam_segmentParam(f32 x, f32 unusedY, f32 z, int* nodeIds) {
     nz = 0.5f * (nsz + sz);
     len = sqrtf(nx * nx + nz * nz);
     if (len != 0.0f) {
-        nx = nx / len;
-        nz = nz / len;
+        nx /= len;
+        nz /= len;
     }
     negdot = nx * windowNodes[2]->x + nz * windowNodes[2]->z;
     negdot = -negdot;
@@ -425,7 +403,7 @@ u32 CameraModePath_updateTransition(CameraObject* camera, u32 flagsIn) {
     gCameraModePathState->rotationXEnd = camera->anim.rotX;
     gCameraModePathState->rotationYEnd = camera->anim.rotY;
     gCameraModePathState->rotationZEnd = camera->anim.rotZ;
-    gCameraModePathState->fovEnd = camera->fov;
+    gCameraModePathState->fovEnd = camera->fovY;
 
     if (gCameraModePathState->transitionDuration != 0.0f) {
         speed = gCameraModePathState->transitionElapsed / gCameraModePathState->transitionDuration;
@@ -451,7 +429,7 @@ u32 CameraModePath_updateTransition(CameraObject* camera, u32 flagsIn) {
     camera->anim.localPosX = Curve_EvalLinear(&gCameraModePathState->positionStartX, t, NULL);
     camera->anim.localPosY = Curve_EvalLinear(&gCameraModePathState->positionStartY, t, NULL);
     camera->anim.localPosZ = Curve_EvalLinear(&gCameraModePathState->positionStartZ, t, NULL);
-    camera->fov = Curve_EvalLinear(&gCameraModePathState->fovStart, t, NULL);
+    camera->fovY = Curve_EvalLinear(&gCameraModePathState->fovStart, t, NULL);
 
     if (((gCameraModePathState->rotationXStart - gCameraModePathState->rotationXEnd) > 32768.0f) ||
         ((gCameraModePathState->rotationXStart - gCameraModePathState->rotationXEnd) < -32768.0f)) {
@@ -504,7 +482,7 @@ void CameraModePath_startTransition(f32 fovEnd, CameraObject* camera, f32* posEn
     gCameraModePathState->rotationXStart = (f32)(s32)camera->anim.rotX;
     gCameraModePathState->rotationYStart = (f32)(s32)camera->anim.rotY;
     gCameraModePathState->rotationZStart = (f32)(s32)camera->anim.rotZ;
-    gCameraModePathState->fovStart = camera->fov;
+    gCameraModePathState->fovStart = camera->fovY;
     gCameraModePathState->positionEndX = posEnd[0];
     gCameraModePathState->positionEndY = posEnd[1];
     gCameraModePathState->positionEndZ = posEnd[2];
@@ -557,7 +535,7 @@ void CameraModePath_update(CameraObject* cam) {
     if (gCameraModePathState->pathFailed != 0) {
         (*gCameraInterface)->setMode(CAMCONTROL_ACTION_DEFAULT, 0, 1, 0, NULL, 0, 0xff);
     } else {
-        obj = cam->anim.targetObj;
+        obj = cam->focusObject;
         getButtonsJustPressed(0);
         node = (RomCurvePathNode*)(*gRomCurveInterface)->getById(gCameraModePathState->controlNodeId);
         node2 = (RomCurvePathNode*)(*gRomCurveInterface)->getById(gCameraModePathState->moveNodeId);
@@ -625,7 +603,7 @@ void CameraModePath_update(CameraObject* cam) {
         if (trackRotationZ == 0) {
             cam->anim.rotZ = Curve_EvalCatmullRom(rotationZSamples, t, 0);
         }
-        cam->fov = Curve_EvalBSpline(fov, t, 0);
+        cam->fovY = Curve_EvalBSpline(fov, t, 0);
         if (gCameraModePathState->transitionComplete == 0 &&
             (s32)CameraModePath_updateTransition(cam, (u32)flags) != 0) {
             gCameraModePathState->transitionComplete = 1;
@@ -703,7 +681,7 @@ void CameraModePath_init(CameraObject* cam, int mode, CameraModePathSettings* se
     f32 zSamples[4];
     int tags[2];
 
-    obj = cam->anim.targetObj;
+    obj = cam->focusObject;
     if (gCameraModePathState == 0) {
         gCameraModePathState = (CameraModePathState*)mmAlloc(sizeof(CameraModePathState), 0xf, 0);
     }
@@ -773,7 +751,7 @@ void CameraModePath_init(CameraObject* cam, int mode, CameraModePathSettings* se
         cam->anim.rotX = rotationX;
         cam->anim.rotY = rotationY;
         cam->anim.rotZ = rotationZ;
-        cam->fov = fov;
+        cam->fovY = fov;
     }
     gCameraModePathState->pathProgress = t;
 }

@@ -50,7 +50,7 @@ int mclightning_getExtraSize(void) {
 }
 
 void mclightning_free(GameObject* obj) {
-    McLightningState* state = (obj)->extra;
+    McLightningState* state = obj->extra;
 
     objFreeObjectType(obj, MCLIGHTNING_OBJGROUP);
     if (state->boltHandle != NULL) {
@@ -59,7 +59,7 @@ void mclightning_free(GameObject* obj) {
 }
 
 void mclightning_render(GameObject* obj, int p2, int p3, int p4, int p5, f32 scale) {
-    McLightningState* state = (obj)->extra;
+    McLightningState* state = obj->extra;
     u32 mode = state->flags.phase;
     if (mode == MCLIGHTNING_PHASE_ARMED) {
         int count;
@@ -85,15 +85,15 @@ void mclightning_render(GameObject* obj, int p2, int p3, int p4, int p5, f32 sca
             if (state->flags.spawnFlags & 1) {
                 objfx_spawnHitEffectBurst(obj, state->hitEffectScale, 1, 7, 0x1e, NULL);
             }
-            foundState = target->extra;
+            foundState = (McLightningState*)((GameObject*)objs[i])->extra;
             if (foundState->flags.spawnFlags & 1) {
-                objfx_spawnHitEffectBurst(target, foundState->hitEffectScale, 1, 7, 0x1e, NULL);
+                objfx_spawnHitEffectBurst(objs[i], foundState->hitEffectScale, 1, 7, 0x1e, NULL);
             }
             if (state->flags.spawnFlags & 2) {
                 objfx_spawnDirectionalBurst(obj, 5, state->burstEffectChance, 1, 1, 0x64, 5.0f, NULL, 0);
             }
             if (foundState->flags.spawnFlags & 2) {
-                objfx_spawnDirectionalBurst(target, 5, foundState->burstEffectChance, 1, 1, 0x64, 5.0f, NULL, 0);
+                objfx_spawnDirectionalBurst(objs[i], 5, foundState->burstEffectChance, 1, 1, 0x64, 5.0f, NULL, 0);
             }
         }
     } else if (mode == MCLIGHTNING_PHASE_ACTIVE) {
@@ -107,7 +107,7 @@ void mclightning_render(GameObject* obj, int p2, int p3, int p4, int p5, f32 sca
                 mm_free(state->boltHandle);
                 state->boltHandle = NULL;
                 state->flags.phase = MCLIGHTNING_PHASE_READ_PARAM_A;
-                (obj)->anim.flags |= OBJANIM_FLAG_HIDDEN;
+                obj->anim.flags |= OBJANIM_FLAG_HIDDEN;
             }
         }
     }
@@ -125,11 +125,11 @@ void mclightning_update(GameObject* obj) {
 }
 
 void mclightning_init(GameObject* obj, McLightningSetup* setup) {
-    McLightningState* state = (obj)->extra;
+    McLightningState* state = obj->extra;
     f32 effectScale;
 
-    (obj)->anim.flags |= OBJANIM_FLAG_HIDDEN;
-    (obj)->animEventCallback = mclightning_SeqFn;
+    obj->anim.flags |= OBJANIM_FLAG_HIDDEN;
+    obj->animEventCallback = mclightning_SeqFn;
     objAddObjectType(obj, MCLIGHTNING_OBJGROUP);
     state->flags.spawnFlags = setup->spawnFlags;
     effectScale = 1.0f;

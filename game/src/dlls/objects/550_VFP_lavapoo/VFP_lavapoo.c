@@ -1,6 +1,6 @@
 /* VFP_lavapoo (DLL 0x0226) */
 #include "dlls/object_descriptor.h"
-#include "dolphin/math.h"
+#include "MSL_C/PPCEABI/bare/H/math_api.h"
 #include "game/objects/object_setup.h"
 #include "main/audio/sfx.h"
 #include "main/audio/sfx_trigger_ids.h"
@@ -53,12 +53,7 @@ void VFP_lavapool_updateWave(GameObject* obj)
     f32 scrollT;
     f32 waveScale;
     s16 amplitudeDivisor;
-    struct
-    {
-        u8 pad[8];
-        f32 value;
-        f32 unused[2];
-    } parm;
+    PartFxSpawnParams parm;
 
     state = obj->extra;
     mapData = (VfpLavaPoolMapData*)obj->anim.placementData;
@@ -72,8 +67,8 @@ void VFP_lavapool_updateWave(GameObject* obj)
         {
             amplitudeDivisor = 500;
         }
-        state->speedFactor = (f32)randomGetRange(0x32, 100);
-        state->amplitude = 1.0f / ((f32)(int)amplitudeDivisor / (f32)randomGetRange(0x15e, 800));
+        state->speedFactor = randomGetRange(0x32, 100);
+        state->amplitude = 1.0f / ((f32)(int)amplitudeDivisor / randomGetRange(0x15e, 800));
         state->phase = 0.0f;
         Sfx_PlayFromObject(obj, SFXTRIG_id_111);
         speed = 255.0f;
@@ -84,10 +79,10 @@ void VFP_lavapool_updateWave(GameObject* obj)
     phase = state->phase;
     if (phase > 4767.0f && phase < 20767.0f)
     {
-        parm.value = state->amplitude;
+        parm.scale = state->amplitude;
         if (obj->objectFlags & OBJECT_OBJFLAG_RENDERED)
         {
-            (*gPartfxInterface)->spawnObject((void*)obj, VFP_LAVAPOOL_PARTFX, &parm, 2, -1, NULL);
+            (*gPartfxInterface)->spawnEffect(obj, VFP_LAVAPOOL_PARTFX, &parm, 2, -1, NULL);
         }
     }
     phase = state->phase;
@@ -178,9 +173,9 @@ void VFP_lavapool_init(GameObject* obj, VfpLavaPoolMapData* mapData)
     }
     obj->anim.rootMotionScale =
         1.0f /
-        ((f32)(int)amplitudeDivisor / (f32)randomGetRange(600, 1000));
+        ((f32)(int)amplitudeDivisor / randomGetRange(600, 1000));
     state->amplitude = obj->anim.rootMotionScale;
-    state->speedFactor = (f32)randomGetRange(0x32, 100);
+    state->speedFactor = randomGetRange(0x32, 100);
 }
 
 void VFP_lavapool_release_nop(void)

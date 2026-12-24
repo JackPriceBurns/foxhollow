@@ -3,8 +3,9 @@
 
 #include "main/audio/sfx.h"
 #include "main/audio/sfx_trigger_ids.h"
-#include "main/dll/dll_00C4_tricky.h"
+#include "dlls/objects/196_Tricky.h"
 #include "main/dll/partfx_interface.h"
+#include "main/dll/dll_001E_effect5.h"
 #include "main/gamebits.h"
 #include "main/object_render.h"
 #include "main/objprint_render.h"
@@ -12,17 +13,15 @@
 #include "main/objtype.h"
 #include "sys/objects/lifecycle.h"
 
-#define WALL_ANIMATOR_DONE_TIMER               3000
-#define WALL_ANIMATOR_GROUP_SECONDARY          0x31
-#define WALL_ANIMATOR_NEARBY_GROUP             5
-#define WALL_ANIMATOR_PARTFX_DEBRIS            0xCA
-#define WALL_ANIMATOR_PARTFX_DUST              0xCB
-#define WALL_ANIMATOR_PARTFX_FLAGS             0x200001
+#define WALL_ANIMATOR_DONE_TIMER      3000
+#define WALL_ANIMATOR_GROUP_SECONDARY 0x31
+#define WALL_ANIMATOR_NEARBY_GROUP    5
+#define WALL_ANIMATOR_PARTFX_FLAGS    0x200001
 
-u8 WallAnimator_getEnergyCost(GameObject* obj) {
+u8 WallAnimator_getDigParticleVariant(GameObject* obj) {
     WallAnimatorPlacement* placement = (WallAnimatorPlacement*)obj->anim.placementData;
 
-    return (u8)ObjAnim_ReadPlacementS16(&obj->anim, &(placement->spawnRotZ));
+    return (u8)ObjAnim_ReadPlacementS16(&obj->anim, &(placement->digParticleVariant));
 }
 
 u8 WallAnimator_isComplete(GameObject* obj) {
@@ -45,7 +44,7 @@ f32 WallAnimator_applyImpact(GameObject* obj, GameObject* target) {
     placement = (WallAnimatorPlacement*)obj->anim.placementData;
     burstCount = 6;
     do {
-        offset[0] = 0.13f * (f32)randomGetRange(-0x64, 0x64);
+        offset[0] = 0.13f * randomGetRange(-0x64, 0x64);
         offset[1] = 0.0f;
         offset[2] = 0.0f;
         spawn.rotZ = randomGetRange(-0x7FFF, 0x8000);
@@ -54,15 +53,13 @@ f32 WallAnimator_applyImpact(GameObject* obj, GameObject* target) {
         vecRotateZXY(&spawn.rotX, offset);
         offset[2] -= 25.0f;
         vecRotateZXY((void*)obj, offset);
-        spawn.rotZ = ObjAnim_ReadPlacementS16(&obj->anim, &(placement->spawnRotZ));
-        spawn.rotX = obj->anim.rotX;
+        spawn.dig.variant = ObjAnim_ReadPlacementS16(&obj->anim, &(placement->digParticleVariant));
+        spawn.dig.yaw = obj->anim.rotX;
         spawn.posX = obj->anim.worldPosX + offset[0];
         spawn.posY = 15.0f + (obj->anim.worldPosY + offset[1]);
         spawn.posZ = obj->anim.worldPosZ + offset[2];
-        (*gPartfxInterface)
-            ->spawnObject((void*)obj, WALL_ANIMATOR_PARTFX_DEBRIS, &spawn, WALL_ANIMATOR_PARTFX_FLAGS, -1, NULL);
-        (*gPartfxInterface)
-            ->spawnObject((void*)obj, WALL_ANIMATOR_PARTFX_DUST, &spawn, WALL_ANIMATOR_PARTFX_FLAGS, -1, NULL);
+        (*gPartfxInterface)->spawnEffect(obj, PARTFX_DIG_DEBRIS, &spawn, WALL_ANIMATOR_PARTFX_FLAGS, -1, NULL);
+        (*gPartfxInterface)->spawnEffect(obj, PARTFX_DIG_DUST, &spawn, WALL_ANIMATOR_PARTFX_FLAGS, -1, NULL);
         burstCount--;
     } while (burstCount != 0);
 
@@ -109,7 +106,7 @@ void WallAnimator_update(GameObject* obj) {
 
     state = obj->extra;
     placement = (WallAnimatorPlacement*)obj->anim.placementData;
-    obj->anim.resetHitboxFlags = obj->anim.resetHitboxFlags | INTERACT_FLAG_DISABLED;
+    obj->anim.resetHitboxFlags |= INTERACT_FLAG_DISABLED;
 
     if (state->complete != 0) {
         return;
@@ -127,15 +124,16 @@ void WallAnimator_update(GameObject* obj) {
         nearestDistance[0] = 35.0f;
         nearbyObject = objGetNearestTypeTo(WALL_ANIMATOR_NEARBY_GROUP, obj, nearestDistance);
         if (nearbyObject == NULL) {
-            obj->anim.resetHitboxFlags = obj->anim.resetHitboxFlags & ~INTERACT_FLAG_PROMPT_SUPPRESSED;
-            obj->anim.resetHitboxFlags = obj->anim.resetHitboxFlags & ~INTERACT_FLAG_DISABLED;
+            obj->anim.resetHitboxFlags &= ~INTERACT_FLAG_PROMPT_SUPPRESSED;
+            obj->anim.resetHitboxFlags &= ~INTERACT_FLAG_DISABLED;
             if ((obj->anim.resetHitboxFlags & INTERACT_FLAG_IN_RANGE) != 0) {
-                TRICKY_INTERFACE(tricky)->sideCommandEnable(tricky, obj, 1, 1);
+                TRICKY_INTERFACE(tricky)->sideCommandEnable(tricky, obj, TRICKY_COMMAND_KIND_PRIORITY,
+                                                            TRICKY_COMMAND_TYPE_FIND_SECRET);
             }
             objUpdateHitVolumeTransforms(obj);
         }
     } else {
-        obj->anim.resetHitboxFlags = obj->anim.resetHitboxFlags | INTERACT_FLAG_PROMPT_SUPPRESSED;
+        obj->anim.resetHitboxFlags |= INTERACT_FLAG_PROMPT_SUPPRESSED;
     }
 }
 
@@ -178,7 +176,7 @@ WallAnimatorDescriptor gWallAnimatorObjDescriptor = {
         gWallAnimatorObjDescriptorExtraSizeAdapter,
         WallAnimator_applyImpact,
         WallAnimator_isComplete,
-        WallAnimator_getEnergyCost,
+        WallAnimator_getDigParticleVariant,
         0,
     },
 };

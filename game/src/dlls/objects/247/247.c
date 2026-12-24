@@ -94,7 +94,7 @@ int dll_F7_getObjectTypeId(void) {
 }
 
 void dll_F7_free(GameObject* obj) {
-    (*gModgfxInterface)->detachSource((void*)obj);
+    (*gModgfxInterface)->detachSource(obj);
     Resource_Release(gDllF7Resource5B);
     Resource_Release(gDllF7Resource5A);
     gDllF7Resource5B = NULL;
@@ -122,6 +122,7 @@ void dll_F7_update(GameObject* obj) {
     DllF7HitEffect hitEffect;
     f32 radius;
     u32 hitVolume;
+    u8 canSetupObject;
 
     hitEffect.color = sStaffHitEffectColor;
     if (state->broken != 0) {
@@ -168,7 +169,7 @@ void dll_F7_update(GameObject* obj) {
         if ((int)ObjAnim_ReadPlacementS16(&obj->anim, &(placement->completeGameBit)) != -1) {
             mainSetBits((int)ObjAnim_ReadPlacementS16(&obj->anim, &(placement->completeGameBit)), 1);
         }
-        if (state->alternateMode == 0 && Obj_IsLoadingLocked() != 0) {
+        if (state->alternateMode == 0 && (canSetupObject = Obj_CanSetupObject()) > 0) {
             CollectibleSetup* setup =
                 (CollectibleSetup*)Obj_AllocObjectSetup(sizeof(CollectibleSetup), COLLECTIBLE_ITEM_ENERGY_EGG);
             setup->hideGameBit = -1;

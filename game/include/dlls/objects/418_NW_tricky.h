@@ -5,4 +5,4 @@
 
 extern ObjectDescriptor gNWTrickyObjDescriptor;
 
-#endif
+#endif /* DLLS_OBJECTS_418_NW_TRICKY_H_ */

@@ -34,55 +34,55 @@ extern u16 gDll93EffectResourceData[sizeof(Dll93EffectResourceView) / sizeof(u16
 void dll_93_spawnEffect(GameObject* sourceObj, int variant, PartFxSpawnParams* spawnParams, u32 spawnFlags) {
     ModgfxSpawnPacket packet;
     u8* resourceData = (u8*)gDll93EffectResourceData;
-    GfxCmd* commands = packet.entries;
+    ModgfxCommand* commands = packet.entries;
     f32 randomScale;
 
-    commands[0].layer = 0;
-    commands[0].flags = 0x15;
-    commands[0].tex = &resourceData[offsetof(Dll93EffectResourceView, allVertexIndices)];
-    commands[0].mode = 0x4;
-    commands[0].x = 0.0f;
-    commands[0].y = 0.0f;
-    commands[0].z = 0.0f;
-    commands[1].layer = 0;
-    commands[1].flags = 0x15;
-    commands[1].tex = &resourceData[offsetof(Dll93EffectResourceView, allVertexIndices)];
-    commands[1].mode = 0x2;
-    randomScale = 0.1f * (f32)randomGetRange(0, 10) + 1.0f;
-    commands[1].x = randomScale;
-    commands[1].y = 10.5f;
-    commands[1].z = randomScale;
-    commands[2].layer = 1;
-    commands[2].flags = 0x15;
-    commands[2].tex = &resourceData[offsetof(Dll93EffectResourceView, allVertexIndices)];
-    commands[2].mode = 0x4;
-    commands[2].x = 255.0f;
-    commands[2].y = 0.0f;
-    commands[2].z = 0.0f;
-    commands[3].layer = 1;
-    commands[3].flags = 0x15;
-    commands[3].tex = &resourceData[offsetof(Dll93EffectResourceView, allVertexIndices)];
-    commands[3].mode = 0x4000;
-    commands[3].x = 1.1f;
-    commands[3].y = 0.0f;
-    commands[3].z = 0.0f;
-    commands[4].layer = 2;
-    commands[4].flags = 0x15;
-    commands[4].tex = &resourceData[offsetof(Dll93EffectResourceView, allVertexIndices)];
-    commands[4].mode = 0x4;
-    commands[4].x = 0.0f;
-    commands[4].y = 0.0f;
-    commands[4].z = 0.0f;
-    commands[5].layer = 2;
-    commands[5].flags = 0x15;
-    commands[5].tex = &resourceData[offsetof(Dll93EffectResourceView, allVertexIndices)];
-    commands[5].mode = 0x4000;
-    commands[5].x = 1.1f;
-    commands[5].y = 0.0f;
-    commands[5].z = 0.0f;
+    commands[0].stageIndex = 0;
+    commands[0].parameter = 0x15;
+    commands[0].vertexIndices = (s16*)&resourceData[offsetof(Dll93EffectResourceView, allVertexIndices)];
+    commands[0].flags = 0x4;
+    commands[0].valueX = 0.0f;
+    commands[0].valueY = 0.0f;
+    commands[0].valueZ = 0.0f;
+    commands[1].stageIndex = 0;
+    commands[1].parameter = 0x15;
+    commands[1].vertexIndices = (s16*)&resourceData[offsetof(Dll93EffectResourceView, allVertexIndices)];
+    commands[1].flags = 0x2;
+    randomScale = 0.1f * randomGetRange(0, 10) + 1.0f;
+    commands[1].valueX = randomScale;
+    commands[1].valueY = 10.5f;
+    commands[1].valueZ = randomScale;
+    commands[2].stageIndex = 1;
+    commands[2].parameter = 0x15;
+    commands[2].vertexIndices = (s16*)&resourceData[offsetof(Dll93EffectResourceView, allVertexIndices)];
+    commands[2].flags = 0x4;
+    commands[2].valueX = 255.0f;
+    commands[2].valueY = 0.0f;
+    commands[2].valueZ = 0.0f;
+    commands[3].stageIndex = 1;
+    commands[3].parameter = 0x15;
+    commands[3].vertexIndices = (s16*)&resourceData[offsetof(Dll93EffectResourceView, allVertexIndices)];
+    commands[3].flags = 0x4000;
+    commands[3].valueX = 1.1f;
+    commands[3].valueY = 0.0f;
+    commands[3].valueZ = 0.0f;
+    commands[4].stageIndex = 2;
+    commands[4].parameter = 0x15;
+    commands[4].vertexIndices = (s16*)&resourceData[offsetof(Dll93EffectResourceView, allVertexIndices)];
+    commands[4].flags = 0x4;
+    commands[4].valueX = 0.0f;
+    commands[4].valueY = 0.0f;
+    commands[4].valueZ = 0.0f;
+    commands[5].stageIndex = 2;
+    commands[5].parameter = 0x15;
+    commands[5].vertexIndices = (s16*)&resourceData[offsetof(Dll93EffectResourceView, allVertexIndices)];
+    commands[5].flags = 0x4000;
+    commands[5].valueX = 1.1f;
+    commands[5].valueY = 0.0f;
+    commands[5].valueZ = 0.0f;
     packet.context.modeByte = 0;
-    packet.context.attachedSource = sourceObj;
-    packet.context.sourceMode = variant;
+    packet.context.sourceObject = sourceObj;
+    packet.context.variant = variant;
     packet.context.position[0] = 0.0f;
     packet.context.position[1] = 0.0f;
     packet.context.position[2] = 0.0f;
@@ -95,14 +95,14 @@ void dll_93_spawnEffect(GameObject* sourceObj, int variant, PartFxSpawnParams* s
     packet.context.initialStateByte = 0xE;
     packet.context.byte5A = 0;
     packet.context.textureFrameTimer = 0x1E;
-    packet.context.commandCount = (GfxCmd*)((u8*)commands + sizeof(GfxCmd) * 6) - commands;
-    packet.context.sequenceParams[0] = *(s16*)&resourceData[offsetof(Dll93EffectResourceView, sequenceParams[0])];
-    packet.context.sequenceParams[1] = *(s16*)&resourceData[offsetof(Dll93EffectResourceView, sequenceParams[1])];
-    packet.context.sequenceParams[2] = *(s16*)&resourceData[offsetof(Dll93EffectResourceView, sequenceParams[2])];
-    packet.context.sequenceParams[3] = *(s16*)&resourceData[offsetof(Dll93EffectResourceView, sequenceParams[3])];
-    packet.context.sequenceParams[4] = *(s16*)&resourceData[offsetof(Dll93EffectResourceView, sequenceParams[4])];
-    packet.context.sequenceParams[5] = *(s16*)&resourceData[offsetof(Dll93EffectResourceView, sequenceParams[5])];
-    packet.context.sequenceParams[6] = *(s16*)&resourceData[offsetof(Dll93EffectResourceView, sequenceParams[6])];
+    packet.context.commandCount = (ModgfxCommand*)((u8*)commands + sizeof(ModgfxCommand) * 6) - commands;
+    packet.context.stageDurations[0] = *(s16*)&resourceData[offsetof(Dll93EffectResourceView, sequenceParams[0])];
+    packet.context.stageDurations[1] = *(s16*)&resourceData[offsetof(Dll93EffectResourceView, sequenceParams[1])];
+    packet.context.stageDurations[2] = *(s16*)&resourceData[offsetof(Dll93EffectResourceView, sequenceParams[2])];
+    packet.context.stageDurations[3] = *(s16*)&resourceData[offsetof(Dll93EffectResourceView, sequenceParams[3])];
+    packet.context.stageDurations[4] = *(s16*)&resourceData[offsetof(Dll93EffectResourceView, sequenceParams[4])];
+    packet.context.stageDurations[5] = *(s16*)&resourceData[offsetof(Dll93EffectResourceView, sequenceParams[5])];
+    packet.context.stageDurations[6] = *(s16*)&resourceData[offsetof(Dll93EffectResourceView, sequenceParams[6])];
     packet.context.commands = packet.entries;
     packet.context.flags = 0xc0104c0;
     packet.context.flags |= spawnFlags;
@@ -120,8 +120,8 @@ void dll_93_spawnEffect(GameObject* sourceObj, int variant, PartFxSpawnParams* s
         }
     }
     (*gModgfxInterface)
-        ->spawnEffect(&packet.context, 0, 0x15, (u8*)gDll93EffectResourceData, 0x18,
-                      &resourceData[offsetof(Dll93EffectResourceView, triangles)], 0x89, 0);
+        ->spawnEffect(&packet.context, 0, 0x15, (ModgfxEffectVertex*)gDll93EffectResourceData, 0x18,
+                      (s16*)(&resourceData[offsetof(Dll93EffectResourceView, triangles)]), 0x89, 0);
 }
 
 void dll_93_release(void) {

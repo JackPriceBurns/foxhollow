@@ -15,6 +15,24 @@ typedef struct TrackBlockDescriptor {
     void* alternateCollisionMatrix;
 } TrackBlockDescriptor;
 
+/* One edge sweep packet: endpoints, unit direction, and sphere dimensions. */
+typedef struct TrackSphereSweepEdge {
+    Vec start;
+    Vec end;
+    Vec direction;
+    f32 radius;
+    f32 radiusSquared;
+    f32 length;
+} TrackSphereSweepEdge;
+
+STATIC_ASSERT(sizeof(TrackSphereSweepEdge) == 0x30);
+STATIC_ASSERT(offsetof(TrackSphereSweepEdge, start) == 0x00);
+STATIC_ASSERT(offsetof(TrackSphereSweepEdge, end) == 0x0C);
+STATIC_ASSERT(offsetof(TrackSphereSweepEdge, direction) == 0x18);
+STATIC_ASSERT(offsetof(TrackSphereSweepEdge, radius) == 0x24);
+STATIC_ASSERT(offsetof(TrackSphereSweepEdge, radiusSquared) == 0x28);
+STATIC_ASSERT(offsetof(TrackSphereSweepEdge, length) == 0x2C);
+
 typedef struct TrackShadowTriangle {
     Vec3f normal;
     f32 planeDistance;
@@ -22,64 +40,62 @@ typedef struct TrackShadowTriangle {
     u8 pad11[3];
 } TrackShadowTriangle;
 
-struct TrackTriangle;
+/* TrackTriangle -- the 0x4c-byte collision triangle record packed into
+ * gTrackTriangleBuffer.  Plane and edge-plane normals are prebaked f32;
+ * vertex coordinates are stored as s16 triplets grouped by axis
+ * (x0 x1 x2 / y0 y1 y2 / z0 z1 z2), which the hit-detect code reads both
+ * by field and as an s16 index off the record base. */
+typedef struct TrackTriangle {
+    f32 planeD;           /* 0x00 plane equation constant */
+    f32 planeN[3];        /* 0x04 plane normal xyz */
+    s16 vx[3];            /* 0x10 vertex x coords */
+    s16 vy[3];            /* 0x16 vertex y coords */
+    s16 vz[3];            /* 0x1c vertex z coords */
+    u8 pad22[2];          /* 0x22 */
+    Vec3f edgeNormals[3]; /* 0x24 outward normals, one per triangle edge */
+    u8 surfaceType;       /* 0x48 copied into intersect-line records */
+    s8 flags;             /* 0x49 0x10 = disabled, 0x4 = force */
+    u8 minMaxY;           /* 0x4a lo/hi nibble: s16 index (base 0xb) of min/max height */
+    u8 edgeOutBits;       /* 0x4b per-edge outside bits from last query */
+} TrackTriangle;
+
+STATIC_ASSERT(sizeof(TrackTriangle) == 0x4C);
+STATIC_ASSERT(offsetof(TrackTriangle, planeN) == 0x04);
+STATIC_ASSERT(offsetof(TrackTriangle, vx) == 0x10);
+STATIC_ASSERT(offsetof(TrackTriangle, vy) == 0x16);
+STATIC_ASSERT(offsetof(TrackTriangle, vz) == 0x1C);
+STATIC_ASSERT(offsetof(TrackTriangle, edgeNormals[0]) == 0x24);
+STATIC_ASSERT(offsetof(TrackTriangle, edgeNormals[1]) == 0x30);
+STATIC_ASSERT(offsetof(TrackTriangle, edgeNormals[2]) == 0x3C);
+STATIC_ASSERT(offsetof(TrackTriangle, flags) == 0x49);
+STATIC_ASSERT(sizeof(TrackBlockDescriptor) == 0x18);
+STATIC_ASSERT(offsetof(TrackBlockDescriptor, firstTriangle) == 4);
+STATIC_ASSERT(offsetof(TrackBlockDescriptor, currentCollisionMatrix) == 0x0C);
+STATIC_ASSERT(sizeof(TrackShadowTriangle) == 0x14);
+
+int trackSweepSphereAgainstEdge(TrackSphereSweepEdge* edge, Vec* rayOrigin, Vec* rayDirection, f32 maxDistance,
+                                Vec* hitPointOut, f32* planeOut, f32 unusedClearance, f32* hitDistanceOut,
+                                f32 unusedEpsilon);
+
+TrackBlockDescriptor* trackGetBlockDescriptors(u32* outCount);
 
 void trackDolphin_buildSweptBounds(u32* boundsOut, float* startPoints, float* endPoints, float* radii, int pointCount);
 
 /* extern-cleanup: defining-file public prototypes */
-int collectShadowTrackTriangles(GameObject* obj, uintptr_t triBuf, void* planesOut, uintptr_t vertsOut,
-                                int unusedTriangleCount, f32 offX, f32 offZ, int unusedRenderMode, int kindSelector);
+int collectShadowTrackTriangles(GameObject* obj, TrackTriangle* triangles, TrackShadowTriangle* planesOut,
+                                Vec3f* verticesOut, int unusedTriangleCount, f32 offX, f32 offZ, int unusedRenderMode,
+                                int kindSelector);
 void objDrawShadowCasterMesh(Vec3f* vertices, ObjModelState* modelState, GameObject* obj, int triangleCount,
                              void* unusedDrawScratch, void* unusedBounds, f32 unusedYOffset);
 void trackCollectGroundHits(struct TrackTriangle* triStart, struct TrackTriangle* triEnd,
                             struct TrackBlockDescriptor* desc, f32 qx, f32 qz, int allowDown);
 
+#include "main/track_hit_results.h"
+#include "main/track_line.h"
 #include "main/model_render_instrs.h"
 #include "main/track_dolphin_map.h"
 
-struct IntersectLine;
 struct TrackTriangle;
-
-typedef struct TrackGroundHit {
-    f32 height;
-    f32 normalX;
-    f32 normalY;
-    f32 normalZ;
-    GameObject* object;
-    u8 surfaceType;
-    u8 pad15[3];
-} TrackGroundHit;
-
-STATIC_ASSERT(sizeof(TrackGroundHit) == 0x18);
-
-typedef struct TrackQueryBounds {
-    s32 minX;
-    s32 minY;
-    s32 minZ;
-    s32 maxX;
-    s32 maxY;
-    s32 maxZ;
-} TrackQueryBounds;
-
-STATIC_ASSERT(sizeof(TrackQueryBounds) == 0x18);
-
-typedef struct TrackHitResults {
-    f32 planes[4][4];
-    f32 radii[4];
-    u8 surfaceTypes[4];
-    u8 queryTypes[4];
-    u8 triangleFlags[4];
-    void* objects[4];
-    s16 hitCount;
-    u8 hitMask;
-    u8 pad6F;
-} TrackHitResults;
-
-STATIC_ASSERT(offsetof(TrackHitResults, radii) == 0x40);
-STATIC_ASSERT(offsetof(TrackHitResults, surfaceTypes) == 0x50);
-STATIC_ASSERT(offsetof(TrackHitResults, queryTypes) == 0x54);
-STATIC_ASSERT(offsetof(TrackHitResults, triangleFlags) == 0x58);
-
 struct Shader;
 struct MapBlockData;
 enum HitQueryMask {
@@ -105,8 +121,8 @@ int trackGetNearestGroundOffsetAndNormal(GameObject* obj, f32 x, f32 y, f32 z, f
                                          int queryMask);
 int trackGetNearestGroundOffset(GameObject* obj, f32 x, f32 y, f32 z, f32* outGroundOffset, int queryMask);
 int trackGetHeight(GameObject* obj, f32 x, f32 y, f32 z, TrackGroundHit*** hitsOut, int mode, int queryMask);
-int trackGetIntersect(GameObject* contactSource, f32* startPoints, f32* endPoints, int pointCount, void* results,
-                      int flags);
+int trackGetIntersect(GameObject* contactSource, f32* startPoints, f32* endPoints, int pointCount, void* resultStorage,
+                      int unusedFlags);
 void hitDetect_calcSweptSphereBounds(TrackQueryBounds* boundsOut, f32* startPoints, f32* endPoints, f32* radii,
                                      int pointCount);
 void trackIntersectBroadphase(GameObject* obj, TrackQueryBounds* bounds, u32 mask, int flags);
@@ -114,7 +130,7 @@ void trackSetLinesEnabledByParam(int matchValue, GameObject* obj, int flag);
 void playerShadowSetPositionOverride(GameObject* obj, f32 x, f32 y, f32 z);
 void Obj_SetParent(GameObject* obj, GameObject* newParent, int updateLocalTransform);
 void playerShadowClearPositionOverride(GameObject* obj);
-uintptr_t shadowInit(GameObject* obj, uintptr_t arena, int flags);
+u8* shadowInit(GameObject* obj, u8* arena, int flags);
 void objShadowInvalidate(GameObject* obj);
 void shadowVolumesSetDirty(s32 dirty);
 void getSunFlareScissorRect(int* outX, int* outY, int* outWidth, int* outHeight);
@@ -126,7 +142,6 @@ void mapBlockRender_setVtxDcrs(u8 doSetup, struct MapBlockData* block, struct Sh
                                ModelRenderInstrsState* state);
 void initTextures(void);
 void mapClearBlockEdgeFlags(void);
-void* mapBlockGetPolygon(MapBlockData* obj, int idx);
 void mapBlockGpuRecoveryHook(void);
 void* mapBlockGetUnused00Value(struct MapBlockData* block);
 struct MapBlockData* MapBlock_loadFromFile(int blockId);
@@ -137,15 +152,13 @@ void renderMapBlock(struct MapBlockData* block, u8 type);
 void shadowBeginFrame(void);
 void shadowVolumeBeginFrame(void);
 void trackInvalidateDynamicSlotsForObject(GameObject* target);
-void objDrawGroundShadow(GameObject* obj, ObjModel* model);
 int findSurfaceInYRange(GameObject* obj, f32 x, f32 lo, f32 z, f32 hi, f32* outSurfaceY, GameObject** outSurfaceObj);
 void renderGlows(void);
 void MapBlock_init(struct MapBlockData* block);
 void MapBlock_initHits(struct MapBlockData* block, int index);
 int mapBlockCountTrianglesByType(struct MapBlockData* block, int type);
-void buildShadowVolumeBox(f32* direction, f32* out, f32 lowerScale);
 int trackGetHeightAboveGround(GameObject* obj, f32 x, f32 y, f32 z, f32* outDepth, int queryMask);
-extern struct IntersectLine* gIntersectLinePool;
+extern IntersectLine* gIntersectLinePool;
 extern f32* gIntersectPoints;
 
 #endif /* MAIN_TRACK_DOLPHIN_H_ */

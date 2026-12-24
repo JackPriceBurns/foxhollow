@@ -32,20 +32,6 @@
 #define GRIMBLE_PATH_SAMPLE_OFFSET   0.1f
 #define GRIMBLE_TARGET_MIN_PROGRESS  1.0f
 #define GRIMBLE_TARGET_MAX_PROGRESS  6.0f
-typedef struct GrimblePathInterface {
-    OBJECT_INTERFACE_FIELDS;
-    void (*initialisePath)(GameObject* obj, void* pathState);
-    void (*sample)(GameObject* obj, f32 progress, f32* x, f32* y, f32* z);
-    void (*advance)(GameObject* obj, f32* progress, f32 distance);
-    void* slot2C;
-    int (*findNearest)(GameObject* obj, f32 x, f32 y, f32 z, f32* distance, f32* progress, f32* auxiliary);
-    s16 (*getRotation)(GameObject* obj);
-} GrimblePathInterface;
-
-static inline GrimblePathInterface* grimble_getPathInterface(GameObject* obj) {
-    return (GrimblePathInterface*)*obj->anim.dll;
-}
-
 void* gGrimbleStateHandlersB[6];
 
 int grimble_stateHandlerB05(GameObject* obj, GroundBaddieState* state) {
@@ -61,7 +47,7 @@ int grimble_stateHandlerB05(GameObject* obj, GroundBaddieState* state) {
 
 int grimble_stateHandlerB04(GameObject* obj, GroundBaddieState* state) {
     if (state->baddie.moveJustStartedB != 0) {
-        (*gPlayerInterface)->setState(obj, state, 8);
+        (*gPlayerInterface)->setState(obj, &state->baddie, 8);
         state->baddie.targetObj = NULL;
         state->baddie.physicsActive = 0;
         state->baddie.hasTarget = 0;
@@ -96,7 +82,7 @@ int grimble_stateHandlerB02(GameObject* obj, GroundBaddieState* state) {
 
     target = *(GameObject**)&state->baddie.targetObj;
     if (target == NULL) {
-        (*gPlayerInterface)->setState(obj, state, 0);
+        (*gPlayerInterface)->setState(obj, &state->baddie, 0);
         return 1;
     }
     if (state->baddie.controlMode != 6) {
@@ -111,15 +97,15 @@ int grimble_stateHandlerB02(GameObject* obj, GroundBaddieState* state) {
         absoluteDistance = dx < 0.0f ? -dx : dx;
         if (absoluteDistance < 1.0f &&
             (state->baddie.controlMode == 1 || (state->baddie.controlMode == 5 && state->baddie.moveDone != 0))) {
-            (*gPlayerInterface)->setState(obj, state, 6);
+            (*gPlayerInterface)->setState(obj, &state->baddie, 6);
         } else if (state->baddie.controlMode != 1) {
             if (dx > 2.5f) {
                 if (state->baddie.controlMode != 4 && (state->baddie.controlMode != 5 || state->baddie.moveDone != 0)) {
-                    (*gPlayerInterface)->setState(obj, state, 1);
+                    (*gPlayerInterface)->setState(obj, &state->baddie, 1);
                 }
             }
             if (dx < -2.5f) {
-                (*gPlayerInterface)->setState(obj, state, 1);
+                (*gPlayerInterface)->setState(obj, &state->baddie, 1);
             }
         }
         if (state->baddie.controlMode == 1) {
@@ -131,7 +117,7 @@ int grimble_stateHandlerB02(GameObject* obj, GroundBaddieState* state) {
 
 int grimble_stateHandlerB01(GameObject* obj, GroundBaddieState* state) {
     if (state->baddie.moveJustStartedB != 0) {
-        (*gPlayerInterface)->setState(obj, state, 9);
+        (*gPlayerInterface)->setState(obj, &state->baddie, 9);
     }
     if (state->baddie.moveDone != 0) {
         return 1;
@@ -151,7 +137,7 @@ int grimble_stateHandlerB00(GameObject* obj, GroundBaddieState* state) {
             if (zone < 4 || zone > 11) {
                 return 3;
             }
-            (*gPlayerInterface)->setState(obj, state, 2);
+            (*gPlayerInterface)->setState(obj, &state->baddie, 2);
             state->baddie.moveSpeed = 0.028f;
             state->baddie.moveDone = 0;
         }
@@ -263,24 +249,22 @@ int grimble_stateHandlerA06(GameObject* obj, GroundBaddieState* state, f32 speed
         state->baddie.moveDone = 0;
     }
     state->baddie.moveSpeed = 0.03f;
-    (*gPlayerInterface)->updateAnimRootMotion(obj, state, speed, 1);
-    grimble_getPathInterface(control->pathObj)
-        ->advance(control->pathObj, &control->pathProgress,
-                  state->baddie.animSpeedA * (f32)(1 - (control->reversed << 1)));
+    (*gPlayerInterface)->updateAnimRootMotion(obj, &state->baddie, speed, 1);
+    control->pathObj->pathInterface->callbacks->advance(control->pathObj, &control->pathProgress,
+                                                        state->baddie.animSpeedA * (f32)(1 - (control->reversed << 1)));
     if (control->pathProgress < GRIMBLE_PATH_MIN_PROGRESS) {
         control->pathProgress = GRIMBLE_PATH_MIN_PROGRESS;
     } else if (control->pathProgress > GRIMBLE_PATH_MAX_PROGRESS) {
         control->pathProgress = GRIMBLE_PATH_MAX_PROGRESS;
     }
-    grimble_getPathInterface(control->pathObj)
-        ->sample(control->pathObj, control->pathProgress - GRIMBLE_PATH_SAMPLE_OFFSET, &pathDelta.x, &pathDelta.y,
-                 &pathDelta.z);
-    grimble_getPathInterface(control->pathObj)
-        ->sample(control->pathObj, GRIMBLE_PATH_SAMPLE_OFFSET + control->pathProgress, &aheadSample.x, &aheadSample.y,
-                 &aheadSample.z);
-    pathDelta.x = pathDelta.x - aheadSample.x;
-    pathDelta.y = pathDelta.y - aheadSample.y;
-    pathDelta.z = pathDelta.z - aheadSample.z;
+    control->pathObj->pathInterface->callbacks->sample(
+        control->pathObj, control->pathProgress - GRIMBLE_PATH_SAMPLE_OFFSET, &pathDelta.x, &pathDelta.y, &pathDelta.z);
+    control->pathObj->pathInterface->callbacks->sample(control->pathObj,
+                                                       GRIMBLE_PATH_SAMPLE_OFFSET + control->pathProgress,
+                                                       &aheadSample.x, &aheadSample.y, &aheadSample.z);
+    pathDelta.x -= aheadSample.x;
+    pathDelta.y -= aheadSample.y;
+    pathDelta.z -= aheadSample.z;
     horizontalRun = sqrtf(pathDelta.x * pathDelta.x + pathDelta.z * pathDelta.z);
     horizontalRunDouble = horizontalRun;
     pathDelta.x = horizontalRun;
@@ -312,15 +296,14 @@ int grimble_stateHandlerA05(GameObject* obj, GroundBaddieState* state) {
         state->baddie.moveDone = 0;
     }
     state->baddie.moveSpeed = 0.03f;
-    grimble_getPathInterface(control->pathObj)
-        ->sample(control->pathObj, control->pathProgress - GRIMBLE_PATH_SAMPLE_OFFSET, &pathDelta.x, &pathDelta.y,
-                 &pathDelta.z);
-    grimble_getPathInterface(control->pathObj)
-        ->sample(control->pathObj, GRIMBLE_PATH_SAMPLE_OFFSET + control->pathProgress, &aheadSample.x, &aheadSample.y,
-                 &aheadSample.z);
-    pathDelta.x = pathDelta.x - aheadSample.x;
-    pathDelta.y = pathDelta.y - aheadSample.y;
-    pathDelta.z = pathDelta.z - aheadSample.z;
+    control->pathObj->pathInterface->callbacks->sample(
+        control->pathObj, control->pathProgress - GRIMBLE_PATH_SAMPLE_OFFSET, &pathDelta.x, &pathDelta.y, &pathDelta.z);
+    control->pathObj->pathInterface->callbacks->sample(control->pathObj,
+                                                       GRIMBLE_PATH_SAMPLE_OFFSET + control->pathProgress,
+                                                       &aheadSample.x, &aheadSample.y, &aheadSample.z);
+    pathDelta.x -= aheadSample.x;
+    pathDelta.y -= aheadSample.y;
+    pathDelta.z -= aheadSample.z;
     horizontalRun = sqrtf(pathDelta.x * pathDelta.x + pathDelta.z * pathDelta.z);
     horizontalRunDouble = horizontalRun;
     pathDelta.x = horizontalRun;
@@ -349,15 +332,14 @@ int grimble_stateHandlerA04(GameObject* obj, GroundBaddieState* state) {
         state->baddie.moveDone = 0;
     }
     state->baddie.moveSpeed = 0.03f;
-    grimble_getPathInterface(control->pathObj)
-        ->sample(control->pathObj, control->pathProgress - GRIMBLE_PATH_SAMPLE_OFFSET, &pathDelta.x, &pathDelta.y,
-                 &pathDelta.z);
-    grimble_getPathInterface(control->pathObj)
-        ->sample(control->pathObj, GRIMBLE_PATH_SAMPLE_OFFSET + control->pathProgress, &aheadSample.x, &aheadSample.y,
-                 &aheadSample.z);
-    pathDelta.x = pathDelta.x - aheadSample.x;
-    pathDelta.y = pathDelta.y - aheadSample.y;
-    pathDelta.z = pathDelta.z - aheadSample.z;
+    control->pathObj->pathInterface->callbacks->sample(
+        control->pathObj, control->pathProgress - GRIMBLE_PATH_SAMPLE_OFFSET, &pathDelta.x, &pathDelta.y, &pathDelta.z);
+    control->pathObj->pathInterface->callbacks->sample(control->pathObj,
+                                                       GRIMBLE_PATH_SAMPLE_OFFSET + control->pathProgress,
+                                                       &aheadSample.x, &aheadSample.y, &aheadSample.z);
+    pathDelta.x -= aheadSample.x;
+    pathDelta.y -= aheadSample.y;
+    pathDelta.z -= aheadSample.z;
     horizontalRun = sqrtf(pathDelta.x * pathDelta.x + pathDelta.z * pathDelta.z);
     horizontalRunDouble = horizontalRun;
     pathDelta.x = horizontalRun;
@@ -389,15 +371,14 @@ int grimble_stateHandlerA03(GameObject* obj, GroundBaddieState* state) {
         state->baddie.moveDone = 0;
     }
     state->baddie.moveSpeed = 0.025f;
-    grimble_getPathInterface(control->pathObj)
-        ->sample(control->pathObj, control->pathProgress - GRIMBLE_PATH_SAMPLE_OFFSET, &pathDelta.x, &pathDelta.y,
-                 &pathDelta.z);
-    grimble_getPathInterface(control->pathObj)
-        ->sample(control->pathObj, GRIMBLE_PATH_SAMPLE_OFFSET + control->pathProgress, &aheadSample.x, &aheadSample.y,
-                 &aheadSample.z);
-    pathDelta.x = pathDelta.x - aheadSample.x;
-    pathDelta.y = pathDelta.y - aheadSample.y;
-    pathDelta.z = pathDelta.z - aheadSample.z;
+    control->pathObj->pathInterface->callbacks->sample(
+        control->pathObj, control->pathProgress - GRIMBLE_PATH_SAMPLE_OFFSET, &pathDelta.x, &pathDelta.y, &pathDelta.z);
+    control->pathObj->pathInterface->callbacks->sample(control->pathObj,
+                                                       GRIMBLE_PATH_SAMPLE_OFFSET + control->pathProgress,
+                                                       &aheadSample.x, &aheadSample.y, &aheadSample.z);
+    pathDelta.x -= aheadSample.x;
+    pathDelta.y -= aheadSample.y;
+    pathDelta.z -= aheadSample.z;
     horizontalRun = sqrtf(pathDelta.x * pathDelta.x + pathDelta.z * pathDelta.z);
     horizontalRunDouble = horizontalRun;
     pathDelta.x = horizontalRun;
@@ -412,7 +393,7 @@ int grimble_stateHandlerA03(GameObject* obj, GroundBaddieState* state) {
     return 0;
 }
 
-int grimble_stateHandlerA02(GameObject* obj, char* state, f32 timeStep) {
+int grimble_stateHandlerA02(GameObject* obj, GroundBaddieState* state, f32 timeStep) {
     u16 zone;
     u16 unusedAngle;
     u16 distance;
@@ -425,42 +406,39 @@ int grimble_stateHandlerA02(GameObject* obj, char* state, f32 timeStep) {
     GrimbleControl* controlData;
 
     controlData = (GrimbleControl*)((GroundBaddieState*)obj->extra)->control;
-    if (((GroundBaddieState*)state)->baddie.moveJustStartedA != 0) {
+    if (state->baddie.moveJustStartedA != 0) {
         ObjAnim_SetCurrentMove(obj, 3, 0.0f, 0);
-        ((GroundBaddieState*)state)->baddie.moveDone = 0;
+        state->baddie.moveDone = 0;
     }
-    ((GroundBaddieState*)state)->baddie.moveSpeed = 0.03f;
-    (*gPlayerInterface)->updateAnimRootMotion(obj, state, timeStep, 9);
-    grimble_getPathInterface(controlData->pathObj)
-        ->advance(controlData->pathObj, &controlData->pathProgress,
-                  ((GroundBaddieState*)state)->baddie.animSpeedA * (f32)(1 - (controlData->reversed << 1)));
+    state->baddie.moveSpeed = 0.03f;
+    (*gPlayerInterface)->updateAnimRootMotion(obj, &state->baddie, timeStep, 9);
+    controlData->pathObj->pathInterface->callbacks->advance(controlData->pathObj, &controlData->pathProgress,
+                                                            state->baddie.animSpeedA *
+                                                                (f32)(1 - (controlData->reversed << 1)));
     if (controlData->pathProgress < GRIMBLE_PATH_MIN_PROGRESS) {
         controlData->pathProgress = GRIMBLE_PATH_MIN_PROGRESS;
     } else if (controlData->pathProgress > GRIMBLE_PATH_MAX_PROGRESS) {
         controlData->pathProgress = GRIMBLE_PATH_MAX_PROGRESS;
     }
-    grimble_getPathInterface(controlData->pathObj)
-        ->sample(controlData->pathObj, controlData->pathProgress - GRIMBLE_PATH_SAMPLE_OFFSET, &deltaX, &deltaY,
-                 &deltaZ);
-    grimble_getPathInterface(controlData->pathObj)
-        ->sample(controlData->pathObj, GRIMBLE_PATH_SAMPLE_OFFSET + controlData->pathProgress, &aheadX, &aheadY,
-                 &aheadZ);
-    deltaX = deltaX - aheadX;
-    deltaY = deltaY - aheadY;
-    deltaZ = deltaZ - aheadZ;
+    controlData->pathObj->pathInterface->callbacks->sample(
+        controlData->pathObj, controlData->pathProgress - GRIMBLE_PATH_SAMPLE_OFFSET, &deltaX, &deltaY, &deltaZ);
+    controlData->pathObj->pathInterface->callbacks->sample(
+        controlData->pathObj, GRIMBLE_PATH_SAMPLE_OFFSET + controlData->pathProgress, &aheadX, &aheadY, &aheadZ);
+    deltaX -= aheadX;
+    deltaY -= aheadY;
+    deltaZ -= aheadZ;
     horizontalRun = sqrtf(deltaX * deltaX + deltaZ * deltaZ);
     horizontalRunDouble = horizontalRun;
     deltaX = horizontalRun;
     pathAngle = getAngle(deltaY, horizontalRunDouble);
     obj->anim.rotY =
         (1.0f - 2.0f * obj->anim.currentMoveProgress) * (f32)(s16)(pathAngle * ((controlData->reversed << 1) - 1));
-    if (((GroundBaddieState*)state)->baddie.moveDone != 0) {
+    if (state->baddie.moveDone != 0) {
         (*gBaddieControlInterface)
-            ->getTargetGeometry(obj, (GameObject*)((GroundBaddieState*)state)->baddie.targetObj, 0x10, &zone,
-                                &unusedAngle, &distance);
+            ->getTargetGeometry(obj, (GameObject*)state->baddie.targetObj, 0x10, &zone, &unusedAngle, &distance);
         controlData->reversed = 1 - *(u8*)&controlData->reversed;
         obj->anim.rotX = controlData->baseRotX + (!controlData->reversed << 15);
-        speed = (f32)randomGetRange(50, 100) / 100.0f;
+        speed = randomGetRange(50, 100) / 100.0f;
         pathVelocity = (f32)((controlData->reversed << 1) - 1) * speed;
         if (zone < 4 || zone > 11) {
             if (distance > 500) {
@@ -481,7 +459,7 @@ int grimble_stateHandlerA02(GameObject* obj, char* state, f32 timeStep) {
     return 0;
 }
 
-int grimble_stateHandlerA01(GameObject* obj, char* state, f32 timeStep) {
+int grimble_stateHandlerA01(GameObject* obj, GroundBaddieState* state, f32 timeStep) {
     f32 aheadZ, aheadY, aheadX, deltaZ, deltaY, deltaX;
     u8 hitEdge;
     s16 pathAngle;
@@ -490,19 +468,18 @@ int grimble_stateHandlerA01(GameObject* obj, char* state, f32 timeStep) {
     GrimbleControl* controlData;
 
     controlData = (GrimbleControl*)((GroundBaddieState*)obj->extra)->control;
-    if (((GroundBaddieState*)state)->baddie.moveJustStartedA != 0) {
+    if (state->baddie.moveJustStartedA != 0) {
         ObjAnim_SetCurrentMove(obj, 0, 0.0f, 0);
-        ((GroundBaddieState*)state)->baddie.moveDone = 0;
+        state->baddie.moveDone = 0;
     }
-    (*gPlayerInterface)->updateAnimRootMotion(obj, state, timeStep, 0);
-    if ((((GroundBaddieState*)state)->baddie.eventFlags & BADDIE_EVENT_FOOTSTEP) != 0) {
-        ((GroundBaddieState*)state)->baddie.eventFlags =
-            ((GroundBaddieState*)state)->baddie.eventFlags & ~BADDIE_EVENT_FOOTSTEP;
+    (*gPlayerInterface)->updateAnimRootMotion(obj, &state->baddie, timeStep, 0);
+    if ((state->baddie.eventFlags & BADDIE_EVENT_FOOTSTEP) != 0) {
+        state->baddie.eventFlags = state->baddie.eventFlags & ~BADDIE_EVENT_FOOTSTEP;
         Sfx_PlayFromObject(obj, SFXTRIG_mv_persquk1);
     }
-    grimble_getPathInterface(controlData->pathObj)
-        ->advance(controlData->pathObj, &controlData->pathProgress,
-                  50.4f * (((GroundBaddieState*)state)->baddie.moveSpeed * (f32)(1 - (controlData->reversed << 1))));
+    controlData->pathObj->pathInterface->callbacks->advance(
+        controlData->pathObj, &controlData->pathProgress,
+        50.4f * (state->baddie.moveSpeed * (f32)(1 - (controlData->reversed << 1))));
     if (controlData->pathProgress < GRIMBLE_PATH_MIN_PROGRESS) {
         controlData->pathProgress = GRIMBLE_PATH_MIN_PROGRESS;
         hitEdge = 1;
@@ -515,15 +492,13 @@ int grimble_stateHandlerA01(GameObject* obj, char* state, f32 timeStep) {
     if (hitEdge != 0) {
         return 7;
     }
-    grimble_getPathInterface(controlData->pathObj)
-        ->sample(controlData->pathObj, controlData->pathProgress - GRIMBLE_PATH_SAMPLE_OFFSET, &deltaX, &deltaY,
-                 &deltaZ);
-    grimble_getPathInterface(controlData->pathObj)
-        ->sample(controlData->pathObj, GRIMBLE_PATH_SAMPLE_OFFSET + controlData->pathProgress, &aheadX, &aheadY,
-                 &aheadZ);
-    deltaX = deltaX - aheadX;
-    deltaY = deltaY - aheadY;
-    deltaZ = deltaZ - aheadZ;
+    controlData->pathObj->pathInterface->callbacks->sample(
+        controlData->pathObj, controlData->pathProgress - GRIMBLE_PATH_SAMPLE_OFFSET, &deltaX, &deltaY, &deltaZ);
+    controlData->pathObj->pathInterface->callbacks->sample(
+        controlData->pathObj, GRIMBLE_PATH_SAMPLE_OFFSET + controlData->pathProgress, &aheadX, &aheadY, &aheadZ);
+    deltaX -= aheadX;
+    deltaY -= aheadY;
+    deltaZ -= aheadZ;
     horizontalRun = sqrtf(deltaX * deltaX + deltaZ * deltaZ);
     horizontalRunDouble = horizontalRun;
     deltaX = horizontalRun;
@@ -532,7 +507,7 @@ int grimble_stateHandlerA01(GameObject* obj, char* state, f32 timeStep) {
     return 0;
 }
 
-int grimble_stateHandlerA00(GameObject* obj, char* state, f32 timeStep) {
+int grimble_stateHandlerA00(GameObject* obj, GroundBaddieState* state, f32 timeStep) {
     u16 zone;
     u16 unusedAngle;
     u16 distance;
@@ -543,45 +518,41 @@ int grimble_stateHandlerA00(GameObject* obj, char* state, f32 timeStep) {
     GrimbleControl* controlData;
 
     controlData = (GrimbleControl*)((GroundBaddieState*)obj->extra)->control;
-    if (((GroundBaddieState*)state)->baddie.moveJustStartedA != 0) {
+    if (state->baddie.moveJustStartedA != 0) {
         ObjAnim_SetCurrentMove(obj, 0, 0.0f, 0);
-        ((GroundBaddieState*)state)->baddie.moveDone = 0;
+        state->baddie.moveDone = 0;
     }
-    ((GroundBaddieState*)state)->baddie.moveSpeed = 0.03f;
-    (*gPlayerInterface)->updateAnimRootMotion(obj, state, timeStep, 1);
-    grimble_getPathInterface(controlData->pathObj)
-        ->advance(controlData->pathObj, &controlData->pathProgress,
-                  ((GroundBaddieState*)state)->baddie.animSpeedA * (f32)(1 - (controlData->reversed << 1)));
+    state->baddie.moveSpeed = 0.03f;
+    (*gPlayerInterface)->updateAnimRootMotion(obj, &state->baddie, timeStep, 1);
+    controlData->pathObj->pathInterface->callbacks->advance(controlData->pathObj, &controlData->pathProgress,
+                                                            state->baddie.animSpeedA *
+                                                                (f32)(1 - (controlData->reversed << 1)));
     if (controlData->pathProgress < GRIMBLE_PATH_MIN_PROGRESS) {
         controlData->pathProgress = GRIMBLE_PATH_MIN_PROGRESS;
     } else if (controlData->pathProgress > GRIMBLE_PATH_MAX_PROGRESS) {
         controlData->pathProgress = GRIMBLE_PATH_MAX_PROGRESS;
     }
     (*gBaddieControlInterface)
-        ->getTargetGeometry(obj, (GameObject*)((GroundBaddieState*)state)->baddie.targetObj, 0x10, &zone, &unusedAngle,
-                            &distance);
+        ->getTargetGeometry(obj, (GameObject*)state->baddie.targetObj, 0x10, &zone, &unusedAngle, &distance);
     if (zone > 3 && zone < 12 && distance > 400 && controlData->pathProgress > 2.0f &&
         controlData->pathProgress < 5.0f) {
         return 3;
     }
     if ((controlData->reversed ^ (controlData->pathProgress >= controlData->targetProgress)) != 0 &&
-        ((GroundBaddieState*)state)->baddie.moveDone != 0) {
+        state->baddie.moveDone != 0) {
         return 3;
     }
-    if ((((GroundBaddieState*)state)->baddie.eventFlags & BADDIE_EVENT_FOOTSTEP) != 0) {
-        ((GroundBaddieState*)state)->baddie.eventFlags =
-            ((GroundBaddieState*)state)->baddie.eventFlags & ~BADDIE_EVENT_FOOTSTEP;
+    if ((state->baddie.eventFlags & BADDIE_EVENT_FOOTSTEP) != 0) {
+        state->baddie.eventFlags = state->baddie.eventFlags & ~BADDIE_EVENT_FOOTSTEP;
         Sfx_PlayFromObject(obj, SFXTRIG_mv_persquk1);
     }
-    grimble_getPathInterface(controlData->pathObj)
-        ->sample(controlData->pathObj, controlData->pathProgress - GRIMBLE_PATH_SAMPLE_OFFSET, &deltaX, &deltaY,
-                 &deltaZ);
-    grimble_getPathInterface(controlData->pathObj)
-        ->sample(controlData->pathObj, GRIMBLE_PATH_SAMPLE_OFFSET + controlData->pathProgress, &aheadX, &aheadY,
-                 &aheadZ);
-    deltaX = deltaX - aheadX;
-    deltaY = deltaY - aheadY;
-    deltaZ = deltaZ - aheadZ;
+    controlData->pathObj->pathInterface->callbacks->sample(
+        controlData->pathObj, controlData->pathProgress - GRIMBLE_PATH_SAMPLE_OFFSET, &deltaX, &deltaY, &deltaZ);
+    controlData->pathObj->pathInterface->callbacks->sample(
+        controlData->pathObj, GRIMBLE_PATH_SAMPLE_OFFSET + controlData->pathProgress, &aheadX, &aheadY, &aheadZ);
+    deltaX -= aheadX;
+    deltaY -= aheadY;
+    deltaZ -= aheadZ;
     horizontalRun = sqrtf(deltaX * deltaX + deltaZ * deltaZ);
     horizontalRunDouble = horizontalRun;
     deltaX = horizontalRun;
@@ -600,7 +571,7 @@ void grimble_attachNearestPath(GameObject* obj) {
     f32 candidateProgress;
     f32 pathQueryAux;
     f32 targetProgress;
-    GameObject** pathObjects;
+    GrimblePathObject** pathObjects;
     GroundBaddieState* state;
     int pathObjectIndex;
     int rotationDelta;
@@ -608,15 +579,15 @@ void grimble_attachNearestPath(GameObject* obj) {
     GrimbleControl* control;
 
     state = obj->extra;
-    pathObjects = objGetAllOfType(GRIMBLE_PATH_OBJECT_GROUP, &pathObjectCount);
+    pathObjects = (GrimblePathObject**)objGetAllOfType(GRIMBLE_PATH_OBJECT_GROUP, &pathObjectCount);
     if (pathObjectCount != 0) {
         control = state->control;
         control->candidatePathObj = NULL;
         control->nearestDist = 200.0f;
         for (pathObjectIndex = 0; pathObjectIndex < pathObjectCount; pathObjectIndex++) {
-            if (grimble_getPathInterface(pathObjects[pathObjectIndex])
-                        ->findNearest(pathObjects[pathObjectIndex], obj->anim.localPosX, obj->anim.localPosY,
-                                      obj->anim.localPosZ, &pathDistance, &candidateProgress, &pathQueryAux) != 0 &&
+            if (pathObjects[pathObjectIndex]->pathInterface->callbacks->findNearest(
+                    pathObjects[pathObjectIndex], obj->anim.localPosX, obj->anim.localPosY, obj->anim.localPosZ,
+                    &pathDistance, &candidateProgress, &pathQueryAux) != 0 &&
                 pathDistance < control->nearestDist) {
                 control->candidatePathObj = pathObjects[pathObjectIndex];
                 control->nearestDist = pathDistance;
@@ -626,11 +597,10 @@ void grimble_attachNearestPath(GameObject* obj) {
         if (control->candidatePathObj != NULL) {
             control->pathObj = control->candidatePathObj;
             control->pathProgress = control->candidateProgress;
-            grimble_getPathInterface(control->pathObj)->initialisePath(control->pathObj, (char*)control->pathState);
-            grimble_getPathInterface(control->pathObj)
-                ->sample(control->pathObj, control->pathProgress, &control->pathPosX, &control->pathPosY,
-                         &control->pathPosZ);
-            control->baseRotX = grimble_getPathInterface(control->pathObj)->getRotation(control->pathObj);
+            control->pathObj->pathInterface->callbacks->initialise(control->pathObj, control->pathState);
+            control->pathObj->pathInterface->callbacks->sample(
+                control->pathObj, control->pathProgress, &control->pathPosX, &control->pathPosY, &control->pathPosZ);
+            control->baseRotX = control->pathObj->pathInterface->callbacks->getRotation(control->pathObj);
             control->savedPathProgress = control->pathProgress;
             control->unk46 = 0;
             control->anchorPosY = control->pathPosY;
@@ -650,7 +620,7 @@ void grimble_attachNearestPath(GameObject* obj) {
             control->reversed = sameDirection;
             obj->anim.rotX = control->baseRotX + (!control->reversed << 15);
             targetProgress =
-                control->pathProgress - (f32)((control->reversed << 1) - 1) * ((f32)randomGetRange(10, 60) / 10.0f);
+                control->pathProgress - (f32)((control->reversed << 1) - 1) * (randomGetRange(10, 60) / 10.0f);
             control->targetProgress = targetProgress;
             targetProgress = control->targetProgress;
             targetProgress =
@@ -722,10 +692,9 @@ void grimble_update(GameObject* obj) {
         GameObject* target;
         int hitReaction;
 
-        (*gPlayerInterface)->update(obj, state, 1.0f, 1.0f, gGrimbleStateHandlersA, gGrimbleStateHandlersB);
-        grimble_getPathInterface(control->pathObj)
-            ->sample(control->pathObj, control->pathProgress, &obj->anim.localPosX, &obj->anim.localPosY,
-                     &obj->anim.localPosZ);
+        (*gPlayerInterface)->update(obj, &state->baddie, 1.0f, 1.0f, gGrimbleStateHandlersA, gGrimbleStateHandlersB);
+        control->pathObj->pathInterface->callbacks->sample(
+            control->pathObj, control->pathProgress, &obj->anim.localPosX, &obj->anim.localPosY, &obj->anim.localPosZ);
         (*gBaddieControlInterface)
             ->processMessages(obj, state, &state->routeNav, state->gameBitB, &state->subMode, 0, 0, 0);
         hitReaction = (*gBaddieControlInterface)
@@ -764,7 +733,7 @@ void grimble_init(GameObject* obj, ObjPlacement* placement, int flags) {
     }
     (*gBaddieControlInterface)->initGroundBaddie(obj, (u8*)placement, (u8*)state, 0, 0, 0, initFlags, 20.0f);
     obj->animEventCallback = grimble_animEventCallback;
-    (*gPlayerInterface)->setState(obj, state, 0);
+    (*gPlayerInterface)->setState(obj, &state->baddie, 0);
     state->baddie.substate = 0;
     state->baddie.animSpeedA = 0.0f;
     ((GrimbleControl*)state->control)->candidatePathObj = NULL;

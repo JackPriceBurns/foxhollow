@@ -83,7 +83,7 @@ void FlameThrowerspe_update(GameObject* obj) {
     case FLAMETHROWERSPE_PHASE_LAUNCH:
         obj->anim.velocityX = 0.0f;
         obj->anim.velocityZ =
-            0.1f * (state->sizeScale * (0.12f * (f32)randomGetRange(100, 150)));
+            0.1f * (state->sizeScale * (0.12f * randomGetRange(100, 150)));
         vecRotateZXY(&obj->anim.rotX, &obj->anim.velocityX);
         state->sphereRadius = 8.0f * state->sizeScale;
         s16toFloat(&state->lifeTimer, 35);

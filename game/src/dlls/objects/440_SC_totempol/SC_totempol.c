@@ -121,8 +121,8 @@ static void sc_totempole_update(GameObject* obj) {
             Sfx_PlayFromObject(obj, SFXTRIG_cflap2_c);
             state->animationSpeed = 0.01f;
             allPolesLit = 0;
-            if (mainGetBit(GAMEBIT_SC_TotemPoleFrontLit) != 0 && mainGetBit(GAMEBIT_SC_TotemPoleLeftLit) != 0 &&
-                mainGetBit(GAMEBIT_SC_TotemPoleRightLit) != 0 && mainGetBit(GAMEBIT_SC_TotemPoleRearLit) != 0) {
+            if (mainGetBit(GAMEBIT_LV_Totem1_Activated) != 0 && mainGetBit(GAMEBIT_LV_Totem2_Activated) != 0 &&
+                mainGetBit(GAMEBIT_LV_Totem3_Activated) != 0 && mainGetBit(GAMEBIT_LV_Totem4_Activated) != 0) {
                 Sfx_PlayFromObject(0, SFXTRIG_mpick1_b);
                 allPolesLit = 1;
                 objects = ObjList_GetObjects(&objectIndex, &objectCount);
@@ -155,16 +155,16 @@ static void sc_totempole_init(GameObject* obj, const ScTotemPolePlacement* place
 
     switch (placement->base.ident) {
     case SC_TOTEM_POLE_MAP_ID_REAR:
-        state->litGameBit = GAMEBIT_SC_TotemPoleRearLit;
+        state->litGameBit = GAMEBIT_LV_Totem4_Activated;
         break;
     case SC_TOTEM_POLE_MAP_ID_RIGHT:
-        state->litGameBit = GAMEBIT_SC_TotemPoleRightLit;
+        state->litGameBit = GAMEBIT_LV_Totem3_Activated;
         break;
     case SC_TOTEM_POLE_MAP_ID_FRONT:
-        state->litGameBit = GAMEBIT_SC_TotemPoleFrontLit;
+        state->litGameBit = GAMEBIT_LV_Totem1_Activated;
         break;
     case SC_TOTEM_POLE_MAP_ID_LEFT:
-        state->litGameBit = GAMEBIT_SC_TotemPoleLeftLit;
+        state->litGameBit = GAMEBIT_LV_Totem2_Activated;
         break;
     }
     obj->anim.rotX = (s16)((u32)placement->rotXByte << 8);

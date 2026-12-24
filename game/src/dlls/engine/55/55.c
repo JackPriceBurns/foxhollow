@@ -88,11 +88,47 @@ TitleMenuItem* gOptionsMenuItems[8];
 #define OPTIONS_SUBMENU_AUDIO    2
 #define OPTIONS_SUBMENU_LANGUAGE 3
 
+#if defined(VERSION_GSAP01) || defined(VERSION_GSAP01_rev1)
+extern u8 gOptionsLanguageIds[5];
+#endif
 extern s8 gOptionsActivePanel;
 extern int lbl_803DD6FC;
 extern s8 gOptionsExitCountdown;
 extern s8 gOptionsExitRequested;
 extern s8 gOptionsLayoutRefreshFrames;
+
+#if defined(VERSION_GSAP01) || defined(VERSION_GSAP01_rev1)
+void optionsMenu_applyMiscSetting(int selection, int item)
+{
+    if (selection == 0)
+    {
+        Sfx_PlayFromObject(0, SFXTRIG_wmap_name);
+        (*gScreenTransitionInterface)->start(0x14, SCREEN_TRANSITION_HUD);
+        gOptionsExitCountdown = 0x23;
+        gOptionsExitRequested = 1;
+    }
+    if (gOptionsMenuItems[item] != NULL && gTitleMenuItemInterface->vtable->isChanged(gOptionsMenuItems[item]) != 0)
+    {
+        switch (item)
+        {
+        case 0:
+            gOptionsSaveData->subtitlesEnabled = !gTitleMenuItemInterface->vtable->getValue(gOptionsMenuItems[0]);
+            setSubtitlesEnabled(gOptionsSaveData->subtitlesEnabled);
+            break;
+        default:
+            saveFileStruct_setCheatActive(CHEAT_DINO_LANGUAGE,
+                                          !gTitleMenuItemInterface->vtable->getValue(gOptionsMenuItems[item]));
+            break;
+        }
+    }
+    else if (selection == 1 && item > 0 && item < 6)
+    {
+        gameTextSetLanguage(gOptionsLanguageIds[item - 1]);
+        gOptionsSaveData->languageIndex = (u8)(item - 1);
+        Sfx_PlayFromObject(0, SFXTRIG_menu_pause_up);
+    }
+}
+#endif
 
 void optionsMenu_applyAudioSetting(int action, int option)
 {
@@ -283,6 +319,10 @@ void languageMenuInit(void)
         gTitleMenuItemInterface->vtable->createWithWindow(0x36b, 0x22, 0, 1,
                                                          (s16)(gOptionsSaveData->subtitlesEnabled == 0));
 
+#if defined(VERSION_GSAP01) || defined(VERSION_GSAP01_rev1)
+    entries[count - 2].downLink = -1;
+    entries[count - 1].flags |= TITLE_MENU_TEXT_ENTRY_HIDDEN;
+#else
     if (isCheatUnlocked(LANGUAGE_MENU_CHEAT_ID) != 0 && gGameTextFontIsSjis == 0)
     {
         entries[count - 2].downLink = count - 1;
@@ -296,6 +336,7 @@ void languageMenuInit(void)
         entries[count - 2].downLink = -1;
         entries[count - 1].flags |= TITLE_MENU_TEXT_ENTRY_HIDDEN;
     }
+#endif
 
     gTitleMenuItemInterface->vtable->setEnabled(gOptionsMenuItems[0], 1);
 
@@ -528,6 +569,9 @@ void optionsMenu_openGeneralPanel(void)
 #define OPTIONSSCREEN_PANEL_GAMEPLAY 2
 #define OPTIONSSCREEN_PANEL_MISC     3
 
+#if defined(VERSION_GSAP01) || defined(VERSION_GSAP01_rev1)
+u8 gOptionsLanguageIds[5] = {0, 1, 3, 5, 2};
+#endif
 s8 gOptionsActivePanel = -1;
 s8 lbl_803DD70C;
 SaveData* gOptionsSaveData;
@@ -571,6 +615,24 @@ u16 gOptionsAudioPanelEntries[180] = {
     0x0000, 0x0001, 0x0000, 0x04ff, 0xffff, 0xff00, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
     0x0000, 0x0000, 0x0000, 0x0000};
 
+#if defined(VERSION_GSAP01) || defined(VERSION_GSAP01_rev1)
+u16 gOptionsMiscPanelEntries[240] = {
+    0x035f, 0x0017, 0x0140, 0x0170, 0x0000, 0x0140, 0x00bb, 0x0000, 0xffff, 0xffff, 0x00b4, 0x0000, 0x0000, 0xff01, 0xffff, 0xff00,
+    0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0352, 0x0018,
+    0x0140, 0x0170, 0x0000, 0x0140, 0x00bb, 0x0000, 0xffff, 0xffff, 0x00b4, 0x0000, 0x0000, 0x0002, 0xffff, 0xff00, 0x0000, 0x0000,
+    0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0353, 0x0019, 0x0140, 0x0170,
+    0x0000, 0x0140, 0x00bb, 0x0000, 0xffff, 0xffff, 0x00b4, 0x0000, 0x0000, 0x0103, 0xffff, 0xff00, 0x0000, 0x0000, 0x0000, 0x0000,
+    0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0355, 0x001a, 0x0140, 0x0170, 0x0000, 0x0140,
+    0x00bb, 0x0000, 0xffff, 0xffff, 0x00b4, 0x0000, 0x0000, 0x0204, 0xffff, 0xff00, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
+    0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0356, 0x001b, 0x0140, 0x0170, 0x0000, 0x0140, 0x00bb, 0x0000,
+    0xffff, 0xffff, 0x00b4, 0x0000, 0x0000, 0x0305, 0xffff, 0xff00, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
+    0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0354, 0x001c, 0x0140, 0x0170, 0x0000, 0x0140, 0x00bb, 0x0000, 0xffff, 0xffff,
+    0x00b4, 0x0000, 0x0000, 0x0406, 0xffff, 0xff00, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
+    0x0000, 0x0000, 0x0000, 0x0000, 0x0506, 0x001d, 0x0140, 0x0170, 0x0000, 0x0140, 0x00bb, 0x0000, 0xffff, 0xffff, 0x00b4, 0x0000,
+    0x0000, 0x05ff, 0xffff, 0xff00, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
+    0x0000, 0x0000, 0x0369, 0x0002, 0x0109, 0x0188, 0x0000, 0x0109, 0x017c, 0x0000, 0xffff, 0xffff, 0x0000, 0x0000, 0x0000, 0xffff,
+    0xffff, 0xff00, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000};
+#else
 u16 gOptionsMiscPanelEntries[90] = {
     0x035f, 0x0017, 0x0140, 0x0170, 0x0000, 0x0140, 0x00bb, 0x0000, 0xffff, 0xffff, 0x00b4, 0x0000, 0x0000, 0xff01, 0xffff, 0xff00,
     0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0506, 0x0018,
@@ -578,12 +640,17 @@ u16 gOptionsMiscPanelEntries[90] = {
     0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0369, 0x0002, 0x0109, 0x0188,
     0x0000, 0x0109, 0x017c, 0x0000, 0xffff, 0xffff, 0x0000, 0x0000, 0x0000, 0xffff, 0xffff, 0xff00, 0x0000, 0x0000, 0x0000, 0x0000,
     0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000};
+#endif
 
 OptionsScreenPanelConfig gOptionsPanelTable[4] = {
     {gOptionsTopPanelEntries, 0, 0x0304, 0x0330, 0x0367, 0},
     {gOptionsAudioPanelEntries, 0, 0x0603, 0x035c, 0x0368, 0},
     {gOptionsGeneralPanelEntries, 0, 0x0403, 0x035a, 0x0368, 0},
+#if defined(VERSION_GSAP01) || defined(VERSION_GSAP01_rev1)
+    {gOptionsMiscPanelEntries, 0, 0x0703, 0x035b, 0x0368, 0},
+#else
     {gOptionsMiscPanelEntries, 0, 0x0203, 0x035b, 0x0368, 0},
+#endif
 };
 
 static u8 gOptionsPanelEntriesNormalized;
@@ -621,6 +688,23 @@ static void optionsScreenNormalizePanelEntries(void)
 
 UI_RESOURCE_ADAPTERS(gOptionsScreenUiResource, OptionsScreen_initialise, OptionsScreen_frameStart, OptionsScreen_render, arg0)
 
+#if defined(VERSION_GSAP01) || defined(VERSION_GSAP01_rev1)
+ObjectDescriptor6WithPadding OptionsScreen_funcs = {
+    {
+        0,
+        0,
+        0,
+        OBJECT_DESCRIPTOR_FLAGS_6_SLOTS,
+        (ObjectDescriptorCallback)OptionsScreen_initialise,
+        (ObjectDescriptorCallback)OptionsScreen_release,
+        0,
+        (ObjectDescriptorCallback)OptionsScreen_frameStart,
+        (ObjectDescriptorCallback)OptionsScreen_frameEnd,
+        (ObjectDescriptorCallback)OptionsScreen_render,
+    },
+    0,
+};
+#else
 UiResourceDescriptor OptionsScreen_funcs = {
     {
         {0, 0, 0, OBJECT_DESCRIPTOR_FLAGS_6_SLOTS},
@@ -634,6 +718,7 @@ UiResourceDescriptor OptionsScreen_funcs = {
         gOptionsScreenUiResourceDraw,
     },
 };
+#endif
 
 
 void OptionsScreen_render(int arg)
@@ -669,7 +754,7 @@ void OptionsScreen_render(int arg)
     if (panel->selectionTextId != 0xffff)
     {
         gameTextSetColor(0xff, 0xff, 0xff, 0xff);
-        *(u8*)((char*)gameTextGetBox(*(u8*)((char*)gameTextGet(panel->selectionTextId) + 4)) + 0x1e) = fade;
+        gameTextGetBox(gameTextGet(panel->selectionTextId)->boxId)->alpha = fade;
         gameTextShow(panel->selectionTextId);
     }
     if (panel->headingTextId != 0xffff)
@@ -799,6 +884,9 @@ int OptionsScreen_frameStart(void)
         }
         break;
     case OPTIONSSCREEN_PANEL_MISC:
+#if defined(VERSION_GSAP01) || defined(VERSION_GSAP01_rev1)
+        optionsMenu_applyMiscSetting(selection, item);
+#else
         if (selection == 0)
         {
             Sfx_PlayFromObject(0, SFXTRIG_wmap_name);
@@ -820,6 +908,7 @@ int OptionsScreen_frameStart(void)
                 break;
             }
         }
+#endif
         break;
     }
 

@@ -117,14 +117,14 @@ static void windLift107_finishSpitBurst(GameObject* obj, f32 playerDistance) {
     obj->userData2 = 0;
     obj->userData1 = WINDLIFT107_BURST_ACTIVE_USER_STATE;
     ObjHits_EnableObject(obj);
-    ObjHits_MarkObjectPositionDirty((ObjAnimComponent*)obj);
+    ObjHits_MarkObjectPositionDirty(&obj->anim);
     state->burstTimer = 0;
     if (playerDistance < state->radius) {
         ObjMsg_SendToObject(Obj_GetPlayerObject(), WINDLIFT107_MESSAGE_BURST, obj, 0);
     }
-    ObjHitbox_SetCapsuleBounds((ObjAnimComponent*)obj, state->radius, WINDLIFT107_CAPSULE_VERTICAL_MIN,
+    ObjHitbox_SetCapsuleBounds(&obj->anim, state->radius, WINDLIFT107_CAPSULE_VERTICAL_MIN,
                                WINDLIFT107_CAPSULE_VERTICAL_MAX);
-    ObjHits_SetHitVolumeSlot((ObjAnimComponent*)obj, WINDLIFT107_HIT_VOLUME_SLOT, WINDLIFT107_HIT_VOLUME_IDLE_STATE, 0);
+    ObjHits_SetHitVolumeSlot(&obj->anim, WINDLIFT107_HIT_VOLUME_SLOT, WINDLIFT107_HIT_VOLUME_IDLE_STATE, 0);
     ObjHits_EnableObject(obj);
 }
 
@@ -204,7 +204,7 @@ void windLift107_update(GameObject* obj) {
     ObjHitsPriorityState* hitState;
     s8 throwState;
     char carryActive;
-    u8 contactFlags;
+    s8 contactFlags;
 
     placement = (WindLift107Placement*)obj->anim.placementData;
     clockScale = 1.0f;
@@ -228,7 +228,7 @@ void windLift107_update(GameObject* obj) {
         state->burstTimer -= framesThisStep;
         if (randomGetRange(0, WINDLIFT107_PARTICLE_RANDOM_MAX) == WINDLIFT107_PARTICLE_RANDOM_MAX) {
             (*gPartfxInterface)
-                ->spawnObject(obj, WINDLIFT107_PARTICLE_EFFECT_ID, NULL, WINDLIFT107_PARTICLE_SPAWN_MODE,
+                ->spawnEffect(obj, WINDLIFT107_PARTICLE_EFFECT_ID, NULL, WINDLIFT107_PARTICLE_SPAWN_MODE,
                               WINDLIFT107_EFFECT_MODEL_ID, NULL);
         }
         if (state->burstTimer <= 0) {
@@ -299,7 +299,7 @@ void windLift107_update(GameObject* obj) {
                 state->disableTimer = 0;
                 state->cooldownTimer = 0;
                 ObjMsg_SendToObject(player, WINDLIFT107_MESSAGE_GRAB_OBJECT, obj,
-                                    (state->carryParam << 0x10) | ((u16)state->carryAngle));
+                                    (void*)((state->carryParam << 0x10) | ((u16)state->carryAngle)));
             }
             if (obj->userData2 == 1) {
                 state->carryState = WINDLIFT107_CARRY_HELD;
@@ -351,16 +351,15 @@ void windLift107_update(GameObject* obj) {
     } else if (throwState != WINDLIFT107_THROW_NONE) {
         state->flightTimer -= framesThisStep;
         if (state->throwState == WINDLIFT107_THROW_LAUNCHED) {
-            ObjHits_SetHitVolumeSlot((ObjAnimComponent*)obj, WINDLIFT107_HIT_VOLUME_SLOT,
-                                     WINDLIFT107_HIT_VOLUME_THROW_STATE, 0);
+            ObjHits_SetHitVolumeSlot(&obj->anim, WINDLIFT107_HIT_VOLUME_SLOT, WINDLIFT107_HIT_VOLUME_THROW_STATE, 0);
             if (obj->anim.velocityY > WINDLIFT107_TERMINAL_VELOCITY) {
-                obj->anim.velocityY = gWindLift107LaunchGravity * timeDelta + obj->anim.velocityY;
+                obj->anim.velocityY += gWindLift107LaunchGravity * timeDelta;
             }
             ObjHits_EnableObject(obj);
         }
         hitState = (ObjHitsPriorityState*)obj->anim.hitReactState;
         contactFlags = hitState->contactFlags;
-        if ((s8)contactFlags != 0 && state->throwState == WINDLIFT107_THROW_LAUNCHED) {
+        if (contactFlags != 0 && state->throwState == WINDLIFT107_THROW_LAUNCHED) {
             obj->anim.velocityY = 0.0f;
             state->throwState = WINDLIFT107_THROW_NONE;
             impactState = obj->extra;
@@ -370,7 +369,7 @@ void windLift107_update(GameObject* obj) {
             impactState->burstTimer = 1;
             return;
         }
-        if ((s8)contactFlags != 0 && state->throwState == WINDLIFT107_THROW_DROPPED) {
+        if (contactFlags != 0 && state->throwState == WINDLIFT107_THROW_DROPPED) {
             state->throwState = WINDLIFT107_THROW_NONE;
             impactState = obj->extra;
             impactParamsC.scale = impactState->radius;
@@ -380,9 +379,9 @@ void windLift107_update(GameObject* obj) {
             obj->anim.velocityY = 0.0f;
             return;
         }
-        obj->anim.localPosX = obj->anim.velocityX * timeDelta + obj->anim.localPosX;
-        obj->anim.localPosY = obj->anim.velocityY * timeDelta + obj->anim.localPosY;
-        obj->anim.localPosZ = obj->anim.velocityZ * timeDelta + obj->anim.localPosZ;
+        obj->anim.localPosX += obj->anim.velocityX * timeDelta;
+        obj->anim.localPosY += obj->anim.velocityY * timeDelta;
+        obj->anim.localPosZ += obj->anim.velocityZ * timeDelta;
     }
     obj->anim.worldPosX = obj->anim.localPosX;
     obj->anim.worldPosY = obj->anim.localPosY;
@@ -399,7 +398,7 @@ void windLift107_update(GameObject* obj) {
             obj->userData2 = 0;
             ObjHits_EnableObject(obj);
             obj->anim.resetHitboxFlags &= ~INTERACT_FLAG_DISABLED;
-            ObjHits_ClearHitVolumes((ObjAnimComponent*)obj);
+            ObjHits_ClearHitVolumes(&obj->anim);
         }
     }
 }
@@ -440,7 +439,7 @@ void windLift107_init(GameObject* obj, WindLift107Placement* placement) {
     state->glowPulse = 0xFF;
     state->unk27 = 0;
     if (placement->radiusParam != 0) {
-        state->radius = gWindLift107RadiusScale * (f32)(s32)placement->radiusParam;
+        state->radius = gWindLift107RadiusScale * (f32)placement->radiusParam;
     } else {
         state->radius = gWindLift107DefaultRadius;
     }

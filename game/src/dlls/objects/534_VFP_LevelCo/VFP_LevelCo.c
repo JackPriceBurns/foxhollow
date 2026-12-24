@@ -16,6 +16,7 @@
  */
 #include "main/audio/music.h"
 #include "main/frame_timing.h"
+#include "main/gamebit_ids.h"
 #include "main/gamebits.h"
 #include "main/lightmap.h"
 #include "main/mapEventTypes.h"
@@ -129,12 +130,11 @@ void VFP_LevelControl_hitDetect(void)
 
 void VFP_LevelControl_update(GameObject* obj)
 {
-    VfpLevelControlState* state = (obj)->extra;
+    VfpLevelControlState* state = obj->extra;
     GameObject* player = Obj_GetPlayerObject();
     u8 mapEventState;
 
-    if ((obj)->userData1 == 0 && mainGetBit(GAMEBIT_VFP_EnvironmentRelated0EF6) == 0u)
-    {
+    if (obj->userData1 == 0 && mainGetBit(GAMEBIT_VFP_EnvironmentRelated0EF6) == 0u) {
         if (mainGetBit(GAMEBIT_VFP_SKY_PENDING) != 0u)
         {
             getEnvfxActImmediately(obj, obj, VFP_ENVFX_INTRO_0, 0);
@@ -143,11 +143,11 @@ void VFP_LevelControl_update(GameObject* obj)
             skySetLightIndex(1, 0.0f);
             mainSetBits(GAMEBIT_VFP_SKY_PENDING, 0);
         }
-        (obj)->userData1 = 1;
+        obj->userData1 = 1;
     }
 
     coordsToMapCell(player->anim.localPosX, player->anim.localPosZ);
-    mapEventState = (*gMapEventInterface)->getMapAct((obj)->anim.mapEventSlot);
+    mapEventState = (*gMapEventInterface)->getMapAct(obj->anim.mapEventSlot);
     switch (mapEventState)
     {
     case 0:
@@ -162,13 +162,15 @@ void VFP_LevelControl_update(GameObject* obj)
             }
         }
         Obj_GetPlayerObject();
-        if (mainGetBit(0x4ec) == 0u && mainGetBit(0x9b1) != 0u && mainGetBit(0x9b2) != 0u)
+        if (mainGetBit(GAMEBIT_VFP_PodiumsActivated) == 0u && mainGetBit(GAMEBIT_VFP_PodiumPrereq09B1) != 0u &&
+            mainGetBit(GAMEBIT_VFP_PodiumPrereq09B2) != 0u)
         {
-            mainSetBits(0x4ec, 1);
+            mainSetBits(GAMEBIT_VFP_PodiumsActivated, 1);
         }
-        if (mainGetBit(0xd6d) != 0u && mainGetBit(0xd6e) != 0u && mainGetBit(0xd6f) != 0u && mainGetBit(0xd70) != 0u)
+        if (mainGetBit(GAMEBIT_VFP_QuadPrereq0D6D) != 0u && mainGetBit(GAMEBIT_VFP_QuadPrereq0D6E) != 0u &&
+            mainGetBit(GAMEBIT_VFP_QuadPrereq0D6F) != 0u && mainGetBit(GAMEBIT_VFP_QuadPrereq0D70) != 0u)
         {
-            mainSetBits(0xcfb, 1);
+            mainSetBits(GAMEBIT_VFP_QuadLatch0CFB, 1);
         }
         break;
     case 2:

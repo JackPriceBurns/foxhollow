@@ -30,7 +30,7 @@ int blasted_activateMapLayer(GameObject* obj, int mapLayerId) {
         int shaderIndex;
         int polygonGroupIndex;
         for (polygonGroupIndex = 0; polygonGroupIndex < block->polyGroupCount; polygonGroupIndex++) {
-            MapTriGroup* polygonGroup = mapBlockGetPolygonGroup(block, polygonGroupIndex);
+            CollisionPolygonGroup* polygonGroup = mapBlockGetPolygonGroup(block, polygonGroupIndex);
             if (mapLayerId == mapBlockGetPolygonGroupType(polygonGroup)) {
                 polygonGroup->flags |= BLASTED_POLYGON_GROUP_DISABLE_FLAGS;
             }
@@ -74,7 +74,7 @@ void blasted_update(GameObject* obj) {
     int hitIndex;
     BlastedTargetPlacement* placement = (BlastedTargetPlacement*)obj->anim.placement;
     BlastedTargetState* state = obj->extra;
-    s16 pieceCount = ObjAnim_ReadPlacementS16(&obj->anim, &(placement->pieceCount));
+    int pieceCount = ObjAnim_ReadPlacementS16(&obj->anim, &(placement->pieceCount));
 
     if (state->mapLayerActivated != 0) {
         return;

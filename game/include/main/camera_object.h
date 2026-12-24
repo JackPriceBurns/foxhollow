@@ -5,6 +5,40 @@
 #include "global.h"
 #include "main/dll/DR/dr_types.h"
 #include "main/objanim_internal.h"
+#include "main/track_hit_results.h"
+
+/* The shared transform prefix stops before camera-owned collision storage.
+ * It is not an ObjAnimComponent: animation and model fields do not follow it. */
+typedef struct CameraTransform {
+    s16 rotX;
+    s16 rotY;
+    s16 rotZ;
+    s16 flags;
+    f32 rootMotionScale;
+    union {
+        struct {
+            f32 localPosX;
+            f32 localPosY;
+            f32 localPosZ;
+        };
+        Vec3f localPos;
+    };
+    union {
+        struct {
+            f32 worldPosX;
+            f32 worldPosY;
+            f32 worldPosZ;
+        };
+        Vec3f worldPos;
+    };
+    u8 unknown24[0x0C];
+    GameObject* parent;
+} CameraTransform;
+
+STATIC_ASSERT(sizeof(CameraTransform) == 0x34);
+STATIC_ASSERT(offsetof(CameraTransform, localPos) == 0x0C);
+STATIC_ASSERT(offsetof(CameraTransform, worldPos) == 0x18);
+STATIC_ASSERT(offsetof(CameraTransform, parent) == 0x30);
 
 /*
  * The camera controller and the camera-mode DLLs share this object. On the
@@ -16,33 +50,35 @@
  */
 typedef struct CameraObject {
     union {
-        ObjAnimComponent anim;
+        CameraTransform anim;
         struct {
             s16 yaw;
             s16 pitch;
             s16 roll;
-            u8 padToLocalPosition[offsetof(ObjAnimComponent, localPosX) - 3 * sizeof(s16)];
+            s16 transformFlags;
+            f32 scale;
             f32 localX;
             f32 localY;
             f32 localZ;
-            f32 worldX;
-            f32 worldY;
-            f32 worldZ;
-            u8 padToLocalFrame[offsetof(ObjAnimComponent, parent) -
-                               (offsetof(ObjAnimComponent, worldPosZ) + sizeof(f32))];
+            union {
+                struct {
+                    f32 worldX;
+                    f32 worldY;
+                    f32 worldZ;
+                };
+                f32 worldPosition[3];
+            };
+            u8 unknown24[0x0C];
             GameObject* localFrameObj;
-            u8 padToCollisionSweepRadius[offsetof(ObjAnimComponent, hitVolumeTransforms) -
-                                         (offsetof(ObjAnimComponent, parent) + sizeof(void*))];
-            f32 collisionSweepRadius;
-            u8 padToCollisionSweepState[offsetof(ObjAnimComponent, previousLocalPosY) -
-                                        (offsetof(ObjAnimComponent, hitVolumeTransforms) + sizeof(f32))];
-            s8 collisionSweepState;
-            u8 padToCollisionSweepFlags[offsetof(ObjAnimComponent, previousLocalPosZ) -
-                                        (offsetof(ObjAnimComponent, previousLocalPosY) + sizeof(s8))];
-            s8 collisionSweepFlags;
-            u8 padToFocus[offsetof(ObjAnimComponent, targetObj) -
-                          (offsetof(ObjAnimComponent, previousLocalPosZ) + sizeof(s8))];
-            ObjAnimComponent* focusObj;
+            TrackHitResults collisionResults;
+        };
+        struct {
+            u8 padToFocus[offsetof(ObjAnimComponent, targetObj)];
+            /* Camera control uses the animation component; modes use its owning object. */
+            union {
+                ObjAnimComponent* focusObj;
+                GameObject* focusObject;
+            };
             u8 padToAnimEnd[sizeof(ObjAnimComponent) - (offsetof(ObjAnimComponent, targetObj) + sizeof(void*))];
         };
     };
@@ -50,16 +86,27 @@ typedef struct CameraObject {
     u16 objectFlags;
     u16 cameraObjectReserved;
 
-    Vec3f savedLocalPos;
-    f32 fov;
-    Vec3f probePos;
+    union {
+        struct {
+            f32 prevLocalX;
+            f32 prevLocalY;
+            f32 prevLocalZ;
+        };
+        Vec3f savedLocalPos;
+    };
+    f32 fovY;
+    f32 prevWorldX;
+    f32 prevWorldY;
+    f32 prevWorldZ;
     f32 focusMoveAverage;
     f32 focusMoveHistory[5];
-    Vec3f overrideWorldPos;
-    u8 cameraModeReserved[12];
+    f32 overrideWorldX;
+    f32 overrideWorldY;
+    f32 overrideWorldZ;
+    u8 padE8[0xF4 - 0xE8];
     f32 blendProgress;
     f32 blendStep;
-    u32 blendReserved;
+    u8 padFC[0x100 - 0xFC];
     s16 blendDeltaYaw;
     s16 blendDeltaPitch;
     s16 blendDeltaRoll;
@@ -70,16 +117,16 @@ typedef struct CameraObject {
     f32 blendStartY;
     f32 blendStartZ;
     f32 blendStartFovY;
-    GameObject* targetObj;
+    GameObject* overrideTarget;
     GameObject* targetReticleOverride;
     GameObject* currentTarget;
     GameObject* targetReticleFocus;
-    f32 boundHitZLower;
-    f32 boundHitZUpper;
+    f32 ceilingNormalY;
+    f32 floorNormalY;
     f32 targetDistance;
     u8 targetKind;
     u8 blendCurveMode;
-    u8 targetReserved;
+    u8 pad13A;
     s8 letterboxTargetOffset;
     s8 letterboxStep;
     u8 overrideWorldPosPending;
@@ -93,11 +140,24 @@ typedef struct CameraObject {
     int unk148;
 } CameraObject;
 
+STATIC_ASSERT(offsetof(CameraObject, yaw) == 0x00);
+STATIC_ASSERT(offsetof(CameraObject, localX) == 0x0C);
+STATIC_ASSERT(offsetof(CameraObject, worldX) == 0x18);
+STATIC_ASSERT(offsetof(CameraObject, worldPosition) == 0x18);
+STATIC_ASSERT(offsetof(CameraObject, localFrameObj) == 0x30);
+STATIC_ASSERT(offsetof(CameraObject, focusObj) == 0xA4);
+
+STATIC_ASSERT(offsetof(CameraObject, collisionResults) == 0x34);
+STATIC_ASSERT(offsetof(CameraObject, collisionResults.radii) == 0x74);
+STATIC_ASSERT(offsetof(CameraObject, collisionResults.surfaceTypes) == 0x84);
+STATIC_ASSERT(offsetof(CameraObject, collisionResults.queryTypes) == 0x88);
+STATIC_ASSERT(offsetof(CameraObject, collisionResults.hitCount) == 0xA0);
+STATIC_ASSERT(offsetof(CameraObject, collisionResults.hitMask) == 0xA2);
+STATIC_ASSERT(offsetof(CameraObject, focusObject) == 0xA4);
+
 /* These relationships, rather than legacy byte offsets, are the native ABI. */
 STATIC_ASSERT(offsetof(CameraObject, anim.parent) == offsetof(CameraObject, localFrameObj));
-STATIC_ASSERT(offsetof(CameraObject, anim.hitVolumeTransforms) == offsetof(CameraObject, collisionSweepRadius));
-STATIC_ASSERT(offsetof(CameraObject, anim.previousLocalPosY) == offsetof(CameraObject, collisionSweepState));
-STATIC_ASSERT(offsetof(CameraObject, anim.previousLocalPosZ) == offsetof(CameraObject, collisionSweepFlags));
-STATIC_ASSERT(offsetof(CameraObject, anim.targetObj) == offsetof(CameraObject, focusObj));
+STATIC_ASSERT(offsetof(ObjAnimComponent, targetObj) == offsetof(CameraObject, focusObj));
+STATIC_ASSERT(offsetof(CameraObject, objectFlags) == sizeof(ObjAnimComponent));
 
 #endif /* MAIN_CAMERA_OBJECT_H_ */

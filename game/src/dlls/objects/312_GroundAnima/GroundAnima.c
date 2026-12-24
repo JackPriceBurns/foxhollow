@@ -2,12 +2,12 @@
 #include "dlls/objects/312_GroundAnima.h"
 #include "dlls/objects/237.h"
 #include "dlls/objects/386_MMP_moonroc.h"
-#include "dolphin/MSL_C/PPCEABI/bare/H/math_float_helpers.h"
+#include "MSL_C/PPCEABI/bare/H/math_float_helpers.h"
 #include "dolphin/os/OSCache.h"
 #include "main/audio/sfx.h"
 #include "main/audio/sfx_trigger_ids.h"
 #include "main/frame_timing.h"
-#include "main/dll/dll_00C4_tricky.h"
+#include "dlls/objects/196_Tricky.h"
 #include "main/gamebits.h"
 #include "main/lightmap.h"
 #include "main/mm.h"
@@ -33,9 +33,9 @@ static inline MapTriIndex* GroundAnimator_getPolygon(MapBlockData* block, int po
 
 u16 gGroundAnimatorSfxIds[4] = {SFXTRIG_menuups16k, SFXTRIG_mpick1_b, 0, 0};
 
-u8 GroundAnimator_getMagicCaveIndex(GameObject* obj) {
+u8 GroundAnimator_getDigParticleVariant(GameObject* obj) {
     GroundAnimatorState* state = obj->extra;
-    return state->magicCaveId;
+    return state->digParticleVariant;
 }
 
 u8 GroundAnimator_isFullySunk(GameObject* obj) {
@@ -113,7 +113,7 @@ static void GroundAnimator_gatherVertices(GameObject* obj, GroundAnimatorState* 
     state->animatedGroupCount = 0;
     radiusSquared = state->falloffRadius * state->falloffRadius;
     for (polygonGroupIndex = 0; polygonGroupIndex < block->polyGroupCount; polygonGroupIndex++) {
-        MapTriGroup* polygonGroup = mapBlockGetPolygonGroup(block, polygonGroupIndex);
+        CollisionPolygonGroup* polygonGroup = mapBlockGetPolygonGroup(block, polygonGroupIndex);
 
         if (placement->animatorId == mapBlockGetPolygonGroupType(polygonGroup)) {
             for (polygonIndex = polygonGroup->firstTri; polygonIndex < polygonGroup[1].firstTri; polygonIndex++) {
@@ -161,7 +161,7 @@ void GroundAnimator_free(GameObject* obj, int onlySelf) {
         if (block != NULL) {
             animatedVertexIndex = 0;
             for (polygonGroupIndex = 0; polygonGroupIndex < block->polyGroupCount; polygonGroupIndex++) {
-                MapTriGroup* polygonGroup = mapBlockGetPolygonGroup(block, polygonGroupIndex);
+                CollisionPolygonGroup* polygonGroup = mapBlockGetPolygonGroup(block, polygonGroupIndex);
 
                 if (placement->animatorId == mapBlockGetPolygonGroupType(polygonGroup)) {
                     for (polygonIndex = polygonGroup->firstTri; polygonIndex < polygonGroup[1].firstTri;
@@ -320,7 +320,7 @@ void GroundAnimator_update(GameObject* obj) {
             }
             for (animatedGroupIndex = 0, animatedVertexIndex = 0; animatedGroupIndex < state->animatedGroupCount;
                  animatedGroupIndex++) {
-                MapTriGroup* polygonGroup =
+                CollisionPolygonGroup* polygonGroup =
                     mapBlockGetPolygonGroup(block, state->animatedGroupIndices[animatedGroupIndex]);
 
                 for (polygonIndex = polygonGroup->firstTri; polygonIndex < polygonGroup[1].firstTri; polygonIndex++) {
@@ -355,14 +355,15 @@ void GroundAnimator_update(GameObject* obj) {
     if ((state->flags & GROUND_ANIMATOR_STATE_COMPLETE) == 0 && findCommandEnabled != 0) {
         GameObject* tricky = getTrickyObject();
 
-        if (tricky != NULL && mainGetBit(GAMEBIT_Tricky_Usable) != 0) {
+        if (tricky != NULL && mainGetBit(GAMEBIT_Tricky_Unlocked_Sidekick_Commands) != 0) {
             obj->anim.resetHitboxFlags &= ~INTERACT_FLAG_PROMPT_SUPPRESSED;
         } else {
             obj->anim.resetHitboxFlags |= INTERACT_FLAG_PROMPT_SUPPRESSED;
         }
         obj->anim.resetHitboxFlags &= ~INTERACT_FLAG_DISABLED;
         if (tricky != NULL && (obj->anim.resetHitboxFlags & INTERACT_FLAG_IN_RANGE) != 0) {
-            TRICKY_INTERFACE(tricky)->sideCommandEnable(tricky, obj, 1, 1);
+            TRICKY_INTERFACE(tricky)->sideCommandEnable(tricky, obj, TRICKY_COMMAND_KIND_PRIORITY,
+                                                        TRICKY_COMMAND_TYPE_FIND_SECRET);
         }
     } else {
         obj->anim.resetHitboxFlags |= INTERACT_FLAG_DISABLED;
@@ -373,7 +374,7 @@ void GroundAnimator_update(GameObject* obj) {
 void GroundAnimator_init(GameObject* obj, GroundAnimatorPlacement* placement) {
     GroundAnimatorState* state = obj->extra;
     s16 sunkGameBit = ObjAnim_ReadPlacementS16(&obj->anim, &placement->sunkGameBit);
-    state->magicCaveId = (u8)ObjAnim_ReadPlacementS16(&obj->anim, &placement->magicCaveId);
+    state->digParticleVariant = (u8)ObjAnim_ReadPlacementS16(&obj->anim, &placement->digParticleVariant);
     state->collectibleDepth = placement->collectibleDepth;
     state->previousSinkDepth = -1.0f;
     state->falloffRadius = placement->falloffRadius;
@@ -415,7 +416,7 @@ GroundAnimatorDescriptor gGroundAnimatorObjDescriptor = {
         gGroundAnimatorObjDescriptorExtraSizeAdapter,
         GroundAnimator_applyPress,
         GroundAnimator_isFullySunk,
-        GroundAnimator_getMagicCaveIndex,
+        GroundAnimator_getDigParticleVariant,
         0,
     },
 };

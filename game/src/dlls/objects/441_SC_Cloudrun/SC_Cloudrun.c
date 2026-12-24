@@ -4,7 +4,7 @@
 #include "main/audio/sfx.h"
 #include "main/audio/sfx_trigger_ids.h"
 #include "main/dll/dll_0004_dummy04.h"
-#include "main/dll/dll_02B1_cmbsrc.h"
+#include "dlls/objects/689_CmbSrc.h"
 #include "main/frame_timing.h"
 #include "main/obj_link.h"
 #include "main/obj_list.h"
@@ -78,6 +78,7 @@ static void sc_cloudrunnera_update(GameObject* obj) {
     const ScCloudrunnerAPlacement* placement = (const ScCloudrunnerAPlacement*)obj->anim.placementData;
     ScCloudrunnerAState* state = obj->extra;
     ObjSeqState* sequence = &state->sequence;
+    u8 canSetupObject;
 
     if (placement == NULL) {
         return;
@@ -120,29 +121,30 @@ static void sc_cloudrunnera_update(GameObject* obj) {
     for (int eventIndex = 0; eventIndex < sequence->eventCount; eventIndex++) {
         switch (sequence->eventIds[eventIndex]) {
         case SC_CLOUDRUNNER_A_EVENT_CREATE_CHILD: {
-            CmbSrcMapData* setup;
+            CmbSrcPlacement* setup;
             GameObject* child;
 
             if (obj->childObjs[0] != NULL) {
                 break;
             }
-            if (Obj_IsLoadingLocked() == 0) {
+            canSetupObject = Obj_CanSetupObject();
+            if (canSetupObject == 0) {
                 break;
             }
-            setup = (CmbSrcMapData*)Obj_AllocObjectSetup(sizeof(*setup), CMBSRC_SEQ_DEFAULT);
+            setup = (CmbSrcPlacement*)Obj_AllocObjectSetup(sizeof(*setup), CMBSRC_OBJECT_ID);
             setup->colorIndex = 0x9;
             setup->effectMode = 0;
             setup->pulseSubMode = 0;
             setup->radius = 1.0f;
             setup->colorDistance = 0xff;
             setup->effectDistance = 0xff;
-            setup->pulseDistance = 0xff;
+            setup->modeParam.pulseDistance = 0xff;
             setup->gameBit = -1;
             setup->base.color[0] = 2;
             setup->base.color[1] = 1;
             setup->base.color[2] = 0xff;
             setup->base.color[3] = 0xff;
-            setup->flags = CMBSRC_MAP_START_ACTIVE;
+            setup->flags = CMBSRC_MAP_EMIT_WHEN_UNRENDERED;
             setup->behaviorFlags = 0;
             child = objSetupObject(&setup->base, 5, obj->anim.mapEventSlot, -1, obj->anim.parent);
             child->anim.flags |= OBJANIM_FLAG_HIDDEN;
@@ -152,7 +154,7 @@ static void sc_cloudrunnera_update(GameObject* obj) {
         }
         case SC_CLOUDRUNNER_A_EVENT_DEACTIVATE_CHILD: {
             if (obj->childObjs[0] != NULL) {
-                cmbsrc_setExternalActive(obj->childObjs[0], 0);
+                cmbsrc_setEmitWhenUnrendered(obj->childObjs[0], 0);
             }
             break;
         }

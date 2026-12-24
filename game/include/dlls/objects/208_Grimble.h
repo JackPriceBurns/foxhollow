@@ -2,37 +2,67 @@
 #define DLLS_OBJECTS_208_GRIMBLE_H_
 
 #include "dlls/object_descriptor.h"
+#include "game/objects/object.h"
 #include "game/objects/object_fwd.h"
 #include "game/objects/object_setup.h"
 #include "main/dll/baddie_state.h"
+
+typedef struct GrimblePathObject GrimblePathObject;
+
+typedef struct GrimblePathCallbacks {
+    ObjectInterfaceCallback pad00[8];
+    void (*initialise)(GrimblePathObject* pathObj, void* pathState);
+    void (*sample)(GrimblePathObject* pathObj, f32 progress, f32* x, f32* y, f32* z);
+    void (*advance)(GrimblePathObject* pathObj, f32* progress, f32 delta);
+    ObjectInterfaceCallback pad2C;
+    int (*findNearest)(GrimblePathObject* pathObj, f32 x, f32 y, f32 z, f32* distance, f32* progress, f32* aux);
+    s16 (*getRotation)(GrimblePathObject* pathObj);
+} GrimblePathCallbacks;
+
+typedef struct GrimblePathInterface {
+    GrimblePathCallbacks* callbacks;
+} GrimblePathInterface;
+
+struct GrimblePathObject {
+    u8 pad00[offsetof(GameObject, anim.dll)];
+    GrimblePathInterface* pathInterface;
+};
+
+STATIC_ASSERT(offsetof(GrimblePathCallbacks, initialise) == 0x20);
+STATIC_ASSERT(offsetof(GrimblePathCallbacks, sample) == 0x24);
+STATIC_ASSERT(offsetof(GrimblePathCallbacks, advance) == 0x28);
+STATIC_ASSERT(offsetof(GrimblePathCallbacks, findNearest) == 0x30);
+STATIC_ASSERT(offsetof(GrimblePathCallbacks, getRotation) == 0x34);
+STATIC_ASSERT(offsetof(GrimblePathInterface, callbacks) == 0x0);
+STATIC_ASSERT(offsetof(GrimblePathObject, pathInterface) == 0x68);
 
 /*
  * Per-family control record addressed by GroundBaddieState.control. It follows
  * the shared GroundBaddieState prefix in Grimble's object-extra allocation.
  */
 typedef struct GrimbleControl {
-    f32 posYDelta;                /* 0x00 */
-    f32 anchorPosY;               /* 0x04 */
-    f32 currentPosY;              /* 0x08 */
-    u8 pathState[0x1C - 0xC];     /* 0x0C: opaque state owned by the path object */
-    f32 pathPosX;                 /* 0x1C */
-    f32 pathPosY;                 /* 0x20 */
-    f32 pathPosZ;                 /* 0x24 */
-    u8 pad28[0x34 - 0x28];        /* 0x28 */
-    GameObject* candidatePathObj; /* 0x34 */
-    GameObject* pathObj;          /* 0x38 */
-    f32 nearestDist;              /* 0x3C */
-    f32 candidateProgress;        /* 0x40 */
-    u8 unk44;                     /* 0x44 */
-    s8 reversed;                  /* 0x45 */
-    u8 unk46;                     /* 0x46 */
-    u8 pad47;                     /* 0x47 */
-    f32 pathProgress;             /* 0x48 */
-    f32 savedPathProgress;        /* 0x4C */
-    f32 unk50;                    /* 0x50 */
-    f32 targetProgress;           /* 0x54 */
-    s16 baseRotX;                 /* 0x58 */
-    u8 pad5A[2];                  /* 0x5A */
+    f32 posYDelta;                       /* 0x00 */
+    f32 anchorPosY;                      /* 0x04 */
+    f32 currentPosY;                     /* 0x08 */
+    u8 pathState[0x1C - 0xC];            /* 0x0C: opaque state owned by the path object */
+    f32 pathPosX;                        /* 0x1C */
+    f32 pathPosY;                        /* 0x20 */
+    f32 pathPosZ;                        /* 0x24 */
+    u8 pad28[0x34 - 0x28];               /* 0x28 */
+    GrimblePathObject* candidatePathObj; /* 0x34 */
+    GrimblePathObject* pathObj;          /* 0x38 */
+    f32 nearestDist;                     /* 0x3C */
+    f32 candidateProgress;               /* 0x40 */
+    u8 unk44;                            /* 0x44 */
+    s8 reversed;                         /* 0x45 */
+    u8 unk46;                            /* 0x46 */
+    u8 pad47;                            /* 0x47 */
+    f32 pathProgress;                    /* 0x48 */
+    f32 savedPathProgress;               /* 0x4C */
+    f32 unk50;                           /* 0x50 */
+    f32 targetProgress;                  /* 0x54 */
+    s16 baseRotX;                        /* 0x58 */
+    u8 pad5A[2];                         /* 0x5A */
 } GrimbleControl;
 
 STATIC_ASSERT(offsetof(GrimbleControl, posYDelta) == 0x0);
@@ -67,9 +97,9 @@ int grimble_stateHandlerA06(GameObject* obj, GroundBaddieState* state, f32 speed
 int grimble_stateHandlerA05(GameObject* obj, GroundBaddieState* state);
 int grimble_stateHandlerA04(GameObject* obj, GroundBaddieState* state);
 int grimble_stateHandlerA03(GameObject* obj, GroundBaddieState* state);
-int grimble_stateHandlerA02(GameObject* obj, char* state, f32 timeDelta);
-int grimble_stateHandlerA01(GameObject* obj, char* state, f32 timeDelta);
-int grimble_stateHandlerA00(GameObject* obj, char* state, f32 timeDelta);
+int grimble_stateHandlerA02(GameObject* obj, GroundBaddieState* state, f32 timeDelta);
+int grimble_stateHandlerA01(GameObject* obj, GroundBaddieState* state, f32 timeDelta);
+int grimble_stateHandlerA00(GameObject* obj, GroundBaddieState* state, f32 timeDelta);
 int grimble_animEventCallback(void);
 void grimble_attachNearestPath(GameObject* obj);
 

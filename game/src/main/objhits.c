@@ -2,7 +2,7 @@
 #include "main/frame_timing.h"
 #include "main/shader.h"
 #include "main/debug.h"
-#include "dolphin/math.h"
+#include "MSL_C/PPCEABI/bare/H/math_api.h"
 #include "game/objects/object.h"
 #include "main/model.h"
 #include "main/obj_contact.h"
@@ -31,7 +31,6 @@
 #include "main/objtype.h"
 #include "main/obj_hit_region.h"
 #include "main/obj_link.h"
-#include "main/objlib.h"
 #include "main/obj_message.h"
 #include "main/obj_path.h"
 #include "main/obj_query.h"
@@ -51,7 +50,7 @@
 #include "main/dll/modgfx.h"
 #include "dolphin/gx/GXLighting.h"
 #include "dolphin/gx/GXPixel.h"
-#include "main/acosf.h"
+#include "MSL_C/PPCEABI/bare/H/inverse_trig.h"
 #include "dolphin/gx/GXGeometry.h"
 #include "dolphin/gx/GXTev.h"
 #include "dolphin/gx/GXTransform.h"
@@ -59,22 +58,78 @@
 #include "main/objprint_internal.h"
 #include "main/objprint_render.h"
 
-const f32 gObjHitsScalarZero[1] = {0.0f};
-const f32 gObjHitsScalarTwo[1] = {2.0f};
-const f32 gObjHitsScalarOne[1] = {1.0f};
-const f32 gObjHitsScalarTenth[1] = {0.1f};
+f32 gObjHitsPriorityHitTickDelta;
+ObjAnimComponent** gObjHitReactResetObjects;
+int gObjHitReactResetObjectCount;
+ObjHitsPriorityWorkSlot* gObjHitsPriorityHitStates;
+void* gObjHitsWorkBuffer;
+void* gObjHitsPrimaryHitboxScratchBuffers[2];
+void* gObjHitsSecondaryHitboxScratchBuffers[2];
 
 GameObject* gObjHitsActiveHitVolumeObjects[OBJHITS_ACTIVE_HIT_VOLUME_OBJECT_COUNT] = {NULL};
 ObjHitsSweepEntry* gObjHitsSweepEntryPtrs[OBJHITS_SWEEP_ENTRY_CAPACITY];
 extern ObjHitsSweepEntry gObjHitsSweepEntries[OBJHITS_SWEEP_ENTRY_CAPACITY];
-extern ObjHitsPriorityWorkSlot* gObjHitsPriorityHitStates;
-extern void* gObjHitsWorkBuffer;
 extern f32 gObjHitsResponseDominanceRatio;
 
-extern f32 gObjHitsPriorityHitTickDelta;
-static inline ObjHitsModelBank* ObjHits_GetActiveModel(GameObject* obj) {
+void ObjHits_SumSkeletonHitPush(GameObject* obj, GameObject* other, ObjHitsSkeletonHit* hits, f32 totalWeight,
+                                int keepVertical, Vec* out) {
+    f32 weight;
+
+    out->x = 0.0f;
+    out->y = 0.0f;
+    out->z = 0.0f;
+    totalWeight = 2.0f * (1.0f / totalWeight);
+    while (hits->pointIndexA != OBJHITS_SKELETON_HIT_SENTINEL) {
+        weight = totalWeight * hits->inverseDistance;
+        hits->axisDir[0] *= weight;
+        hits->axisDir[1] *= weight;
+        hits->axisDir[2] *= weight;
+        out->x += hits->axisDir[0];
+        out->y += hits->axisDir[1];
+        out->z += hits->axisDir[2];
+        hits++;
+    }
+    if (keepVertical == 0) {
+        out->y = 0.0f;
+    }
+}
+
+/* Retail body unknown; the E3 build's hit-volume test here gave a zero-distance hit this fallback. */
+void ObjHits_SetFallbackHitDistance(ObjHitsSkeletonHit* hit) {
+    if (0.0f == hit->signedSurfaceDistance) {
+        hit->signedSurfaceDistance = 0.1f;
+    }
+    hit->inverseDistance = 1.0f;
+}
+
+static inline ObjModel* ObjHits_GetActiveModel(GameObject* obj) {
     ObjAnimComponent* objAnim = &obj->anim;
-    return (ObjHitsModelBank*)objAnim->modelBanks[objAnim->bankIndex];
+    return (ObjModel*)objAnim->banks[objAnim->bankIndex];
+}
+
+static inline f32 ObjHits_LengthSquared(f32 x, f32 y, f32 z) {
+    return x * x + y * y + z * z;
+}
+
+static inline int ObjHits_JointPassesHorizontalCull(const Vec* jointPos, const Vec* parentPos, f32 doubledPointX,
+                                                    f32 doubledPointZ, ModelJointWork* jointData, int joint,
+                                                    f32 diameter, f32 jointRadius, f32 parentRadius) {
+    f32 deltaZ;
+    f32 deltaX;
+    f32 limit;
+    f32 maxJointDiameter;
+
+    deltaX = (parentPos->x + jointPos->x) - doubledPointX;
+    deltaZ = (parentPos->z + jointPos->z) - doubledPointZ;
+    limit = jointData->jointLengths[joint];
+    if (jointRadius > parentRadius) {
+        maxJointDiameter = jointRadius + jointRadius;
+    } else {
+        maxJointDiameter = parentRadius + parentRadius;
+    }
+    limit = diameter + (limit + maxJointDiameter);
+    limit *= limit;
+    return ObjHits_LengthSquared(deltaX, 0.0f, deltaZ) < limit;
 }
 
 #define SHARPCLAW_HIT_TRACE_CAPACITY 64
@@ -132,10 +187,10 @@ static int ObjHits_IsSharpClaw(GameObject* obj) {
 static void ObjHits_TraceSharpClawAttack(GameObject* attacker, GameObject* target, u32 mask, u32 previousMask,
                                          int result) {
     ObjHitsPriorityState* attackerState;
-    ObjHitsModelBank* attackerModel;
-    ObjHitsModelBank* targetModel;
-    ObjHitsModelHitVolume* attackerVolumes;
-    ObjHitsModelHitVolume* targetVolumes;
+    ObjModel* attackerModel;
+    ObjModel* targetModel;
+    ModelHitSphereDef* attackerVolumes;
+    ModelHitSphereDef* targetVolumes;
     ObjModelHitSphere* attackerSpheres;
     ObjModelHitSphere* previousSpheres;
     ObjModelHitSphere* targetSpheres;
@@ -184,8 +239,8 @@ static void ObjHits_TraceSharpClawAttack(GameObject* attacker, GameObject* targe
 
     attackerModel = ObjHits_GetActiveModel(attacker);
     targetModel = ObjHits_GetActiveModel(target);
-    attackerVolumes = (ObjHitsModelHitVolume*)attackerModel->file->hitVolumes;
-    targetVolumes = (ObjHitsModelHitVolume*)targetModel->file->hitVolumes;
+    attackerVolumes = (ModelHitSphereDef*)attackerModel->file->hitVolumes;
+    targetVolumes = (ModelHitSphereDef*)targetModel->file->hitVolumes;
     attackerSpheres = (ObjModelHitSphere*)attackerModel->activeHitVolumeSpheres;
     previousSpheres =
         (ObjModelHitSphere*)attackerModel->hitVolumeSphereBuffers[((attackerModel->bufferFlags >> 2) & 1) ^ 1];
@@ -242,7 +297,7 @@ static void ObjHits_TraceSharpClawAttack(GameObject* attacker, GameObject* targe
     }
 }
 
-int ObjHits_CollectSkeletonHitsXZ(f32* point, f32 radius, ObjHitsSkeletonJointData* jointData, ObjHitsModelBank* model,
+int ObjHits_CollectSkeletonHitsXZ(f32* point, f32 radius, ModelJointWork* jointData, ObjModel* model,
                                   ObjHitsSkeletonHit* hits, ObjHitsSkeletonHit** outBest, f32 yMax, f32 yMin,
                                   f32* outAccum) {
     float doubledPointX;
@@ -253,17 +308,13 @@ int ObjHits_CollectSkeletonHitsXZ(f32* point, f32 radius, ObjHitsSkeletonJointDa
     int joint;
     int parent;
     int hitCount;
-    ObjHitsModelFileHeader* modelFile;
+    ModelFileHeader* modelFile;
     ObjHitsSkeletonHit* hit;
     ObjModelJointMatrix* jointMatrix;
     float dx;
     float dz;
     float jointRadius;
     float parentRadius;
-    float doubledMidpointDeltaX;
-    float doubledMidpointDeltaZ;
-    float maxJointDiameter;
-    float broadPhaseLimit;
     float jointLength;
     float inverseJointLength;
     float distanceMagnitude;
@@ -283,20 +334,20 @@ int ObjHits_CollectSkeletonHitsXZ(f32* point, f32 radius, ObjHitsSkeletonJointDa
     diameter = radius + radius;
     hit = hits;
     *outBest = hits;
-    *outAccum = gObjHitsScalarZero[0];
+    *outAccum = 0.0f;
     jointMatrix = ObjModel_GetJointMatrix((u8*)model, 0);
     jointPos.x = jointMatrix->translationX;
     jointPos.y = jointMatrix->translationY;
     jointPos.z = jointMatrix->translationZ;
     dx = jointPos.x - point[0];
     dz = jointPos.z - point[2];
-    rootCullDistance = sqrtf(dx * dx + gObjHitsScalarZero[0] + dz * dz) - radius;
+    rootCullDistance = sqrtf(ObjHits_LengthSquared(dx, 0.0f, dz)) - radius;
     doubledPointX = point[0] + point[0];
     doubledPointZ = point[2] + point[2];
     joint = modelFile->jointCount;
     while (--joint != 0) {
         if (jointData->jointCullDistances[joint] > rootCullDistance) {
-            parent = ((ObjHitsModelJointInfo*)modelFile->jointData)[joint].parent;
+            parent = ((ModelBone*)modelFile->jointData)[joint].parent;
             jointMatrix = ObjModel_GetJointMatrix((u8*)model, joint);
             jointPos.x = jointMatrix->translationX;
             jointPos.y = jointMatrix->translationY;
@@ -311,28 +362,17 @@ int ObjHits_CollectSkeletonHitsXZ(f32* point, f32 radius, ObjHitsSkeletonJointDa
             parentRadius = radii[parent];
             if ((!(jointPos.y - jointRadius > yMax) || !(parentPos.y - parentRadius > yMax)) &&
                 (!(jointPos.y + jointRadius < yMin) || !(parentPos.y + parentRadius < yMin))) {
-                doubledMidpointDeltaX = (parentPos.x + jointPos.x) - doubledPointX;
-                doubledMidpointDeltaZ = (parentPos.z + jointPos.z) - doubledPointZ;
-                broadPhaseLimit = jointData->jointLengths[joint];
-                if (jointRadius > parentRadius) {
-                    maxJointDiameter = jointRadius + jointRadius;
-                } else {
-                    maxJointDiameter = parentRadius + parentRadius;
-                }
-                broadPhaseLimit = diameter + (broadPhaseLimit + maxJointDiameter);
-                broadPhaseLimit = broadPhaseLimit * broadPhaseLimit;
-                if (doubledMidpointDeltaX * doubledMidpointDeltaX + gObjHitsScalarZero[0] +
-                        doubledMidpointDeltaZ * doubledMidpointDeltaZ <
-                    broadPhaseLimit) {
+                if (ObjHits_JointPassesHorizontalCull(&jointPos, &parentPos, doubledPointX, doubledPointZ, jointData,
+                                                      joint, diameter, jointRadius, parentRadius)) {
                     axisDir.x = parentPos.x - jointPos.x;
                     axisDir.y = parentPos.y - jointPos.y;
                     axisDir.z = parentPos.z - jointPos.z;
                     jointLength = jointData->jointLengths[joint];
-                    if (jointLength != gObjHitsScalarZero[0]) {
-                        inverseJointLength = gObjHitsScalarOne[0] / jointLength;
-                        axisDir.x = axisDir.x * inverseJointLength;
-                        axisDir.y = axisDir.y * inverseJointLength;
-                        axisDir.z = axisDir.z * inverseJointLength;
+                    if (jointLength) {
+                        inverseJointLength = 1.0f / jointLength;
+                        axisDir.x *= inverseJointLength;
+                        axisDir.y *= inverseJointLength;
+                        axisDir.z *= inverseJointLength;
                     }
                     jointData->touchedJoints[joint] = 0;
                     jointData->touchedJoints[parent] = 0;
@@ -342,13 +382,12 @@ int ObjHits_CollectSkeletonHitsXZ(f32* point, f32 radius, ObjHitsSkeletonJointDa
                         jointData->touchedJoints[joint] = 1;
                         jointData->touchedJoints[parent] = 1;
                         hit->signedSurfaceDistance = radius + (sqrtf(distSq) - radSum);
-                        if (gObjHitsScalarZero[0] == hit->signedSurfaceDistance) {
+                        if (0.0f == hit->signedSurfaceDistance) {
                             hit->signedSurfaceDistance = 1e-06f;
                         }
-                        distanceMagnitude = (hit->signedSurfaceDistance > gObjHitsScalarZero[0])
-                                                ? hit->signedSurfaceDistance
-                                                : -hit->signedSurfaceDistance;
-                        hit->inverseDistance = gObjHitsScalarOne[0] / distanceMagnitude;
+                        distanceMagnitude = (hit->signedSurfaceDistance > 0.0f) ? hit->signedSurfaceDistance
+                                                                                : -hit->signedSurfaceDistance;
+                        hit->inverseDistance = 1.0f / distanceMagnitude;
                         *outAccum = *outAccum + hit->inverseDistance;
                         if (hit->signedSurfaceDistance < (*outBest)->signedSurfaceDistance) {
                             *outBest = hit;
@@ -381,7 +420,7 @@ int ObjHits_CollectSkeletonHitsXZ(f32* point, f32 radius, ObjHitsSkeletonJointDa
     hit->pointIndexA = OBJHITS_SKELETON_HIT_SENTINEL;
     return hit != hits;
 }
-int ObjHits_CollectSkeletonHits3D(f32* point, f32 radius, ObjHitsSkeletonJointData* jointData, ObjHitsModelBank* model,
+int ObjHits_CollectSkeletonHits3D(f32* point, f32 radius, ModelJointWork* jointData, ObjModel* model,
                                   ObjHitsSkeletonHit* hits, ObjHitsSkeletonHit** outBest, f32* outAccum) {
     float doubledPointX;
     float doubledPointZ;
@@ -392,16 +431,12 @@ int ObjHits_CollectSkeletonHits3D(f32* point, f32 radius, ObjHitsSkeletonJointDa
     int parent;
     int hitCount;
     ObjHitsSkeletonHit* hit;
-    ObjHitsModelFileHeader* modelFile;
+    ModelFileHeader* modelFile;
     ObjModelJointMatrix* jointMatrix;
     float dx;
     float dz;
     float jointRadius;
     float parentRadius;
-    float doubledMidpointDeltaX;
-    float doubledMidpointDeltaZ;
-    float maxJointDiameter;
-    float broadPhaseLimit;
     float inverseJointLength;
     float distanceMagnitude;
     Vec jointPos;
@@ -420,20 +455,20 @@ int ObjHits_CollectSkeletonHits3D(f32* point, f32 radius, ObjHitsSkeletonJointDa
     diameter = radius + radius;
     hit = hits;
     *outBest = hits;
-    *outAccum = gObjHitsScalarZero[0];
+    *outAccum = 0.0f;
     jointMatrix = ObjModel_GetJointMatrix((u8*)model, 0);
     jointPos.x = jointMatrix->translationX;
     jointPos.y = jointMatrix->translationY;
     jointPos.z = jointMatrix->translationZ;
     dx = jointPos.x - point[0];
     dz = jointPos.z - point[2];
-    rootCullDistance = sqrtf(dx * dx + gObjHitsScalarZero[0] + dz * dz) - radius;
+    rootCullDistance = sqrtf(ObjHits_LengthSquared(dx, 0.0f, dz)) - radius;
     doubledPointX = point[0] + point[0];
     doubledPointZ = point[2] + point[2];
     joint = modelFile->jointCount;
     while (--joint != 0) {
         if (jointData->jointCullDistances[joint] > rootCullDistance) {
-            parent = ((ObjHitsModelJointInfo*)modelFile->jointData)[joint].parent;
+            parent = ((ModelBone*)modelFile->jointData)[joint].parent;
             jointMatrix = ObjModel_GetJointMatrix((u8*)model, joint);
             jointPos.x = jointMatrix->translationX;
             jointPos.y = jointMatrix->translationY;
@@ -446,39 +481,27 @@ int ObjHits_CollectSkeletonHits3D(f32* point, f32 radius, ObjHitsSkeletonJointDa
             parentRadius = radii[parent];
             jointData->touchedJoints[joint] = 1;
             jointData->touchedJoints[parent] = 1;
-            doubledMidpointDeltaX = (parentPos.x + jointPos.x) - doubledPointX;
-            doubledMidpointDeltaZ = (parentPos.z + jointPos.z) - doubledPointZ;
-            broadPhaseLimit = jointData->jointLengths[joint];
-            if (jointRadius > parentRadius) {
-                maxJointDiameter = jointRadius + jointRadius;
-            } else {
-                maxJointDiameter = parentRadius + parentRadius;
-            }
-            broadPhaseLimit = diameter + (broadPhaseLimit + maxJointDiameter);
-            broadPhaseLimit = broadPhaseLimit * broadPhaseLimit;
-            if (doubledMidpointDeltaX * doubledMidpointDeltaX + gObjHitsScalarZero[0] +
-                    doubledMidpointDeltaZ * doubledMidpointDeltaZ <
-                broadPhaseLimit) {
+            if (ObjHits_JointPassesHorizontalCull(&jointPos, &parentPos, doubledPointX, doubledPointZ, jointData, joint,
+                                                  diameter, jointRadius, parentRadius)) {
                 axisDir.x = parentPos.x - jointPos.x;
                 axisDir.y = parentPos.y - jointPos.y;
                 axisDir.z = parentPos.z - jointPos.z;
-                inverseJointLength = gObjHitsScalarOne[0] / jointData->jointLengths[joint];
-                axisDir.x = axisDir.x * inverseJointLength;
-                axisDir.y = axisDir.y * inverseJointLength;
-                axisDir.z = axisDir.z * inverseJointLength;
+                inverseJointLength = 1.0f / jointData->jointLengths[joint];
+                axisDir.x *= inverseJointLength;
+                axisDir.y *= inverseJointLength;
+                axisDir.z *= inverseJointLength;
                 if (ObjHits_TestTaperedCapsule3D(point, radius, jointRadius, parentRadius, &jointPos.x, &axisDir.x,
                                                  &parentPos.x, jointData->jointLengths[joint], &axial, &distSq,
                                                  &radSum) != 0) {
                     jointData->touchedJoints[joint] = 1;
                     jointData->touchedJoints[parent] = 1;
                     hit->signedSurfaceDistance = radius + (sqrtf(distSq) - radSum);
-                    if (gObjHitsScalarZero[0] == hit->signedSurfaceDistance) {
+                    if (0.0f == hit->signedSurfaceDistance) {
                         hit->signedSurfaceDistance = 1e-06f;
                     }
-                    distanceMagnitude = (hit->signedSurfaceDistance > gObjHitsScalarZero[0])
-                                            ? hit->signedSurfaceDistance
-                                            : -hit->signedSurfaceDistance;
-                    hit->inverseDistance = gObjHitsScalarOne[0] / distanceMagnitude;
+                    distanceMagnitude =
+                        (hit->signedSurfaceDistance > 0.0f) ? hit->signedSurfaceDistance : -hit->signedSurfaceDistance;
+                    hit->inverseDistance = 1.0f / distanceMagnitude;
                     *outAccum = *outAccum + hit->inverseDistance;
                     if (hit->signedSurfaceDistance < (*outBest)->signedSurfaceDistance) {
                         *outBest = hit;
@@ -512,7 +535,7 @@ int ObjHits_CollectSkeletonHits3D(f32* point, f32 radius, ObjHitsSkeletonJointDa
 }
 
 int ObjHits_CalcSkeletonResponseXZ(f32* pos, f32 radius, GameObject* obj, ObjHitsSkeletonHit* hits,
-                                   ObjHitsSkeletonJointData* jointPoints, ObjHitsModelFileHeader* jointModel,
+                                   ModelJointWork* jointPoints, ModelFileHeader* unusedModelFile,
                                    ObjHitsSkeletonHit* bestHit, f32 t, f32 axial, f32* out) {
     float moveLen;
     float zf;
@@ -544,18 +567,18 @@ int ObjHits_CalcSkeletonResponseXZ(f32* pos, f32 radius, GameObject* obj, ObjHit
     projPos.x = pos[0];
     projPos.y = pos[1];
     projPos.z = pos[2];
-    move.x = move.x * t;
-    move.y = move.y * t;
-    move.z = move.z * t;
-    projPos.x = projPos.x - move.x;
-    projPos.y = projPos.y - move.y;
-    projPos.z = projPos.z - move.z;
-    pj.accum.x = gObjHitsScalarZero[0];
-    pj.accum.y = gObjHitsScalarZero[0];
-    pj.accum.z = gObjHitsScalarZero[0];
-    normAccum.x = gObjHitsScalarZero[0];
-    normAccum.y = gObjHitsScalarZero[0];
-    normAccum.z = gObjHitsScalarZero[0];
+    move.x *= t;
+    move.y *= t;
+    move.z *= t;
+    projPos.x -= move.x;
+    projPos.y -= move.y;
+    projPos.z -= move.z;
+    pj.accum.x = 0.0f;
+    pj.accum.y = 0.0f;
+    pj.accum.z = 0.0f;
+    normAccum.x = 0.0f;
+    normAccum.y = 0.0f;
+    normAccum.z = 0.0f;
     Vec3_Normalize(ObjHits_CalcTaperedCapsuleNormal(&projPos.x, bestHit->capsuleAxial, bestHit->pointA, bestHit->pointB,
                                                     jointPoints->jointRadii[bestHit->pointIndexA],
                                                     jointPoints->jointRadii[bestHit->pointIndexB],
@@ -567,37 +590,37 @@ int ObjHits_CalcSkeletonResponseXZ(f32* pos, f32 radius, GameObject* obj, ObjHit
             &projPos.x, radius, hits->capsuleAxial, hits->pointA, hits->pointB, jointPoints->jointRadii[idxA],
             jointPoints->jointRadii[hits->pointIndexB], jointPoints->jointLengths[idxA], pPtr);
         if (axial > zf) {
-            hits->inverseDistance = hits->inverseDistance / axial;
+            hits->inverseDistance /= axial;
         } else {
             hits->inverseDistance = zf;
         }
-        pb[0] = pb[0] * hits->inverseDistance;
-        pb[1] = pb[1] * hits->inverseDistance;
-        pb[2] = pb[2] * hits->inverseDistance;
-        pj.accum.x = pj.accum.x + pb[0];
-        pj.accum.y = pj.accum.y + pb[1];
-        pj.accum.z = pj.accum.z + pb[2];
+        pb[0] *= hits->inverseDistance;
+        pb[1] *= hits->inverseDistance;
+        pb[2] *= hits->inverseDistance;
+        pj.accum.x += pb[0];
+        pj.accum.y += pb[1];
+        pj.accum.z += pb[2];
         norm = ObjHits_CalcTaperedCapsuleNormal(
             pos, hits->capsuleAxial, hits->pointA, hits->pointB, jointPoints->jointRadii[hits->pointIndexA],
             jointPoints->jointRadii[hits->pointIndexB], jointPoints->jointLengths[hits->pointIndexA], normalOut);
         Vec3_Normalize(norm);
-        normAccum.x = normAccum.x + norm[0];
-        normAccum.y = normAccum.y + norm[1];
-        normAccum.z = normAccum.z + norm[2];
+        normAccum.x += norm[0];
+        normAccum.y += norm[1];
+        normAccum.z += norm[2];
     }
     Vec3_Normalize(&normAccum.x);
     diff.x = pj.accum.x - projPos.x;
-    diff.y = gObjHitsScalarZero[0];
+    diff.y = 0.0f;
     diff.z = pj.accum.z - projPos.z;
     axial = Vec3_Length(&diff.x);
     diff.x = pj.accum.x - pos[0];
-    diff.y = gObjHitsScalarZero[0];
+    diff.y = 0.0f;
     diff.z = pj.accum.z - pos[2];
     Vec3_Normalize(&move.x);
     if (moveLen > axial) {
         f32 responseSpan = 0.25f;
 
-        tdiff = gObjHitsScalarOne[0] - t;
+        tdiff = 1.0f - t;
         t = 0.75 + tdiff * responseSpan;
         move.x = move.x * (t * (moveLen - axial));
         move.y = move.y * (t * (moveLen - axial));
@@ -605,36 +628,36 @@ int ObjHits_CalcSkeletonResponseXZ(f32* pos, f32 radius, GameObject* obj, ObjHit
         Vec3_ReflectAgainstNormal(&normAccum.x, &move.x, rPtr = reflect);
     } else {
         rPtr = reflect;
-        rPtr[0] = gObjHitsScalarZero[0];
-        rPtr[1] = gObjHitsScalarZero[0];
-        rPtr[2] = gObjHitsScalarZero[0];
+        rPtr[0] = 0.0f;
+        rPtr[1] = 0.0f;
+        rPtr[2] = 0.0f;
     }
-    pj.accum.x = pj.accum.x + rPtr[0];
-    pj.accum.y = pj.accum.y + rPtr[1];
-    pj.accum.z = pj.accum.z + rPtr[2];
-    rPtr[0] = gObjHitsScalarZero[0];
-    rPtr[1] = gObjHitsScalarZero[0];
-    rPtr[2] = gObjHitsScalarZero[0];
+    pj.accum.x += rPtr[0];
+    pj.accum.y += rPtr[1];
+    pj.accum.z += rPtr[2];
+    rPtr[0] = 0.0f;
+    rPtr[1] = 0.0f;
+    rPtr[2] = 0.0f;
     hits = saved;
     for (; (idxA = hits->pointIndexA) != OBJHITS_SKELETON_HIT_SENTINEL; hits = hits + 1) {
         pb = ObjHits_ProjectPointToTaperedCapsuleXZ(
             aPtr, radius, hits->capsuleAxial, hits->pointA, hits->pointB, jointPoints->jointRadii[idxA],
             jointPoints->jointRadii[hits->pointIndexB], jointPoints->jointLengths[idxA], pPtr);
-        pb[0] = pb[0] * hits->inverseDistance;
-        pb[1] = pb[1] * hits->inverseDistance;
-        pb[2] = pb[2] * hits->inverseDistance;
-        rPtr[0] = rPtr[0] + pb[0];
-        rPtr[1] = rPtr[1] + pb[1];
-        rPtr[2] = rPtr[2] + pb[2];
+        pb[0] *= hits->inverseDistance;
+        pb[1] *= hits->inverseDistance;
+        pb[2] *= hits->inverseDistance;
+        rPtr[0] += pb[0];
+        rPtr[1] += pb[1];
+        rPtr[2] += pb[2];
     }
     *out = rPtr[0] - pos[0];
-    out[1] = gObjHitsScalarZero[0];
+    out[1] = 0.0f;
     out[2] = rPtr[2] - pos[2];
     return 1;
 }
 
 int ObjHits_CalcSkeletonResponse3D(f32* pos, f32 radius, GameObject* obj, ObjHitsSkeletonHit* hits,
-                                   ObjHitsSkeletonJointData* jointPoints, ObjHitsModelFileHeader* jointModel,
+                                   ModelJointWork* jointPoints, ModelFileHeader* unusedModelFile,
                                    ObjHitsSkeletonHit* bestHit, f32 t, f32 axial, f32* out) {
     float moveLen;
     float zf;
@@ -665,15 +688,15 @@ int ObjHits_CalcSkeletonResponse3D(f32* pos, f32 radius, GameObject* obj, ObjHit
     projPos.x = pos[0];
     projPos.y = pos[1];
     projPos.z = pos[2];
-    projPos.x = projPos.x - move.x;
-    projPos.y = projPos.y - move.y;
-    projPos.z = projPos.z - move.z;
-    pj.accum.x = gObjHitsScalarZero[0];
-    pj.accum.y = gObjHitsScalarZero[0];
-    pj.accum.z = gObjHitsScalarZero[0];
-    normAccum.x = gObjHitsScalarZero[0];
-    normAccum.y = gObjHitsScalarZero[0];
-    normAccum.z = gObjHitsScalarZero[0];
+    projPos.x -= move.x;
+    projPos.y -= move.y;
+    projPos.z -= move.z;
+    pj.accum.x = 0.0f;
+    pj.accum.y = 0.0f;
+    pj.accum.z = 0.0f;
+    normAccum.x = 0.0f;
+    normAccum.y = 0.0f;
+    normAccum.z = 0.0f;
     Vec3_Normalize(ObjHits_CalcTaperedCapsuleNormal(&projPos.x, bestHit->capsuleAxial, bestHit->pointA, bestHit->pointB,
                                                     jointPoints->jointRadii[bestHit->pointIndexA],
                                                     jointPoints->jointRadii[bestHit->pointIndexB],
@@ -685,23 +708,23 @@ int ObjHits_CalcSkeletonResponse3D(f32* pos, f32 radius, GameObject* obj, ObjHit
             &projPos.x, radius, hits->capsuleAxial, hits->pointA, hits->pointB, jointPoints->jointRadii[idxA],
             jointPoints->jointRadii[hits->pointIndexB], jointPoints->jointLengths[idxA], pPtr);
         if (axial > zf) {
-            hits->inverseDistance = hits->inverseDistance / axial;
+            hits->inverseDistance /= axial;
         } else {
             hits->inverseDistance = zf;
         }
-        pb[0] = pb[0] * hits->inverseDistance;
-        pb[1] = pb[1] * hits->inverseDistance;
-        pb[2] = pb[2] * hits->inverseDistance;
-        pj.accum.x = pj.accum.x + pb[0];
-        pj.accum.y = pj.accum.y + pb[1];
-        pj.accum.z = pj.accum.z + pb[2];
+        pb[0] *= hits->inverseDistance;
+        pb[1] *= hits->inverseDistance;
+        pb[2] *= hits->inverseDistance;
+        pj.accum.x += pb[0];
+        pj.accum.y += pb[1];
+        pj.accum.z += pb[2];
         norm = ObjHits_CalcTaperedCapsuleNormal(
             pos, hits->capsuleAxial, hits->pointA, hits->pointB, jointPoints->jointRadii[hits->pointIndexA],
             jointPoints->jointRadii[hits->pointIndexB], jointPoints->jointLengths[hits->pointIndexA], normalOut);
         Vec3_Normalize(norm);
-        normAccum.x = normAccum.x + norm[0];
-        normAccum.y = normAccum.y + norm[1];
-        normAccum.z = normAccum.z + norm[2];
+        normAccum.x += norm[0];
+        normAccum.y += norm[1];
+        normAccum.z += norm[2];
     }
     Vec3_Normalize(&normAccum.x);
     diff.x = pj.accum.x - projPos.x;
@@ -713,33 +736,33 @@ int ObjHits_CalcSkeletonResponse3D(f32* pos, f32 radius, GameObject* obj, ObjHit
     diff.z = pj.accum.z - pos[2];
     Vec3_Normalize(&move.x);
     if (moveLen > axial) {
-        move.x = move.x * (moveLen - axial);
-        move.y = move.y * (moveLen - axial);
-        move.z = move.z * (moveLen - axial);
+        move.x *= (moveLen - axial);
+        move.y *= (moveLen - axial);
+        move.z *= (moveLen - axial);
         Vec3_ReflectAgainstNormal(&normAccum.x, &move.x, rPtr = reflect);
     } else {
         rPtr = reflect;
-        rPtr[0] = gObjHitsScalarZero[0];
-        rPtr[1] = gObjHitsScalarZero[0];
-        rPtr[2] = gObjHitsScalarZero[0];
+        rPtr[0] = 0.0f;
+        rPtr[1] = 0.0f;
+        rPtr[2] = 0.0f;
     }
-    pj.accum.x = pj.accum.x + rPtr[0];
-    pj.accum.y = pj.accum.y + rPtr[1];
-    pj.accum.z = pj.accum.z + rPtr[2];
-    rPtr[0] = gObjHitsScalarZero[0];
-    rPtr[1] = gObjHitsScalarZero[0];
-    rPtr[2] = gObjHitsScalarZero[0];
+    pj.accum.x += rPtr[0];
+    pj.accum.y += rPtr[1];
+    pj.accum.z += rPtr[2];
+    rPtr[0] = 0.0f;
+    rPtr[1] = 0.0f;
+    rPtr[2] = 0.0f;
     hits = saved;
     for (; (idxA = hits->pointIndexA) != OBJHITS_SKELETON_HIT_SENTINEL; hits = hits + 1) {
         pb = ObjHits_ProjectPointToTaperedCapsule3D(
             aPtr, radius, hits->capsuleAxial, hits->pointA, hits->pointB, jointPoints->jointRadii[idxA],
             jointPoints->jointRadii[hits->pointIndexB], jointPoints->jointLengths[idxA], pPtr);
-        pb[0] = pb[0] * hits->inverseDistance;
-        pb[1] = pb[1] * hits->inverseDistance;
-        pb[2] = pb[2] * hits->inverseDistance;
-        rPtr[0] = rPtr[0] + pb[0];
-        rPtr[1] = rPtr[1] + pb[1];
-        rPtr[2] = rPtr[2] + pb[2];
+        pb[0] *= hits->inverseDistance;
+        pb[1] *= hits->inverseDistance;
+        pb[2] *= hits->inverseDistance;
+        rPtr[0] += pb[0];
+        rPtr[1] += pb[1];
+        rPtr[2] += pb[2];
     }
     *out = rPtr[0] - pos[0];
     out[1] = rPtr[1] - pos[1];
@@ -754,19 +777,19 @@ float* ObjHits_ProjectPointToTaperedCapsuleXZ(float* point, float pointRadius, f
     float axisDir[3];
     float surfacePoint[3];
 
-    zero = gObjHitsScalarZero[0];
+    zero = 0.0f;
     if (axial < zero) {
         out[0] = point[0] - base[0];
         out[1] = zero;
         out[2] = point[2] - base[2];
         Vec3_Normalize(out);
-        pointRadius = pointRadius + baseRadius;
-        out[0] = out[0] * pointRadius;
-        out[1] = out[1] * pointRadius;
-        out[2] = out[2] * pointRadius;
-        out[0] = out[0] + base[0];
-        out[1] = out[1] + base[1];
-        out[2] = out[2] + base[2];
+        pointRadius += baseRadius;
+        out[0] *= pointRadius;
+        out[1] *= pointRadius;
+        out[2] *= pointRadius;
+        out[0] += base[0];
+        out[1] += base[1];
+        out[2] += base[2];
         return out;
     }
     if (axial > length) {
@@ -774,35 +797,35 @@ float* ObjHits_ProjectPointToTaperedCapsuleXZ(float* point, float pointRadius, f
         out[1] = zero;
         out[2] = point[2] - tip[2];
         Vec3_Normalize(out);
-        pointRadius = pointRadius + tipRadius;
-        out[0] = out[0] * pointRadius;
-        out[1] = out[1] * pointRadius;
-        out[2] = out[2] * pointRadius;
-        out[0] = out[0] + tip[0];
-        out[1] = out[1] + tip[1];
-        out[2] = out[2] + tip[2];
+        pointRadius += tipRadius;
+        out[0] *= pointRadius;
+        out[1] *= pointRadius;
+        out[2] *= pointRadius;
+        out[0] += tip[0];
+        out[1] += tip[1];
+        out[2] += tip[2];
         return out;
     }
     axisDir[0] = tip[0] - base[0];
     axisDir[1] = tip[1] - base[1];
     axisDir[2] = tip[2] - base[2];
-    invLength = gObjHitsScalarOne[0] / length;
-    axisDir[0] = axisDir[0] * invLength;
-    axisDir[1] = axisDir[1] * invLength;
-    axisDir[2] = axisDir[2] * invLength;
+    invLength = 1.0f / length;
+    axisDir[0] *= invLength;
+    axisDir[1] *= invLength;
+    axisDir[2] *= invLength;
     Vec3_ScaleAdd(base, axisDir, axial, surfacePoint);
     out[0] = point[0] - surfacePoint[0];
-    out[1] = gObjHitsScalarZero[0];
+    out[1] = 0.0f;
     out[2] = point[2] - surfacePoint[2];
     Vec3_Normalize(out);
     invLength = (tipRadius - baseRadius) * (axial / length);
     pointRadius = invLength + (baseRadius + pointRadius);
-    out[0] = out[0] * pointRadius;
-    out[1] = out[1] * pointRadius;
-    out[2] = out[2] * pointRadius;
-    out[0] = out[0] + surfacePoint[0];
-    out[1] = out[1] + surfacePoint[1];
-    out[2] = out[2] + surfacePoint[2];
+    out[0] *= pointRadius;
+    out[1] *= pointRadius;
+    out[2] *= pointRadius;
+    out[0] += surfacePoint[0];
+    out[1] += surfacePoint[1];
+    out[2] += surfacePoint[2];
     return out;
 }
 
@@ -812,18 +835,18 @@ float* ObjHits_ProjectPointToTaperedCapsule3D(float* point, float pointRadius, f
     float axisDir[3];
     float surfacePoint[3];
 
-    if (axial < gObjHitsScalarZero[0]) {
+    if (axial < 0.0f) {
         out[0] = point[0] - base[0];
         out[1] = point[1] - base[1];
         out[2] = point[2] - base[2];
         Vec3_Normalize(out);
-        pointRadius = pointRadius + baseRadius;
-        out[0] = out[0] * pointRadius;
-        out[1] = out[1] * pointRadius;
-        out[2] = out[2] * pointRadius;
-        out[0] = out[0] + base[0];
-        out[1] = out[1] + base[1];
-        out[2] = out[2] + base[2];
+        pointRadius += baseRadius;
+        out[0] *= pointRadius;
+        out[1] *= pointRadius;
+        out[2] *= pointRadius;
+        out[0] += base[0];
+        out[1] += base[1];
+        out[2] += base[2];
         return out;
     }
     if (axial > length) {
@@ -831,22 +854,22 @@ float* ObjHits_ProjectPointToTaperedCapsule3D(float* point, float pointRadius, f
         out[1] = point[1] - tip[1];
         out[2] = point[2] - tip[2];
         Vec3_Normalize(out);
-        pointRadius = pointRadius + tipRadius;
-        out[0] = out[0] * pointRadius;
-        out[1] = out[1] * pointRadius;
-        out[2] = out[2] * pointRadius;
-        out[0] = out[0] + tip[0];
-        out[1] = out[1] + tip[1];
-        out[2] = out[2] + tip[2];
+        pointRadius += tipRadius;
+        out[0] *= pointRadius;
+        out[1] *= pointRadius;
+        out[2] *= pointRadius;
+        out[0] += tip[0];
+        out[1] += tip[1];
+        out[2] += tip[2];
         return out;
     }
     axisDir[0] = tip[0] - base[0];
     axisDir[1] = tip[1] - base[1];
     axisDir[2] = tip[2] - base[2];
-    invLength = gObjHitsScalarOne[0] / length;
-    axisDir[0] = axisDir[0] * invLength;
-    axisDir[1] = axisDir[1] * invLength;
-    axisDir[2] = axisDir[2] * invLength;
+    invLength = 1.0f / length;
+    axisDir[0] *= invLength;
+    axisDir[1] *= invLength;
+    axisDir[2] *= invLength;
     Vec3_ScaleAdd(base, axisDir, axial, surfacePoint);
     out[0] = point[0] - surfacePoint[0];
     out[1] = point[1] - surfacePoint[1];
@@ -854,12 +877,12 @@ float* ObjHits_ProjectPointToTaperedCapsule3D(float* point, float pointRadius, f
     Vec3_Normalize(out);
     invLength = (tipRadius - baseRadius) * (axial / length);
     pointRadius = invLength + (baseRadius + pointRadius);
-    out[0] = out[0] * pointRadius;
-    out[1] = out[1] * pointRadius;
-    out[2] = out[2] * pointRadius;
-    out[0] = out[0] + surfacePoint[0];
-    out[1] = out[1] + surfacePoint[1];
-    out[2] = out[2] + surfacePoint[2];
+    out[0] *= pointRadius;
+    out[1] *= pointRadius;
+    out[2] *= pointRadius;
+    out[0] += surfacePoint[0];
+    out[1] += surfacePoint[1];
+    out[2] += surfacePoint[2];
     return out;
 }
 
@@ -874,7 +897,7 @@ float* ObjHits_CalcTaperedCapsuleNormal(float* point, float axial, float* base, 
     float cross[3];
     float surface[3];
 
-    if (axial <= gObjHitsScalarZero[0]) {
+    if (axial <= 0.0f) {
         *out = *point - *tip;
         out[1] = point[1] - tip[1];
         out[2] = point[2] - tip[2];
@@ -899,21 +922,21 @@ float* ObjHits_CalcTaperedCapsuleNormal(float* point, float axial, float* base, 
         normal[1] = point[1] - surface[1];
         normal[2] = point[2] - surface[2];
         Vec3_Normalize(normal);
-        if (radiusDelta == gObjHitsScalarZero[0]) {
+        if (!radiusDelta) {
             out[0] = normal[0];
             out[1] = normal[1];
             out[2] = normal[2];
             return out;
         } else {
-            axisDir[0] = axisDir[0] * axial;
-            axisDir[1] = axisDir[1] * axial;
-            axisDir[2] = axisDir[2] * axial;
+            axisDir[0] *= axial;
+            axisDir[1] *= axial;
+            axisDir[2] *= axial;
             Vec3_ScaleAdd(axisDir, normal, radiusOffset, blended);
             Vec3_Normalize(blended);
-            axisDir[0] = axisDir[0] * (gObjHitsScalarOne[0] / axial);
-            invAxial = gObjHitsScalarOne[0] / axial;
-            axisDir[1] = axisDir[1] * invAxial;
-            axisDir[2] = axisDir[2] * invAxial;
+            axisDir[0] *= (1.0f / axial);
+            invAxial = 1.0f / axial;
+            axisDir[1] *= invAxial;
+            axisDir[2] *= invAxial;
             Vec3_Cross(normal, axisDir, cross);
             Vec3_Normalize(cross);
             Vec3_Cross(cross, blended, out);
@@ -941,7 +964,7 @@ int ObjHits_TestTaperedCapsuleXZ(float* point, float pointRadius, float baseRadi
         *sumR = radiusSum;
         return *dist2 <= radiusSum * radiusSum;
     }
-    if (*axial < gObjHitsScalarZero[0]) {
+    if (*axial < 0.0f) {
         *dist2 = deltaX * deltaX + deltaZ * deltaZ;
         radiusSum = pointRadius + baseRadius;
         *sumR = radiusSum;
@@ -975,7 +998,7 @@ int ObjHits_TestTaperedCapsule3D(float* point, float pointRadius, float baseRadi
         *sumR = radiusSum;
         return *dist2 <= radiusSum * radiusSum;
     }
-    if (*axial < gObjHitsScalarZero[0]) {
+    if (*axial < 0.0f) {
         *dist2 = deltaZ * deltaZ + (deltaX * deltaX + deltaY * deltaY);
         radiusSum = pointRadius + baseRadius;
         *sumR = radiusSum;
@@ -1030,61 +1053,57 @@ void ObjHits_TickPriorityHitCooldowns(void) {
         if (workSlot->active != 0) {
             workSlot->active--;
         }
-        slotOffset = slotOffset + OBJHITS_PRIORITY_WORK_SLOT_SIZE;
+        slotOffset += OBJHITS_PRIORITY_WORK_SLOT_SIZE;
         slotIndex++;
     } while (slotIndex < OBJHITS_PRIORITY_WORK_SLOT_COUNT);
     gObjHitsPriorityHitTickDelta = timeDelta;
     return;
 }
 
-void ObjHitbox_UpdateRotatedBounds(ObjHitbox* hitbox, int advanceMatrix) {
-    GameObject* obj;
-    ObjHitboxDef* def;
+void ObjHitbox_UpdateRotatedBounds(ObjAnimComponent* objAnim, int advanceMatrix) {
     ObjHitboxTransformState* transformState;
     float* matrixBase;
     int matrixFloatOffset;
     MatrixTransform xform;
 
-    obj = (GameObject*)hitbox;
-    def = (ObjHitboxDef*)obj->anim.hitReactState;
-    transformState = obj->anim.hitboxTransformState;
+    transformState = objAnim->hitboxTransformState;
     if (transformState != 0) {
         if (advanceMatrix != 0) {
             transformState->activeMatrixIndex = (transformState->activeMatrixIndex + 1) & 1;
         }
         matrixFloatOffset = transformState->activeMatrixIndex * OBJHITBOX_STATE_MATRIX_FLOAT_COUNT;
         matrixBase = (float*)transformState->matrices + matrixFloatOffset;
-        xform.rotX = -obj->anim.rotX;
-        if ((def->flags & OBJHITBOX_DEF_CLAMP_Y) != 0) {
+        xform.rotX = -objAnim->rotX;
+        if ((ObjAnim_GetPriorityHitState(objAnim)->flags & OBJHITBOX_DEF_CLAMP_Y) != 0) {
             xform.rotY = 0;
         } else {
-            xform.rotY = -obj->anim.rotY;
+            xform.rotY = -objAnim->rotY;
         }
-        if ((def->flags & OBJHITBOX_DEF_CLAMP_Z) != 0) {
+        if ((ObjAnim_GetPriorityHitState(objAnim)->flags & OBJHITBOX_DEF_CLAMP_Z) != 0) {
             xform.rotZ = 0;
         } else {
-            xform.rotZ = -obj->anim.rotZ;
+            xform.rotZ = -objAnim->rotZ;
         }
-        xform.scale = gObjHitsScalarOne[0];
-        xform.x = -obj->anim.worldPosX;
-        xform.y = -obj->anim.worldPosY;
-        xform.z = -obj->anim.worldPosZ;
+        xform.scale = 1.0f;
+        xform.x = -objAnim->worldPosX;
+        xform.y = -objAnim->worldPosY;
+        xform.z = -objAnim->worldPosZ;
         mtxRotateByVec3s(matrixBase, &xform);
-        xform.rotX = obj->anim.rotX;
-        if ((def->flags & OBJHITBOX_DEF_CLAMP_Y) != 0) {
+        xform.rotX = objAnim->rotX;
+        if ((ObjAnim_GetPriorityHitState(objAnim)->flags & OBJHITBOX_DEF_CLAMP_Y) != 0) {
             xform.rotY = 0;
         } else {
-            xform.rotY = obj->anim.rotY;
+            xform.rotY = objAnim->rotY;
         }
-        if ((def->flags & OBJHITBOX_DEF_CLAMP_Z) != 0) {
+        if ((ObjAnim_GetPriorityHitState(objAnim)->flags & OBJHITBOX_DEF_CLAMP_Z) != 0) {
             xform.rotZ = 0;
         } else {
-            xform.rotZ = obj->anim.rotZ;
+            xform.rotZ = objAnim->rotZ;
         }
-        xform.scale = gObjHitsScalarOne[0];
-        xform.x = obj->anim.worldPosX;
-        xform.y = obj->anim.worldPosY;
-        xform.z = obj->anim.worldPosZ;
+        xform.scale = 1.0f;
+        xform.x = objAnim->worldPosX;
+        xform.y = objAnim->worldPosY;
+        xform.z = objAnim->worldPosZ;
         matrixFloatOffset = (transformState->activeMatrixIndex + 2) * OBJHITBOX_STATE_MATRIX_FLOAT_COUNT;
         setMatrixFromObjectPos((float*)transformState->matrices + matrixFloatOffset, &xform);
         if (transformState->resetFrames != 0) {
@@ -1094,55 +1113,57 @@ void ObjHitbox_UpdateRotatedBounds(ObjHitbox* hitbox, int advanceMatrix) {
     return;
 }
 
-int ObjHits_CheckHitVolumes(GameObject* objA, GameObject* objB, GameObject* srcObj, char checkA, char checkB, u32 mask,
-                            u32 volMask) {
-    ObjHitsContactScratchEntry* contact;
-    int countA;
-    int countB;
-    ObjHitsPriorityState* stateA;
-    int idxA;
-    ObjHitsContactScratchEntry* cw;
-    char modeB;
-    float* sphB;
-    float* curSphA;
-    float* curDefA;
-    float* spheresA;
-    float* spheresB;
-    float* defA;
-    ObjHitsModelHitVolume* volA;
-    ObjHitsModelHitVolume* volB;
-    ObjHitsPriorityState* stateSrc;
-    s64 volBits;
-    ObjHitsContactScratchEntry* contactBase;
-    int count;
-    char modeA;
-    char miss;
-    s64 maskB;
-    ObjHitsModelHitVolume* vol;
-    float* pb2;
-    ObjHitsModelBank* modelBank;
-    ObjHitsModelFileHeader* modelFile;
-    s64 maskA;
-    ObjHitsContactScratchEntry* cr;
-    int result;
-    s64 bitA;
-    s64 bitB;
+int ObjHits_CheckHitVolumes(GameObject* objA, GameObject* objB, GameObject* srcObj, char recordHits, char applyResponse,
+                            u32 hitMask, u32 sweepMask) {
+    ObjModelHitSphere* sphereB;
+    char isCapsuleB;
+    ObjHitsContactScratchEntry* writeContact;
+    ModelFileHeader* modelFile;
+    ObjHitsContactScratchEntry* nextContact;
     int i;
-    int j;
-    int k;
-    int hit;
-    ObjHitsPriorityState* stateB;
-    ObjHitsPriorityState* react;
-    u32 linkA;
-    u32 linkB;
+    int idxA;
+    ModelHitSphereDef* volumeDef;
     u16 link;
+    int maskIndexA;
+    int hit;
+    s64 bitA;
+    int j;
+    u32 linkA;
+    int contactCount;
+    ObjHitsContactScratchEntry* readContact;
+    int maskIndexB;
+    char isCapsuleA;
+    char skipSweep;
+    ObjModelHitSphere* contactSphereB;
+    ObjHitsPriorityState* stateA;
+    ObjHitsPriorityState* stateB;
+    s64 maskA;
+    u32 linkB;
+    int k;
+    s64 maskB;
+    int sphereCountA;
+    int sphereCountB;
+    ObjModelHitSphere* sphereA;
+    ObjModelHitSphere* previousSphereA;
+    ObjModelHitSphere* activeSpheresA;
+    ObjModelHitSphere* activeSpheresB;
+    ObjModelHitSphere* previousSpheresA;
+    ModelHitSphereDef* volumeDefsA;
+    ModelHitSphereDef* volumeDefsB;
+    ObjHitsPriorityState* stateSrc;
+    s64 sweepSphereMask;
+    ObjHitsContactScratchEntry* contactBase;
+    ObjModel* model;
+    int result;
+    s64 bitB;
+    ObjHitsPriorityState* react;
     float radiusA;
     float radiusB;
     float dxs;
     float dys;
     float dzs;
     float dsq;
-    float radA2;
+    float sphereRadiusA;
     float xA;
     float yA;
     float zA;
@@ -1173,10 +1194,10 @@ int ObjHits_CheckHitVolumes(GameObject* objA, GameObject* objB, GameObject* srcO
     float bestZ;
     float bestDepth;
     float invLenSq;
-    float defs[8];
-    float sphs[8];
-    u8 volB0[24];
-    u8 volA0[24];
+    ObjModelHitSphere fallbackPreviousSpheres[2];
+    ObjModelHitSphere fallbackSpheres[2];
+    ModelHitSphereDef fallbackVolumeDefB;
+    ModelHitSphereDef fallbackVolumeDefA;
 
     result = 0;
     stateA = (ObjHitsPriorityState*)(&objA->anim)->hitReactState;
@@ -1190,16 +1211,16 @@ int ObjHits_CheckHitVolumes(GameObject* objA, GameObject* objB, GameObject* srcO
         (*(s8*)&stateB->resetHitboxMode != 0 || stateB->activeHitboxMode != 0)) {
         return 0;
     }
-    modeA = 0;
-    modeB = 0;
-    if ((checkA != 0 && (stateA->secondaryShapeFlags & OBJHITS_SHAPE_MODEL_HIT_VOLUMES) != 0) ||
-        (checkB != 0 && stateA->shapeFlags == OBJHITS_SHAPE_MODEL_HIT_VOLUMES)) {
-        modelBank = ObjHits_GetActiveModel(objA);
-        modelFile = modelBank->file;
-        countA = modelFile->hitVolumeCount;
-        spheresA = modelBank->activeHitVolumeSpheres;
-        defA = modelBank->hitVolumeSphereBuffers[((modelBank->bufferFlags >> 2) & 1) ^ 1];
-        volA = (ObjHitsModelHitVolume*)modelFile->hitVolumes;
+    isCapsuleA = 0;
+    isCapsuleB = 0;
+    if ((recordHits != 0 && (stateA->secondaryShapeFlags & OBJHITS_SHAPE_MODEL_HIT_VOLUMES) != 0) ||
+        (applyResponse != 0 && stateA->shapeFlags == OBJHITS_SHAPE_MODEL_HIT_VOLUMES)) {
+        model = ObjHits_GetActiveModel(objA);
+        modelFile = model->file;
+        sphereCountA = modelFile->hitVolumeCount;
+        activeSpheresA = (ObjModelHitSphere*)model->activeHitVolumeSpheres;
+        previousSpheresA = (ObjModelHitSphere*)model->hitVolumeSphereBuffers[((model->bufferFlags >> 2) & 1) ^ 1];
+        volumeDefsA = (ModelHitSphereDef*)modelFile->hitVolumes;
         if (srcObj != objA) {
             radiusA = stateSrc->secondaryRadiusXZ;
         } else {
@@ -1209,58 +1230,58 @@ int ObjHits_CheckHitVolumes(GameObject* objA, GameObject* objB, GameObject* srcO
             return 0;
         }
     } else {
-        countA = 1;
-        spheresA = sphs;
-        defA = defs;
-        volA = (ObjHitsModelHitVolume*)volA0;
+        sphereCountA = 1;
+        activeSpheresA = fallbackSpheres;
+        previousSpheresA = fallbackPreviousSpheres;
+        volumeDefsA = &fallbackVolumeDefA;
         if (stateA->secondaryShapeFlags & OBJHITS_SHAPE_CAPSULE) {
-            modeA = 1;
+            isCapsuleA = 1;
         }
         radiusA = stateA->secondaryRadius;
-        sphs[0] = radiusA;
-        sphs[1] = objA->anim.worldPosX - playerMapOffsetX;
-        sphs[2] = objA->anim.worldPosY;
-        sphs[3] = objA->anim.worldPosZ - playerMapOffsetZ;
-        defs[0] = radiusA;
-        defs[1] = stateA->worldPosX - playerMapOffsetX;
-        defs[2] = stateA->worldPosY;
-        defs[3] = stateA->worldPosZ - playerMapOffsetZ;
-        volA->sphereIndex = 0;
-        volA->maskBit = 0;
-        volA->linkedSpheres = 0;
+        fallbackSpheres[0].radius = radiusA;
+        fallbackSpheres[0].pos[0] = objA->anim.worldPosX - playerMapOffsetX;
+        fallbackSpheres[0].pos[1] = objA->anim.worldPosY;
+        fallbackSpheres[0].pos[2] = objA->anim.worldPosZ - playerMapOffsetZ;
+        fallbackPreviousSpheres[0].radius = radiusA;
+        fallbackPreviousSpheres[0].pos[0] = stateA->worldPosX - playerMapOffsetX;
+        fallbackPreviousSpheres[0].pos[1] = stateA->worldPosY;
+        fallbackPreviousSpheres[0].pos[2] = stateA->worldPosZ - playerMapOffsetZ;
+        volumeDefsA->sphereIndex = 0;
+        volumeDefsA->maskBit = 0;
+        volumeDefsA->linkedSpheres = 0;
     }
-    if ((checkA != 0 && (stateB->secondaryShapeFlags & OBJHITS_SHAPE_MODEL_HIT_VOLUMES) != 0) ||
-        (checkB != 0 && stateB->shapeFlags == OBJHITS_SHAPE_MODEL_HIT_VOLUMES)) {
-        modelBank = ObjHits_GetActiveModel(objB);
-        modelFile = modelBank->file;
-        countB = modelFile->hitVolumeCount;
-        spheresB = modelBank->activeHitVolumeSpheres;
-        volB = (ObjHitsModelHitVolume*)modelFile->hitVolumes;
+    if ((recordHits != 0 && (stateB->secondaryShapeFlags & OBJHITS_SHAPE_MODEL_HIT_VOLUMES) != 0) ||
+        (applyResponse != 0 && stateB->shapeFlags == OBJHITS_SHAPE_MODEL_HIT_VOLUMES)) {
+        model = ObjHits_GetActiveModel(objB);
+        modelFile = model->file;
+        sphereCountB = modelFile->hitVolumeCount;
+        activeSpheresB = (ObjModelHitSphere*)model->activeHitVolumeSpheres;
+        volumeDefsB = (ModelHitSphereDef*)modelFile->hitVolumes;
         radiusB = stateB->secondaryRadiusXZ;
         if ((objB->anim.flags & OBJANIM_FLAG_HIDDEN) != 0) {
             return 0;
         }
     } else {
-        countB = 1;
-        spheresB = &sphs[4];
-        volB = (ObjHitsModelHitVolume*)volB0;
+        sphereCountB = 1;
+        activeSpheresB = &fallbackSpheres[1];
+        volumeDefsB = &fallbackVolumeDefB;
         if (stateB->secondaryShapeFlags & OBJHITS_SHAPE_CAPSULE) {
-            modeB = 1;
+            isCapsuleB = 1;
         }
         radiusB = stateB->secondaryRadius;
-        sphs[4] = radiusB;
-        sphs[5] = objB->anim.worldPosX - playerMapOffsetX;
-        sphs[6] = objB->anim.worldPosY;
-        sphs[7] = objB->anim.worldPosZ - playerMapOffsetZ;
-        defs[4] = sphs[0];
-        defs[5] = stateA->worldPosX - playerMapOffsetX;
-        defs[6] = stateA->worldPosY;
-        defs[7] = stateA->worldPosZ - playerMapOffsetZ;
-        volB->sphereIndex = 0;
-        volB->maskBit = 0;
-        volB->linkedSpheres = 0;
+        fallbackSpheres[1].radius = radiusB;
+        fallbackSpheres[1].pos[0] = objB->anim.worldPosX - playerMapOffsetX;
+        fallbackSpheres[1].pos[1] = objB->anim.worldPosY;
+        fallbackSpheres[1].pos[2] = objB->anim.worldPosZ - playerMapOffsetZ;
+        fallbackPreviousSpheres[1].radius = fallbackSpheres[0].radius;
+        fallbackPreviousSpheres[1].pos[0] = stateA->worldPosX - playerMapOffsetX;
+        fallbackPreviousSpheres[1].pos[1] = stateA->worldPosY;
+        fallbackPreviousSpheres[1].pos[2] = stateA->worldPosZ - playerMapOffsetZ;
+        volumeDefsB->sphereIndex = 0;
+        volumeDefsB->maskBit = 0;
+        volumeDefsB->linkedSpheres = 0;
     }
-    if (countA > 64 || countB > 64) {
+    if (sphereCountA > 64 || sphereCountB > 64) {
         debugPrintf(sObjHitsTooManyHitSpheresWarning);
     }
     dxs = objA->anim.worldPosX - objB->anim.worldPosX;
@@ -1272,107 +1293,107 @@ int ObjHits_CheckHitVolumes(GameObject* objA, GameObject* objB, GameObject* srcO
     }
     maskA = 0;
     maskB = 0;
-    volBits = 0;
-    i = 0;
-    vol = volA;
-    for (; i < countA; i++) {
-        if (i == vol->sphereIndex) {
-            if ((mask & 1 << vol->maskBit) != 0) {
-                maskA |= 1 << i;
+    sweepSphereMask = 0;
+    maskIndexA = 0;
+    volumeDef = volumeDefsA;
+    for (; maskIndexA < sphereCountA; maskIndexA++) {
+        if (maskIndexA == volumeDef->sphereIndex) {
+            if ((hitMask & 1 << volumeDef->maskBit) != 0) {
+                maskA |= 1 << maskIndexA;
             }
-            if ((volMask & 1 << vol->maskBit) != 0) {
-                volBits |= 1 << i;
+            if ((sweepMask & 1 << volumeDef->maskBit) != 0) {
+                sweepSphereMask |= 1 << maskIndexA;
             }
         }
-        vol++;
+        volumeDef++;
     }
-    j = 0;
-    vol = volB;
-    for (; j < countB; j++) {
-        if (j == vol->sphereIndex) {
-            maskB |= 1 << j;
+    maskIndexB = 0;
+    volumeDef = volumeDefsB;
+    for (; maskIndexB < sphereCountB; maskIndexB++) {
+        if (maskIndexB == volumeDef->sphereIndex) {
+            maskB |= 1 << maskIndexB;
         }
-        vol++;
+        volumeDef++;
     }
     contactBase = gObjHitsContactScratch;
     bestDepth = -1.0f;
-    count = 1;
-    while (count != 0) {
-        count = 0;
+    contactCount = 1;
+    while (contactCount != 0) {
+        contactCount = 0;
         i = 0;
-        curSphA = spheresA;
-        curDefA = defA;
-        contact = contactBase;
-        for (; i < countA; i++) {
+        sphereA = activeSpheresA;
+        previousSphereA = previousSpheresA;
+        nextContact = contactBase;
+        for (; i < sphereCountA; i++) {
             bitA = 1 << i;
             if ((maskA & bitA) != 0) {
-                radA2 = curSphA[0];
-                xA = curSphA[1];
-                yA = curSphA[2];
-                zA = curSphA[3];
-                miss = 1;
-                if ((volBits & bitA) != 0) {
-                    miss = 0;
+                sphereRadiusA = sphereA->radius;
+                xA = sphereA->pos[0];
+                yA = sphereA->pos[1];
+                zA = sphereA->pos[2];
+                skipSweep = 1;
+                if ((sweepSphereMask & bitA) != 0) {
+                    skipSweep = 0;
                 }
-                if (miss == 0) {
-                    dax = curDefA[1];
-                    day = curDefA[2];
-                    daz = curDefA[3];
+                if (skipSweep == 0) {
+                    dax = previousSphereA->pos[0];
+                    day = previousSphereA->pos[1];
+                    daz = previousSphereA->pos[2];
                     ax = xA - dax;
                     ay = yA - day;
                     az = zA - daz;
                     lenSq = az * az + (ax * ax + (ay * ay));
-                    if (lenSq > gObjHitsScalarZero[0]) {
-                        invLenSq = gObjHitsScalarOne[0] / lenSq;
+                    if (lenSq > 0.0f) {
+                        invLenSq = 1.0f / lenSq;
                     } else {
-                        miss = 1;
+                        skipSweep = 1;
                     }
                 }
                 j = 0;
-                sphB = spheresB;
-                cw = contact;
-                minA = yA - radA2;
-                maxA = yA + radA2;
-                for (; j < countB; j++) {
+                sphereB = activeSpheresB;
+                writeContact = nextContact;
+                minA = yA - sphereRadiusA;
+                maxA = yA + sphereRadiusA;
+                for (; j < sphereCountB; j++) {
                     bitB = 1 << j;
                     if ((maskB & bitB) != 0) {
                         hit = 0;
-                        if ((i == 0 && modeA != 0) || (j == 0 && modeB != 0)) {
-                            if (modeA != 0) {
+                        if ((i == 0 && isCapsuleA != 0) || (j == 0 && isCapsuleB != 0)) {
+                            if (isCapsuleA != 0) {
                                 lo = yA + stateA->secondaryCapsuleOffsetA;
                                 hi = yA + stateA->secondaryCapsuleOffsetB;
-                                blo = sphB[2] - sphB[0];
-                                bhi = sphB[2] + sphB[0];
+                                blo = sphereB->pos[1] - sphereB->radius;
+                                bhi = sphereB->pos[1] + sphereB->radius;
                             } else {
                                 lo = minA;
                                 hi = maxA;
-                                blo = stateB->secondaryCapsuleOffsetA + sphB[2];
-                                bhi = stateB->secondaryCapsuleOffsetB + sphB[2];
+                                blo = stateB->secondaryCapsuleOffsetA + sphereB->pos[1];
+                                bhi = stateB->secondaryCapsuleOffsetB + sphereB->pos[1];
                             }
                             if ((!(blo < lo) || !(bhi < lo)) && (!(blo > hi) || !(bhi > hi))) {
-                                sumSq = radA2 + sphB[0];
-                                sumSq = sumSq * sumSq;
-                                dxs = xA - sphB[1];
+                                sumSq = sphereRadiusA + sphereB->radius;
+                                sumSq *= sumSq;
+                                dxs = xA - sphereB->pos[0];
                                 dsq = dxs * dxs;
                                 if (dsq < sumSq) {
-                                    dzs = zA - sphB[3];
+                                    dzs = zA - sphereB->pos[2];
                                     dsq = dzs * dzs + dsq;
                                     if (dsq < sumSq) {
-                                        dys = gObjHitsScalarZero[0];
+                                        dys = 0.0f;
                                         hit = 1;
                                     }
                                 }
                             }
                         } else {
-                            sumSq = (radA2 + sphB[0]) * (radA2 + sphB[0]);
-                            if (miss != 0) {
-                                dxs = xA - sphB[1];
+                            sumSq = (sphereRadiusA + sphereB->radius) * (sphereRadiusA + sphereB->radius);
+                            if (skipSweep != 0) {
+                                dxs = xA - sphereB->pos[0];
                                 dsq = dxs * dxs;
                                 if (dsq < sumSq) {
-                                    dys = yA - sphB[2];
+                                    dys = yA - sphereB->pos[1];
                                     dsq = dys * dys + dsq;
                                     if (dsq < sumSq) {
-                                        dzs = zA - sphB[3];
+                                        dzs = zA - sphereB->pos[2];
                                         dsq = dzs * dzs + dsq;
                                         if (dsq < sumSq) {
                                             hit = 1;
@@ -1380,16 +1401,16 @@ int ObjHits_CheckHitVolumes(GameObject* objA, GameObject* objB, GameObject* srcO
                                     }
                                 }
                             } else {
-                                cx = dax - sphB[1];
-                                cy = day - sphB[2];
-                                cz = daz - sphB[3];
+                                cx = dax - sphereB->pos[0];
+                                cy = day - sphereB->pos[1];
+                                cz = daz - sphereB->pos[2];
                                 cc = (cz * cz + (cx * cx + (cy * cy))) - sumSq;
                                 bb = cz * az + (cx * ax + (cy * ay));
-                                if (!(bb > gObjHitsScalarZero[0]) || !(cc > gObjHitsScalarZero[0])) {
+                                if (!(bb > 0.0f) || !(cc > 0.0f)) {
                                     disc = bb * bb - lenSq * cc;
-                                    if (disc >= *(f32*)&gObjHitsScalarZero[0]) {
+                                    if (disc >= 0.0f) {
                                         q = lenSq + bb;
-                                        if (q >= *(f32*)&gObjHitsScalarZero[0] || q * q <= disc) {
+                                        if (q >= 0.0f || q * q <= disc) {
                                             hit = 1;
                                             sc = sqrtf(disc);
                                             sc = invLenSq * -(bb + sc);
@@ -1402,77 +1423,79 @@ int ObjHits_CheckHitVolumes(GameObject* objA, GameObject* objB, GameObject* srcO
                                 }
                             }
                         }
-                        if (hit != 0 && count < 64) {
-                            if (checkB != 0) {
-                                if (dsq > gObjHitsScalarZero[0]) {
+                        if (hit != 0 && contactCount < 64) {
+                            if (applyResponse != 0) {
+                                if (dsq > 0.0f) {
                                     bb = sqrtf(sumSq);
                                     dsq = sqrtf(dsq);
-                                    if (bb > gObjHitsScalarZero[0]) {
+                                    if (bb > 0.0f) {
                                         sumSq = (bb - dsq) / bb;
                                     } else {
-                                        sumSq = gObjHitsScalarZero[0];
+                                        sumSq = 0.0f;
                                     }
-                                    cw->depth = sumSq;
-                                    cw->responseX = dxs * sumSq;
-                                    cw->responseZ = dzs * sumSq;
+                                    writeContact->depth = sumSq;
+                                    writeContact->responseX = dxs * sumSq;
+                                    writeContact->responseZ = dzs * sumSq;
                                 }
                             } else {
                                 sumSq = sqrtf(dzs * dzs + (dxs * dxs + (dys * dys)));
-                                if (sumSq > gObjHitsScalarZero[0]) {
-                                    dxs = dxs / sumSq;
-                                    dys = dys / sumSq;
-                                    dzs = dzs / sumSq;
+                                if (sumSq > 0.0f) {
+                                    dxs /= sumSq;
+                                    dys /= sumSq;
+                                    dzs /= sumSq;
                                 }
-                                sb0 = sphB[0];
-                                cw->contactOffsetX = dxs * sb0;
-                                cw->contactOffsetY = dys * sb0;
-                                cw->contactOffsetZ = dzs * sb0;
+                                sb0 = sphereB->radius;
+                                writeContact->contactOffsetX = dxs * sb0;
+                                writeContact->contactOffsetY = dys * sb0;
+                                writeContact->contactOffsetZ = dzs * sb0;
                             }
-                            cw->sphereIndexA = i;
-                            cw->sphereIndexB = j;
-                            cw++;
-                            contact++;
-                            count += 1;
+                            writeContact->sphereIndexA = i;
+                            writeContact->sphereIndexB = j;
+                            writeContact++;
+                            nextContact++;
+                            contactCount += 1;
                         }
                     }
-                    sphB += 4;
+                    sphereB++;
                 }
             }
-            curSphA += 4;
-            curDefA += 4;
+            sphereA++;
+            previousSphereA++;
         }
         maskA = 0;
         maskB = 0;
         k = 0;
-        cr = contactBase;
-        for (; k < count; k++) {
-            idxA = cr->sphereIndexA;
-            hit = cr->sphereIndexB;
-            linkA = volA[idxA].linkedSpheres;
-            linkB = volB[hit].linkedSpheres;
+        readContact = contactBase;
+        for (; k < contactCount; k++) {
+            idxA = readContact->sphereIndexA;
+            hit = readContact->sphereIndexB;
+            linkA = volumeDefsA[idxA].linkedSpheres;
+            linkB = volumeDefsB[hit].linkedSpheres;
             link = linkA;
             while (link != 0) {
                 maskA |= 1 << (idxA + (u16)((link & 0xf000) >> 12));
-                link = link << 4;
+                link <<= 4;
             }
             link = linkB;
             while (link != 0) {
                 maskB |= 1 << (hit + (u16)((link & 0xf000) >> 12));
-                link = link << 4;
+                link <<= 4;
             }
             if (linkA == 0 && linkB == 0) {
-                if (checkA != 0) {
-                    pb2 = &spheresB[hit * 4];
-                    cx = pb2[1] + cr->contactOffsetX;
+                if (recordHits != 0) {
+                    contactSphereB = &activeSpheresB[hit];
+                    cx = contactSphereB->pos[0] + readContact->contactOffsetX;
                     ObjHits_RecordPositionHit(objB, objA, stateSrc->hitVolumePriority, (u8)stateSrc->hitVolumeId, hit,
-                                              cx, (modeB != 0) ? spheresA[idxA * 4 + 2] : pb2[2] + cr->contactOffsetY,
-                                              pb2[3] + cr->contactOffsetZ);
+                                              cx,
+                                              (isCapsuleB != 0) ? activeSpheresA[idxA].pos[1]
+                                                                : contactSphereB->pos[1] + readContact->contactOffsetY,
+                                              contactSphereB->pos[2] + readContact->contactOffsetZ);
                     result = 1;
-                } else if (checkB != 0) {
-                    if (cr->depth > bestDepth) {
-                        bestDepth = cr->depth;
-                        bestX = cr->responseX;
-                        bestZ = cr->responseZ;
+                } else if (applyResponse != 0) {
+                    if (readContact->depth > bestDepth) {
+                        bestDepth = readContact->depth;
+                        bestX = readContact->responseX;
+                        bestZ = readContact->responseZ;
                     }
                 }
             } else if (linkA == 0) {
@@ -1480,30 +1503,30 @@ int ObjHits_CheckHitVolumes(GameObject* objA, GameObject* objB, GameObject* srcO
             } else if (linkB == 0) {
                 maskB |= 1 << hit;
             }
-            cr++;
+            readContact++;
         }
     }
-    if (checkA != 0 && result != 0) {
+    if (recordHits != 0 && result != 0) {
         if ((stateA->flags & 0x80) != 0) {
             react = ObjAnim_GetPriorityHitState(&objA->anim);
             if (react != 0) {
-                react->flags = react->flags & ~OBJHITS_PRIORITY_STATE_ENABLED;
+                react->flags &= ~OBJHITS_PRIORITY_STATE_ENABLED;
             }
         }
         if ((stateB->flags & 0x80) != 0) {
             react = ObjAnim_GetPriorityHitState(&objB->anim);
             if (react != 0) {
-                react->flags = react->flags & ~OBJHITS_PRIORITY_STATE_ENABLED;
+                react->flags &= ~OBJHITS_PRIORITY_STATE_ENABLED;
             }
         }
         return 1;
     }
-    if (checkB != 0) {
-        if (bestDepth > gObjHitsScalarZero[0]) {
+    if (applyResponse != 0) {
+        if (bestDepth > 0.0f) {
             if (objA == srcObj) {
                 ObjHits_RecordObjectHit(objB, objA, stateSrc->objectPairPriority, stateSrc->objectPairHitVolume, hit);
                 ObjHits_RecordObjectHit(objA, objB, stateB->objectPairPriority, stateB->objectPairHitVolume, idxA);
-                ObjHits_ApplyPairResponse(objA, objB, -bestX, gObjHitsScalarZero[0], -bestZ, 0);
+                ObjHits_ApplyPairResponse(objA, objB, -bestX, 0.0f, -bestZ, 0);
                 return 1;
             }
         }
@@ -1516,56 +1539,58 @@ void ObjHits_OnPlayerHitVolumeMiss(GameObject* objA, GameObject* objB, GameObjec
 }
 
 void ObjHits_CheckObjectHitVolumes(GameObject* objA, GameObject* objB, GameObject* attA, GameObject* attB, f32 dt) {
-    ObjHitsPriorityState* attStateB;
-    ObjHitsPriorityState* stateB;
     ObjHitsPriorityState* attStateA;
+    ObjHitsPriorityState* attStateB;
     ObjHitsPriorityState* stateA;
-    ObjHitsModelBank* hitboxBuf;
-    u32 bufIndex;
-    u32 mask;
+    ObjHitsPriorityState* stateB;
+    u32 sphereBufferIndex;
+    ObjModel* model;
     u8 result;
-    stateB = (ObjHitsPriorityState*)objB->anim.hitReactState;
+    u32 mask;
     stateA = (ObjHitsPriorityState*)objA->anim.hitReactState;
+    stateB = (ObjHitsPriorityState*)objB->anim.hitReactState;
     if (attA != NULL) {
-        attStateA = ObjAnim_GetPriorityHitState(&attA->anim);
+        attStateA = (ObjHitsPriorityState*)attA->anim.hitReactState;
     } else {
         attStateA = NULL;
     }
     if (attB != NULL) {
-        attStateB = ObjAnim_GetPriorityHitState(&attB->anim);
+        attStateB = (ObjHitsPriorityState*)attB->anim.hitReactState;
     } else {
         attStateB = NULL;
     }
     result = 0;
     if ((stateA->objectHitMask != 0) && (stateA->suppressOutgoingHits == 0)) {
-        if (objA->anim.classId == 1) {
-            hitboxBuf = ObjHits_GetActiveModel(objA);
-            bufIndex = (hitboxBuf->bufferFlags >> 2) & 1;
+        if (objA->anim.classId == OBJECT_CLASS_PLAYER) {
+            model = (ObjModel*)objA->anim.banks[objA->anim.bankIndex];
+            sphereBufferIndex = (model->bufferFlags >> 2) & 1;
             if ((stateA->flags & OBJHITS_PRIORITY_STATE_HITBOX_BUFFER_CACHED) != 0) {
-                memcpy(hitboxBuf->hitVolumeSphereBuffers[bufIndex], gObjHitsPrimaryHitboxBufferScratch0,
-                       hitboxBuf->file->hitVolumeCount << 4);
-                memcpy(hitboxBuf->hitVolumeSphereBuffers[bufIndex ^ 1], gObjHitsPrimaryHitboxBufferScratch1,
-                       hitboxBuf->file->hitVolumeCount << 4);
+                memcpy(model->hitVolumeSphereBuffers[sphereBufferIndex], gObjHitsPrimaryHitboxScratchBuffers[0],
+                       model->file->hitVolumeCount * sizeof(ObjModelHitSphere));
+                memcpy(model->hitVolumeSphereBuffers[sphereBufferIndex ^ 1], gObjHitsPrimaryHitboxScratchBuffers[1],
+                       model->file->hitVolumeCount * sizeof(ObjModelHitSphere));
             } else {
-                memcpy(gObjHitsPrimaryHitboxBufferScratch0, hitboxBuf->hitVolumeSphereBuffers[bufIndex],
-                       hitboxBuf->file->hitVolumeCount << 4);
-                memcpy(gObjHitsPrimaryHitboxBufferScratch1, hitboxBuf->hitVolumeSphereBuffers[bufIndex ^ 1],
-                       hitboxBuf->file->hitVolumeCount << 4);
+                memcpy(gObjHitsPrimaryHitboxScratchBuffers[0], model->hitVolumeSphereBuffers[sphereBufferIndex],
+                       model->file->hitVolumeCount * sizeof(ObjModelHitSphere));
+                memcpy(gObjHitsPrimaryHitboxScratchBuffers[1], model->hitVolumeSphereBuffers[sphereBufferIndex ^ 1],
+                       model->file->hitVolumeCount * sizeof(ObjModelHitSphere));
             }
             if (attA != NULL) {
-                hitboxBuf = ObjHits_GetActiveModel(attA);
-                bufIndex = (hitboxBuf->bufferFlags >> 2) & 1;
+                model = (ObjModel*)attA->anim.banks[attA->anim.bankIndex];
+                sphereBufferIndex = (model->bufferFlags >> 2) & 1;
                 if ((stateA->flags & OBJHITS_PRIORITY_STATE_HITBOX_BUFFER_CACHED) != 0) {
-                    memcpy(hitboxBuf->hitVolumeSphereBuffers[bufIndex], gObjHitsSecondaryHitboxBufferScratch0,
-                           hitboxBuf->file->hitVolumeCount << 4);
-                    memcpy(hitboxBuf->hitVolumeSphereBuffers[bufIndex ^ 1], gObjHitsSecondaryHitboxBufferScratch1,
-                           hitboxBuf->file->hitVolumeCount << 4);
+                    memcpy(model->hitVolumeSphereBuffers[sphereBufferIndex], gObjHitsSecondaryHitboxScratchBuffers[0],
+                           model->file->hitVolumeCount * sizeof(ObjModelHitSphere));
+                    memcpy(model->hitVolumeSphereBuffers[sphereBufferIndex ^ 1],
+                           gObjHitsSecondaryHitboxScratchBuffers[1],
+                           model->file->hitVolumeCount * sizeof(ObjModelHitSphere));
                 } else {
-                    memcpy(gObjHitsSecondaryHitboxBufferScratch0, hitboxBuf->hitVolumeSphereBuffers[bufIndex],
-                           hitboxBuf->file->hitVolumeCount << 4);
-                    memcpy(gObjHitsSecondaryHitboxBufferScratch1, hitboxBuf->hitVolumeSphereBuffers[bufIndex ^ 1],
-                           hitboxBuf->file->hitVolumeCount << 4);
-                    stateA->flags = stateA->flags | OBJHITS_PRIORITY_STATE_HITBOX_BUFFER_CACHED;
+                    memcpy(gObjHitsSecondaryHitboxScratchBuffers[0], model->hitVolumeSphereBuffers[sphereBufferIndex],
+                           model->file->hitVolumeCount * sizeof(ObjModelHitSphere));
+                    memcpy(gObjHitsSecondaryHitboxScratchBuffers[1],
+                           model->hitVolumeSphereBuffers[sphereBufferIndex ^ 1],
+                           model->file->hitVolumeCount * sizeof(ObjModelHitSphere));
+                    stateA->flags |= OBJHITS_PRIORITY_STATE_HITBOX_BUFFER_CACHED;
                 }
             }
         }
@@ -1577,40 +1602,42 @@ void ObjHits_CheckObjectHitVolumes(GameObject* objA, GameObject* objB, GameObjec
         if (((attA != NULL) && (result == 0)) && (mask = stateA->objectHitMask & 0xf, mask != 0)) {
             result = ObjHits_CheckHitVolumes(attA, objB, objA, 1, 0, mask, stateA->skeletonHitMask & 0xf);
         }
-        if ((result == 0) && (objA->anim.classId == 1)) {
+        if ((result == 0) && (objA->anim.classId == OBJECT_CLASS_PLAYER)) {
             ObjHits_OnPlayerHitVolumeMiss(objA, objB, attA, stateA, attStateA, dt);
         }
     }
     result = 0;
     if (((stateB->sourceMask & 0x80) == 0) && (stateB->objectHitMask != 0) && (stateB->suppressOutgoingHits == 0)) {
-        if (objB->anim.classId == 1) {
-            hitboxBuf = ObjHits_GetActiveModel(objB);
-            bufIndex = (hitboxBuf->bufferFlags >> 2) & 1;
+        if (objB->anim.classId == OBJECT_CLASS_PLAYER) {
+            model = (ObjModel*)objB->anim.banks[objB->anim.bankIndex];
+            sphereBufferIndex = (model->bufferFlags >> 2) & 1;
             if ((stateB->flags & OBJHITS_PRIORITY_STATE_HITBOX_BUFFER_CACHED) != 0) {
-                memcpy(hitboxBuf->hitVolumeSphereBuffers[bufIndex], gObjHitsPrimaryHitboxBufferScratch0,
-                       hitboxBuf->file->hitVolumeCount << 4);
-                memcpy(hitboxBuf->hitVolumeSphereBuffers[bufIndex ^ 1], gObjHitsPrimaryHitboxBufferScratch1,
-                       hitboxBuf->file->hitVolumeCount << 4);
+                memcpy(model->hitVolumeSphereBuffers[sphereBufferIndex], gObjHitsPrimaryHitboxScratchBuffers[0],
+                       model->file->hitVolumeCount * sizeof(ObjModelHitSphere));
+                memcpy(model->hitVolumeSphereBuffers[sphereBufferIndex ^ 1], gObjHitsPrimaryHitboxScratchBuffers[1],
+                       model->file->hitVolumeCount * sizeof(ObjModelHitSphere));
             } else {
-                memcpy(gObjHitsPrimaryHitboxBufferScratch0, hitboxBuf->hitVolumeSphereBuffers[bufIndex],
-                       hitboxBuf->file->hitVolumeCount << 4);
-                memcpy(gObjHitsPrimaryHitboxBufferScratch1, hitboxBuf->hitVolumeSphereBuffers[bufIndex ^ 1],
-                       hitboxBuf->file->hitVolumeCount << 4);
+                memcpy(gObjHitsPrimaryHitboxScratchBuffers[0], model->hitVolumeSphereBuffers[sphereBufferIndex],
+                       model->file->hitVolumeCount * sizeof(ObjModelHitSphere));
+                memcpy(gObjHitsPrimaryHitboxScratchBuffers[1], model->hitVolumeSphereBuffers[sphereBufferIndex ^ 1],
+                       model->file->hitVolumeCount * sizeof(ObjModelHitSphere));
             }
             if (attB != NULL) {
-                hitboxBuf = ObjHits_GetActiveModel(attB);
-                bufIndex = (hitboxBuf->bufferFlags >> 2) & 1;
+                model = (ObjModel*)attB->anim.banks[attB->anim.bankIndex];
+                sphereBufferIndex = (model->bufferFlags >> 2) & 1;
                 if ((stateB->flags & OBJHITS_PRIORITY_STATE_HITBOX_BUFFER_CACHED) != 0) {
-                    memcpy(hitboxBuf->hitVolumeSphereBuffers[bufIndex], gObjHitsSecondaryHitboxBufferScratch0,
-                           hitboxBuf->file->hitVolumeCount << 4);
-                    memcpy(hitboxBuf->hitVolumeSphereBuffers[bufIndex ^ 1], gObjHitsSecondaryHitboxBufferScratch1,
-                           hitboxBuf->file->hitVolumeCount << 4);
+                    memcpy(model->hitVolumeSphereBuffers[sphereBufferIndex], gObjHitsSecondaryHitboxScratchBuffers[0],
+                           model->file->hitVolumeCount * sizeof(ObjModelHitSphere));
+                    memcpy(model->hitVolumeSphereBuffers[sphereBufferIndex ^ 1],
+                           gObjHitsSecondaryHitboxScratchBuffers[1],
+                           model->file->hitVolumeCount * sizeof(ObjModelHitSphere));
                 } else {
-                    memcpy(gObjHitsSecondaryHitboxBufferScratch0, hitboxBuf->hitVolumeSphereBuffers[bufIndex],
-                           hitboxBuf->file->hitVolumeCount << 4);
-                    memcpy(gObjHitsSecondaryHitboxBufferScratch1, hitboxBuf->hitVolumeSphereBuffers[bufIndex ^ 1],
-                           hitboxBuf->file->hitVolumeCount << 4);
-                    stateB->flags = stateB->flags | OBJHITS_PRIORITY_STATE_HITBOX_BUFFER_CACHED;
+                    memcpy(gObjHitsSecondaryHitboxScratchBuffers[0], model->hitVolumeSphereBuffers[sphereBufferIndex],
+                           model->file->hitVolumeCount * sizeof(ObjModelHitSphere));
+                    memcpy(gObjHitsSecondaryHitboxScratchBuffers[1],
+                           model->hitVolumeSphereBuffers[sphereBufferIndex ^ 1],
+                           model->file->hitVolumeCount * sizeof(ObjModelHitSphere));
+                    stateB->flags |= OBJHITS_PRIORITY_STATE_HITBOX_BUFFER_CACHED;
                 }
             }
         }
@@ -1622,7 +1649,7 @@ void ObjHits_CheckObjectHitVolumes(GameObject* objA, GameObject* objB, GameObjec
         if (((attB != NULL) && (result == 0)) && (mask = stateB->objectHitMask & 0xf, mask != 0)) {
             result = ObjHits_CheckHitVolumes(attB, objA, objB, 1, 0, mask, stateB->skeletonHitMask & 0xf);
         }
-        if ((result == 0) && (objB->anim.classId == 1)) {
+        if ((result == 0) && (objB->anim.classId == OBJECT_CLASS_PLAYER)) {
             ObjHits_OnPlayerHitVolumeMiss(objB, objA, attB, stateB, attStateB, dt);
         }
     }
@@ -1632,7 +1659,7 @@ void ObjHits_RegisterActiveHitVolumeObject(GameObject* obj) {
 
     index = 0;
     while (index < OBJHITS_ACTIVE_HIT_VOLUME_OBJECT_COUNT && gObjHitsActiveHitVolumeObjects[index] != NULL) {
-        index = index + 1;
+        index += 1;
     }
     if (index == OBJHITS_ACTIVE_HIT_VOLUME_OBJECT_COUNT) {
         gObjHitsActiveHitVolumeObjects[0] = obj;
@@ -1669,10 +1696,10 @@ void ObjHits_ApplyPairResponse(GameObject* objA, GameObject* objB, f32 x, f32 y,
     animB = &objB->anim;
     stateA = (ObjHitsPriorityState*)animA->hitReactState;
     stateB = (ObjHitsPriorityState*)animB->hitReactState;
-    stateA->flags = stateA->flags | 8;
-    stateB->flags = stateB->flags | 8;
-    stateA->activeHit = (uintptr_t)objB;
-    stateB->activeHit = (uintptr_t)objA;
+    stateA->flags |= OBJHITS_PRIORITY_STATE_PAIR_RESPONSE_APPLIED;
+    stateB->flags |= OBJHITS_PRIORITY_STATE_PAIR_RESPONSE_APPLIED;
+    stateA->hitObject = objB;
+    stateB->hitObject = objA;
     if (animA->parent != NULL) {
         Obj_TransformWorldVectorToLocal(x, y, z, &localAx, &localAy, &localAz, animA->parent);
     } else {
@@ -1687,41 +1714,41 @@ void ObjHits_ApplyPairResponse(GameObject* objA, GameObject* objB, f32 x, f32 y,
         localBy = y;
         localBz = z;
     }
-    if ((animA->classId == 1) && (stateA->lateralResponseWeight != 0) &&
+    if ((animA->classId == OBJECT_CLASS_PLAYER) && (stateA->lateralResponseWeight != 0) &&
         ((stateB->flags & OBJHITS_PRIORITY_STATE_IMMOVABLE) == 0)) {
-        animA->localPosX = animA->localPosX - localAx;
-        animA->localPosY = animA->localPosY - localAy;
-        animA->localPosZ = animA->localPosZ - localAz;
+        animA->localPosX -= localAx;
+        animA->localPosY -= localAy;
+        animA->localPosZ -= localAz;
         if (flag != 0) {
-            animA->worldPosX = animA->worldPosX - x;
-            animA->worldPosY = animA->worldPosY - y;
-            animA->worldPosZ = animA->worldPosZ - z;
+            animA->worldPosX -= x;
+            animA->worldPosY -= y;
+            animA->worldPosZ -= z;
         } else {
             Obj_TransformLocalPointToWorld(animA->localPosX, animA->localPosY, animA->localPosZ, &animA->worldPosX,
                                            &animA->worldPosY, &animA->worldPosZ, animA->parent);
         }
-    } else if ((animB->classId == 1) && (stateB->lateralResponseWeight != 0) &&
+    } else if ((animB->classId == OBJECT_CLASS_PLAYER) && (stateB->lateralResponseWeight != 0) &&
                ((stateA->flags & OBJHITS_PRIORITY_STATE_IMMOVABLE) == 0)) {
-        animB->localPosX = animB->localPosX + localBx;
-        animB->localPosY = animB->localPosY + localBy;
-        animB->localPosZ = animB->localPosZ + localBz;
+        animB->localPosX += localBx;
+        animB->localPosY += localBy;
+        animB->localPosZ += localBz;
         if (flag != 0) {
-            animB->worldPosX = animB->worldPosX + x;
-            animB->worldPosY = animB->worldPosY + y;
-            animB->worldPosZ = animB->worldPosZ + z;
+            animB->worldPosX += x;
+            animB->worldPosY += y;
+            animB->worldPosZ += z;
         } else {
             Obj_TransformLocalPointToWorld(animB->localPosX, animB->localPosY, animB->localPosZ, &animB->worldPosX,
                                            &animB->worldPosY, &animB->worldPosZ, animB->parent);
         }
     } else if (stateB->lateralResponseWeight == 0) {
         if (stateA->lateralResponseWeight != 0) {
-            animA->localPosX = animA->localPosX - localAx;
-            animA->localPosY = animA->localPosY - localAy;
-            animA->localPosZ = animA->localPosZ - localAz;
+            animA->localPosX -= localAx;
+            animA->localPosY -= localAy;
+            animA->localPosZ -= localAz;
             if (flag != 0) {
-                animA->worldPosX = animA->worldPosX - x;
-                animA->worldPosY = animA->worldPosY - y;
-                animA->worldPosZ = animA->worldPosZ - z;
+                animA->worldPosX -= x;
+                animA->worldPosY -= y;
+                animA->worldPosZ -= z;
             } else {
                 Obj_TransformLocalPointToWorld(animA->localPosX, animA->localPosY, animA->localPosZ, &animA->worldPosX,
                                                &animA->worldPosY, &animA->worldPosZ, animA->parent);
@@ -1729,13 +1756,13 @@ void ObjHits_ApplyPairResponse(GameObject* objA, GameObject* objB, f32 x, f32 y,
         }
     } else if (stateA->lateralResponseWeight == 0) {
         if (stateB->lateralResponseWeight != 0) {
-            animB->localPosX = animB->localPosX + localBx;
-            animB->localPosY = animB->localPosY + localBy;
-            animB->localPosZ = animB->localPosZ + localBz;
+            animB->localPosX += localBx;
+            animB->localPosY += localBy;
+            animB->localPosZ += localBz;
             if (flag != 0) {
-                animB->worldPosX = animB->worldPosX + x;
-                animB->worldPosY = animB->worldPosY + y;
-                animB->worldPosZ = animB->worldPosZ + z;
+                animB->worldPosX += x;
+                animB->worldPosY += y;
+                animB->worldPosZ += z;
             } else {
                 Obj_TransformLocalPointToWorld(animB->localPosX, animB->localPosY, animB->localPosZ, &animB->worldPosX,
                                                &animB->worldPosY, &animB->worldPosZ, animB->parent);
@@ -1759,27 +1786,27 @@ void ObjHits_ApplyPairResponse(GameObject* objA, GameObject* objB, f32 x, f32 y,
         }
         cosVal = mathCosf((3.1415927f * angleA) / 32768.0f);
         cosSq = cosVal * cosVal;
-        weightA = stateA->lateralResponseWeight * cosSq + stateA->axialResponseWeight * (gObjHitsScalarOne[0] - cosSq);
+        weightA = stateA->lateralResponseWeight * cosSq + stateA->axialResponseWeight * (1.0f - cosSq);
         cosVal = mathCosf((3.1415927f * angleB) / 32768.0f);
         cosSq = cosVal * cosVal;
-        weightB = stateB->lateralResponseWeight * cosSq + stateB->axialResponseWeight * (gObjHitsScalarOne[0] - cosSq);
+        weightB = stateB->lateralResponseWeight * cosSq + stateB->axialResponseWeight * (1.0f - cosSq);
         if (weightA < weightB * gObjHitsResponseDominanceRatio) {
-            weightA = gObjHitsScalarZero[0];
+            weightA = 0.0f;
         } else if (weightB < weightA * gObjHitsResponseDominanceRatio) {
-            weightB = gObjHitsScalarZero[0];
+            weightB = 0.0f;
         }
         sum = weightA + weightB;
-        if (sum > gObjHitsScalarZero[0]) {
+        if (sum > 0.0f) {
             blend = weightB / sum;
         } else {
-            blend = gObjHitsScalarZero[0];
+            blend = 0.0f;
         }
         animA->localPosX = animA->localPosX - localAx * blend;
         animA->localPosY = animA->localPosY - localAy * blend;
         animA->localPosZ = animA->localPosZ - localAz * blend;
         Obj_TransformLocalPointToWorld(animA->localPosX, animA->localPosY, animA->localPosZ, &animA->worldPosX,
                                        &animA->worldPosY, &animA->worldPosZ, animA->parent);
-        invBlend = gObjHitsScalarOne[0] - blend;
+        invBlend = 1.0f - blend;
         animB->localPosX = localBx * invBlend + animB->localPosX;
         animB->localPosY = localBy * invBlend + animB->localPosY;
         animB->localPosZ = localBz * invBlend + animB->localPosZ;
@@ -1788,163 +1815,158 @@ void ObjHits_ApplyPairResponse(GameObject* objA, GameObject* objB, f32 x, f32 y,
     }
 }
 
+static inline f32 ObjHits_SweepPointDistance(GameObject* otherObject, ObjHitsPriorityState* sweepState, f32 moveX,
+                                             f32 moveY, f32 moveZ, f32 fraction) {
+    return sqrtf(SQUARE((fraction * moveZ + sweepState->worldPosZ) - otherObject->anim.worldPosZ) +
+                 (SQUARE((fraction * moveX + sweepState->worldPosX) - otherObject->anim.worldPosX) +
+                  SQUARE((fraction * moveY + sweepState->worldPosY) - otherObject->anim.worldPosY)));
+}
+
 void ObjHits_DetectObjectPair(GameObject* objA, GameObject* objB) {
     ObjHitsPriorityState* stateA;
-    f32 cy;
-    f32 cz;
-    int distInt;
-    f32 segSq;
-    f32 dist;
-    f32 sumRadius;
+    Vec storedSeparation;
+    Vec toOther;
+    int integerDistance;
+    f32 sweepValue;
+    f32 distance;
+    f32 combinedRadius;
     f32 radiusA;
-    f32 dx;
-    f32 dy;
-    f32 dz;
+    f32 offsetX;
+    f32 offsetY;
+    f32 offsetZ;
     f32 radiusB;
-    f32 nx;
-    f32 ny;
-    f32 nz;
-    f32 yA;
-    f32 yB;
-    f32 tmp;
+    f32 spanHeightA;
+    f32 spanHeightB;
+    f32 value;
     ObjHitsPriorityState* stateB;
-    f32 sx;
-    char vertical;
-    int distClamped;
-    f32 cx;
-    f32 sy;
-    f32 sz;
+    f32 movementX;
+    char hasVerticalSpan;
+    int clampedDistance;
+    f32 movementY;
+    f32 movementZ;
 
     stateA = (ObjHitsPriorityState*)objA->anim.hitReactState;
     stateB = (ObjHitsPriorityState*)objB->anim.hitReactState;
     if (stateA->activeHitboxMode != 0 || stateB->activeHitboxMode != 0) {
         return;
     }
-    dx = objB->anim.worldPosX - objA->anim.worldPosX;
-    yB = objB->anim.worldPosY;
-    yA = objA->anim.worldPosY;
-    dy = yB - yA;
-    dz = objB->anim.worldPosZ - objA->anim.worldPosZ;
+    offsetX = objB->anim.worldPosX - objA->anim.worldPosX;
+    spanHeightB = objB->anim.worldPosY;
+    spanHeightA = objA->anim.worldPosY;
+    offsetY = spanHeightB - spanHeightA;
+    offsetZ = objB->anim.worldPosZ - objA->anim.worldPosZ;
     radiusA = stateA->primaryRadius;
     radiusB = stateB->primaryRadius;
-    vertical = 0;
+    hasVerticalSpan = 0;
     if (((stateB->shapeFlags & OBJHITBOX_SHAPE_VERTICAL_SPAN) != 0) ||
         ((stateA->shapeFlags & OBJHITBOX_SHAPE_VERTICAL_SPAN) != 0)) {
-        if (dy > *(f32*)&gObjHitsScalarZero[0]) {
+        if (offsetY > 0.0f) {
             if ((stateA->shapeFlags & OBJHITBOX_SHAPE_VERTICAL_SPAN) != 0) {
-                yA = yA + stateA->primaryCapsuleOffsetB;
+                spanHeightA += stateA->primaryCapsuleOffsetB;
             } else {
-                yA = yA + radiusA;
+                spanHeightA += radiusA;
             }
             if ((stateB->shapeFlags & OBJHITBOX_SHAPE_VERTICAL_SPAN) != 0) {
-                tmp = yB + stateB->primaryCapsuleOffsetA;
+                value = spanHeightB + stateB->primaryCapsuleOffsetA;
             } else {
-                tmp = yB - radiusB;
+                value = spanHeightB - radiusB;
             }
-            if (tmp > yA) {
+            if (value > spanHeightA) {
                 return;
             }
         } else {
             if ((stateB->shapeFlags & OBJHITBOX_SHAPE_VERTICAL_SPAN) != 0) {
-                yB = yB + stateB->primaryCapsuleOffsetB;
+                spanHeightB += stateB->primaryCapsuleOffsetB;
             } else {
-                yB = yB + radiusB;
+                spanHeightB += radiusB;
             }
             if ((stateA->shapeFlags & OBJHITBOX_SHAPE_VERTICAL_SPAN) != 0) {
-                tmp = yA + stateA->primaryCapsuleOffsetA;
+                value = spanHeightA + stateA->primaryCapsuleOffsetA;
             } else {
-                tmp = yA - radiusA;
+                value = spanHeightA - radiusA;
             }
-            if (tmp > yB) {
+            if (value > spanHeightB) {
                 return;
             }
         }
-        dy = gObjHitsScalarZero[0];
-        vertical = 1;
+        offsetY = 0.0f;
+        hasVerticalSpan = 1;
     }
-    dist = dx * dx + dy * dy + dz * dz;
-    if (dist != gObjHitsScalarZero[0]) {
-        dist = sqrtf(dist);
+    distance = offsetX * offsetX + offsetY * offsetY + offsetZ * offsetZ;
+    if (distance) {
+        distance = sqrtf(distance);
     }
-    distInt = (int)(f32)(int)dist;
-    distClamped = distInt;
-    if (distInt > 0x400) {
-        distClamped = 0x400;
+    integerDistance = (int)(f32)(int)distance;
+    clampedDistance = integerDistance;
+    if (integerDistance > OBJHITS_PAIR_DISTANCE_LIMIT) {
+        clampedDistance = OBJHITS_PAIR_DISTANCE_LIMIT;
     }
-    if (distClamped <= stateA->capsuleScale) {
-        stateA->capsuleScale = distClamped;
+    if (clampedDistance <= stateA->nearestPairDistance) {
+        stateA->nearestPairDistance = clampedDistance;
     }
-    if (distInt > 0x400) {
-        distInt = 0x400;
+    if (integerDistance > OBJHITS_PAIR_DISTANCE_LIMIT) {
+        integerDistance = OBJHITS_PAIR_DISTANCE_LIMIT;
     }
-    if (distInt <= stateB->capsuleScale) {
-        stateB->capsuleScale = distInt;
+    if (integerDistance <= stateB->nearestPairDistance) {
+        stateB->nearestPairDistance = integerDistance;
     }
     if ((stateB->flags & OBJHITS_PRIORITY_STATE_ENABLED) != 0) {
-        sumRadius = radiusB + radiusA;
-        sx = objA->anim.worldPosX - stateA->worldPosX;
-        sy = objA->anim.worldPosY - stateA->worldPosY;
-        sz = objA->anim.worldPosZ - stateA->worldPosZ;
-        if (vertical != 0) {
-            sy = gObjHitsScalarZero[0];
+        combinedRadius = radiusB + radiusA;
+        movementX = objA->anim.worldPosX - stateA->worldPosX;
+        movementY = objA->anim.worldPosY - stateA->worldPosY;
+        movementZ = objA->anim.worldPosZ - stateA->worldPosZ;
+        if (hasVerticalSpan != 0) {
+            movementY = 0.0f;
         }
-        segSq = sx * sx + sy * sy + sz * sz;
-        if (segSq > gObjHitsScalarOne[0]) {
-            cx = objB->anim.worldPosX - stateA->worldPosX;
-            cz = objB->anim.worldPosZ - stateA->worldPosZ;
-            cy = objB->anim.worldPosY - stateA->worldPosY;
-            segSq = (sx * cx + sy * cy + sz * cz) / segSq;
-            if ((segSq >= gObjHitsScalarZero[0]) && (segSq <= gObjHitsScalarOne[0])) {
-                f32 oz;
-                f32 ox;
-                f32 oy;
-
-                tmp = (segSq * sz + stateA->worldPosZ) - objB->anim.worldPosZ;
-                oz = tmp * tmp;
-                tmp = (segSq * sx + stateA->worldPosX) - objB->anim.worldPosX;
-                ox = tmp * tmp;
-                tmp = (segSq * sy + stateA->worldPosY) - objB->anim.worldPosY;
-                oy = tmp * tmp;
-                dist = sqrtf(oz + (ox + oy));
+        /* Reused below as the closest-point fraction along A's movement. */
+        sweepValue = movementX * movementX + movementY * movementY + movementZ * movementZ;
+        if (sweepValue > 1.0f) {
+            toOther.x = objB->anim.worldPosX - stateA->worldPosX;
+            toOther.z = objB->anim.worldPosZ - stateA->worldPosZ;
+            toOther.y = objB->anim.worldPosY - stateA->worldPosY;
+            sweepValue = (movementX * toOther.x + movementY * toOther.y + movementZ * toOther.z) / sweepValue;
+            if ((sweepValue >= 0.0f) && (sweepValue <= 1.0f)) {
+                distance = ObjHits_SweepPointDistance(objB, stateA, movementX, movementY, movementZ, sweepValue);
             }
         }
-        if ((dist < sumRadius) && (dist > gObjHitsScalarZero[0])) {
+        if ((distance < combinedRadius) && (distance > 0.0f)) {
             ObjHits_RecordObjectHit(objB, objA, stateA->objectPairPriority, stateA->objectPairHitVolume, 0);
             ObjHits_RecordObjectHit(objA, objB, stateB->objectPairPriority, stateB->objectPairHitVolume, 0);
             if (((stateB->flags & OBJHITS_PRIORITY_STATE_NO_SEPARATION_RESPONSE) == 0) &&
                 ((stateA->flags & OBJHITS_PRIORITY_STATE_NO_SEPARATION_RESPONSE) == 0)) {
-                nx = stateB->worldPosX - stateA->worldPosX;
-                ny = stateB->worldPosY - stateA->worldPosY;
-                nz = stateB->worldPosZ - stateA->worldPosZ;
-                if (vertical != 0) {
-                    ny = gObjHitsScalarZero[0];
+                storedSeparation.x = stateB->worldPosX - stateA->worldPosX;
+                storedSeparation.y = stateB->worldPosY - stateA->worldPosY;
+                storedSeparation.z = stateB->worldPosZ - stateA->worldPosZ;
+                if (hasVerticalSpan != 0) {
+                    storedSeparation.y = 0.0f;
                 }
-                tmp = sqrtf(nx * nx + ny * ny + nz * nz);
-                if (tmp > gObjHitsScalarZero[0]) {
-                    dx = nx / tmp;
-                    dy = ny / tmp;
-                    dz = nz / tmp;
+                value = sqrtf(storedSeparation.x * storedSeparation.x + storedSeparation.y * storedSeparation.y +
+                              storedSeparation.z * storedSeparation.z);
+                if (value > 0.0f) {
+                    offsetX = storedSeparation.x / value;
+                    offsetY = storedSeparation.y / value;
+                    offsetZ = storedSeparation.z / value;
                 } else {
-                    dx = dx / dist;
-                    dy = dy / dist;
-                    dz = dz / dist;
+                    offsetX /= distance;
+                    offsetY /= distance;
+                    offsetZ /= distance;
                 }
-                dx = dx * (sumRadius - dist);
-                dy = dy * (sumRadius - dist);
-                dz = dz * (sumRadius - dist);
-                ObjHits_ApplyPairResponse(objA, objB, dx, dy, dz, 0);
+                offsetX *= (combinedRadius - distance);
+                offsetY *= (combinedRadius - distance);
+                offsetZ *= (combinedRadius - distance);
+                ObjHits_ApplyPairResponse(objA, objB, offsetX, offsetY, offsetZ, 0);
             }
         }
     }
 }
 
-void ObjHits_CheckSkeletonPair(GameObject* objA, GameObject* objB, void* hits, void* scratchB, void* scratchC,
-                               void* scratchD, void* scratchE, int depth) {
-    ObjHitsModelBank* hitboxBuf;
-    f32 outAxial;
+void ObjHits_CheckSkeletonPair(GameObject* objA, GameObject* objB, ObjHitsSkeletonHit* hits, void* scratchB,
+                               void* scratchC, void* scratchD, void* scratchE, int depth) {
+    ObjModel* model;
+    f32 inverseDistanceSum;
     ObjHitsPriorityState* objAState;
     u8 shapeFlags;
-    int hitCount;
+    int hasHits;
     f32 ratio;
     f32 responseX;
     f32 responseY;
@@ -1956,39 +1978,28 @@ void ObjHits_CheckSkeletonPair(GameObject* objA, GameObject* objB, void* hits, v
     Vec point3D;
     Vec pointXZ;
 
-    objBState = (ObjHitsPriorityState*)objB->anim.hitReactState;
-    objAState = (ObjHitsPriorityState*)objA->anim.hitReactState;
+    objBState = ObjAnim_GetPriorityHitState(&objB->anim);
+    objAState = ObjAnim_GetPriorityHitState(&objA->anim);
     if (*(s8*)&objAState->resetHitboxMode != 0 || *(s8*)&objBState->resetHitboxMode != 0 ||
         objBState->activeHitboxMode != 0 || objAState->activeHitboxMode != 0) {
         return;
     }
-    hitboxBuf = ObjHits_GetActiveModel(objA);
+    model = ObjHits_GetActiveModel(objA);
     shapeFlags = objBState->shapeFlags;
     if ((shapeFlags & OBJHITBOX_SHAPE_SKELETON_3D) != 0) {
         point.x = objB->anim.worldPosX - playerMapOffsetX;
         point.y = objB->anim.worldPosY;
         point.z = objB->anim.worldPosZ - playerMapOffsetZ;
         point3D = point;
-        hitCount = ObjHits_CollectSkeletonHits3D(&point3D.x, objBState->primaryRadius, hitboxBuf->jointWorkspace,
-                                                 hitboxBuf, (ObjHitsSkeletonHit*)hits, &bestHit, &outAxial);
-        if (hitCount != 0) {
+        hasHits = ObjHits_CollectSkeletonHits3D(&point3D.x, objBState->primaryRadius, model->skeletonJointData, model,
+                                                hits, &bestHit, &inverseDistanceSum);
+        if (hasHits != 0) {
             ratio = (objB->anim.hitboxScale * objB->anim.rootMotionScale) /
                     (objA->anim.hitboxScale * objA->anim.rootMotionScale);
 
-            {
-                f32* pos = &point.x;
-                f32 rad = objBState->primaryRadius;
-                GameObject* ob = objB;
-                ObjHitsSkeletonHit* hh = (ObjHitsSkeletonHit*)hits;
-                ObjHitsSkeletonJointData* jd = hitboxBuf->jointWorkspace;
-                ObjHitsModelFileHeader* mf = hitboxBuf->file;
-                ObjHitsSkeletonHit* bh = bestHit;
-                ObjHits_CalcSkeletonResponse3D(pos, rad, ob, hh, jd, mf, bh,
-                                               (ratio < gObjHitsScalarZero[0])
-                                                   ? gObjHitsScalarZero[0]
-                                                   : ((ratio > gObjHitsScalarOne[0]) ? gObjHitsScalarOne[0] : ratio),
-                                               outAxial, response);
-            }
+            ObjHits_CalcSkeletonResponse3D(
+                &point.x, objBState->primaryRadius, objB, hits, model->skeletonJointData, model->file, bestHit,
+                (ratio < 0.0f) ? 0.0f : ((ratio > 1.0f) ? 1.0f : ratio), inverseDistanceSum, response);
             response[0] = ((responseX = response[0]) < -10.0f) ? -10.0f : ((responseX > 10.0f) ? 10.0f : responseX);
             responseY = response[1];
             response[1] = (responseY < -10.0f) ? -10.0f : ((responseY > 10.0f) ? 10.0f : responseY);
@@ -2001,28 +2012,16 @@ void ObjHits_CheckSkeletonPair(GameObject* objA, GameObject* objB, void* hits, v
         point.y = objB->anim.worldPosY;
         point.z = objB->anim.worldPosZ - playerMapOffsetZ;
         pointXZ = point;
-        hitCount = ObjHits_CollectSkeletonHitsXZ(&pointXZ.x, objBState->primaryRadius, hitboxBuf->jointWorkspace,
-                                                 hitboxBuf, (ObjHitsSkeletonHit*)hits, &bestHit,
-                                                 point.y + objBState->primaryCapsuleOffsetB,
-                                                 point.y + objBState->primaryCapsuleOffsetA, &outAxial);
-        if (hitCount != 0) {
+        hasHits = ObjHits_CollectSkeletonHitsXZ(&pointXZ.x, objBState->primaryRadius, model->skeletonJointData, model,
+                                                hits, &bestHit, point.y + objBState->primaryCapsuleOffsetB,
+                                                point.y + objBState->primaryCapsuleOffsetA, &inverseDistanceSum);
+        if (hasHits != 0) {
             ratio = (objB->anim.hitboxScale * objB->anim.rootMotionScale) /
                     (objA->anim.hitboxScale * objB->anim.rootMotionScale);
 
-            {
-                f32* pos = &point.x;
-                f32 rad = objBState->primaryRadius;
-                GameObject* ob = objB;
-                ObjHitsSkeletonHit* hh = (ObjHitsSkeletonHit*)hits;
-                ObjHitsSkeletonJointData* jd = hitboxBuf->jointWorkspace;
-                ObjHitsModelFileHeader* mf = hitboxBuf->file;
-                ObjHitsSkeletonHit* bh = bestHit;
-                ObjHits_CalcSkeletonResponseXZ(pos, rad, ob, hh, jd, mf, bh,
-                                               (ratio < gObjHitsScalarZero[0])
-                                                   ? gObjHitsScalarZero[0]
-                                                   : ((ratio > gObjHitsScalarOne[0]) ? gObjHitsScalarOne[0] : ratio),
-                                               outAxial, response);
-            }
+            ObjHits_CalcSkeletonResponseXZ(
+                &point.x, objBState->primaryRadius, objB, hits, model->skeletonJointData, model->file, bestHit,
+                (ratio < 0.0f) ? 0.0f : ((ratio > 1.0f) ? 1.0f : ratio), inverseDistanceSum, response);
             response[0] = ((responseX = response[0]) < -10.0f) ? -10.0f : ((responseX > 10.0f) ? 10.0f : responseX);
             responseY = response[1];
             response[1] = (responseY < -10.0f) ? -10.0f : ((responseY > 10.0f) ? 10.0f : responseY);
@@ -2036,97 +2035,94 @@ void ObjHits_CheckSkeletonPair(GameObject* objA, GameObject* objB, void* hits, v
 }
 
 void ObjHits_CheckTrackContact(GameObject* objA, GameObject* objB) {
-    u32 sphereIdx;
-    int mask2;
+    int hitMask;
     u8 contact;
     ObjHitsPriorityState* stateA;
-    u32 bits;
-    ObjHitsModelBank* modelBank;
-    int i;
-    ObjHitsModelFileHeader* modelFile;
-    ObjHitsModelHitVolume* hitVolumes;
-    float* curSpheres;
-    float* prevSpheres;
     ObjHitsPriorityState* stateB;
     int pointCount;
     TrackQueryBounds bounds;
-    TrackHitResults hb;
-    float endPoints[18];
-    float startPoints[18];
-    f32 fConv;
+    TrackHitResults hitResults;
+    Vec endPoints[6];
+    Vec startPoints[6];
+    f32 fallbackRadius;
 
     stateA = (ObjHitsPriorityState*)objA->anim.hitReactState;
-    mask2 = objB == objA ? stateA->objectHitMask >> 4 : stateA->objectHitMask & 0xf;
-    if ((mask2 != 0) && (stateA->suppressOutgoingHits == 0)) {
+    hitMask = objB == objA ? stateA->objectHitMask >> 4 : stateA->objectHitMask & 0xf;
+    if ((hitMask != 0) && (stateA->suppressOutgoingHits == 0)) {
         stateB = (ObjHitsPriorityState*)objB->anim.hitReactState;
         if ((stateB->secondaryShapeFlags & OBJHITS_SHAPE_MODEL_HIT_VOLUMES) != 0) {
-            modelBank = ObjHits_GetActiveModel(objB);
-            modelFile = modelBank->file;
-            hitVolumes = (ObjHitsModelHitVolume*)modelFile->hitVolumes;
-            bits = modelBank->bufferFlags >> 2 & 1;
-            curSpheres = modelBank->hitVolumeSphereBuffers[bits];
-            prevSpheres = modelBank->hitVolumeSphereBuffers[bits ^ 1];
+            u32 linkedSphereIndex;
+            u32 sphereBits;
+            ObjModel* model;
+            int volumeIndex;
+            ModelFileHeader* modelFile;
+            ObjModelHitSphere* currentSpheres;
+            ObjModelHitSphere* previousSpheres;
+
+            model = (ObjModel*)objB->anim.banks[objB->anim.bankIndex];
+            modelFile = model->file;
+            sphereBits = model->bufferFlags >> 2 & 1;
+            currentSpheres = (ObjModelHitSphere*)model->hitVolumeSphereBuffers[sphereBits];
+            previousSpheres = (ObjModelHitSphere*)model->hitVolumeSphereBuffers[sphereBits ^ 1];
             pointCount = 0;
-            for (i = 0; i < (int)(u32)modelFile->hitVolumeCount; i = i + 1) {
-                if ((i == hitVolumes[i].sphereIndex) && ((mask2 & 1 << hitVolumes[i].maskBit) != 0)) {
-                    bits = hitVolumes[i].linkedSpheres;
-                    if (bits != 0) {
-                        for (; (u16)bits != 0; bits = (u16)((bits & 0xffff) << 4)) {
-                            sphereIdx = (((u16)bits & 0xf000) >> 0xc) + i & 0xffff;
-                            if (pointCount < 4) {
-                                float* curEntry;
-                                float* prevEntry;
-                                int sphereOff = sphereIdx * 0x10;
-                                curEntry = (float*)((u8*)curSpheres + sphereOff);
-                                endPoints[pointCount * 3] = playerMapOffsetX + curEntry[1];
-                                endPoints[pointCount * 3 + 1] = curEntry[2];
-                                endPoints[pointCount * 3 + 2] = playerMapOffsetZ + curEntry[3];
-                                prevEntry = (float*)((u8*)prevSpheres + sphereOff);
-                                startPoints[pointCount * 3] = playerMapOffsetX + prevEntry[1];
-                                startPoints[pointCount * 3 + 1] = prevEntry[2];
-                                startPoints[pointCount * 3 + 2] = playerMapOffsetZ + prevEntry[3];
-                                hb.radii[pointCount] = *curEntry;
-                                hb.surfaceTypes[pointCount] = -1;
-                                hb.queryTypes[pointCount] = 7;
-                                pointCount = pointCount + 1;
+            for (volumeIndex = 0; volumeIndex < (int)(u32)modelFile->hitVolumeCount; volumeIndex++) {
+                if ((volumeIndex == ((ModelHitSphereDef*)modelFile->hitVolumes)[volumeIndex].sphereIndex) &&
+                    ((hitMask & 1 << ((ModelHitSphereDef*)modelFile->hitVolumes)[volumeIndex].maskBit) != 0)) {
+                    sphereBits = ((ModelHitSphereDef*)modelFile->hitVolumes)[volumeIndex].linkedSpheres;
+                    if (sphereBits != 0) {
+                        for (; (u16)sphereBits != 0; sphereBits = (u16)((sphereBits & 0xffff) << 4)) {
+                            linkedSphereIndex = (((u16)sphereBits & 0xf000) >> 0xc) + volumeIndex & 0xffff;
+                            if (pointCount < TRACK_HIT_MAX_POINTS) {
+                                endPoints[pointCount].x = playerMapOffsetX + currentSpheres[linkedSphereIndex].pos[0];
+                                endPoints[pointCount].y = currentSpheres[linkedSphereIndex].pos[1];
+                                endPoints[pointCount].z = playerMapOffsetZ + currentSpheres[linkedSphereIndex].pos[2];
+                                startPoints[pointCount].x =
+                                    playerMapOffsetX + previousSpheres[linkedSphereIndex].pos[0];
+                                startPoints[pointCount].y = previousSpheres[linkedSphereIndex].pos[1];
+                                startPoints[pointCount].z =
+                                    playerMapOffsetZ + previousSpheres[linkedSphereIndex].pos[2];
+                                hitResults.radii[pointCount] = currentSpheres[linkedSphereIndex].radius;
+                                hitResults.surfaceTypes[pointCount] = -1;
+                                hitResults.queryTypes[pointCount] = 7;
+                                pointCount += 1;
                             }
                         }
                     } else {
-                        if (pointCount < 4) {
-                            endPoints[pointCount * 3] = playerMapOffsetX + curSpheres[i * 4 + 1];
-                            endPoints[pointCount * 3 + 1] = curSpheres[i * 4 + 2];
-                            endPoints[pointCount * 3 + 2] = playerMapOffsetZ + curSpheres[i * 4 + 3];
-                            startPoints[pointCount * 3] = playerMapOffsetX + prevSpheres[i * 4 + 1];
-                            startPoints[pointCount * 3 + 1] = prevSpheres[i * 4 + 2];
-                            startPoints[pointCount * 3 + 2] = playerMapOffsetZ + prevSpheres[i * 4 + 3];
-                            hb.radii[pointCount] = curSpheres[i * 4];
-                            hb.surfaceTypes[pointCount] = -1;
-                            hb.queryTypes[pointCount] = 7;
-                            pointCount = pointCount + 1;
+                        if (pointCount < TRACK_HIT_MAX_POINTS) {
+                            endPoints[pointCount].x = playerMapOffsetX + currentSpheres[volumeIndex].pos[0];
+                            endPoints[pointCount].y = currentSpheres[volumeIndex].pos[1];
+                            endPoints[pointCount].z = playerMapOffsetZ + currentSpheres[volumeIndex].pos[2];
+                            startPoints[pointCount].x = playerMapOffsetX + previousSpheres[volumeIndex].pos[0];
+                            startPoints[pointCount].y = previousSpheres[volumeIndex].pos[1];
+                            startPoints[pointCount].z = playerMapOffsetZ + previousSpheres[volumeIndex].pos[2];
+                            hitResults.radii[pointCount] = currentSpheres[volumeIndex].radius;
+                            hitResults.surfaceTypes[pointCount] = -1;
+                            hitResults.queryTypes[pointCount] = 7;
+                            pointCount += 1;
                         }
                     }
                 }
             }
         } else {
-            endPoints[0] = objA->anim.worldPosX;
-            endPoints[1] = objA->anim.worldPosY;
-            endPoints[2] = objA->anim.worldPosZ;
-            startPoints[0] = objA->anim.previousWorldPosX;
-            startPoints[1] = objA->anim.previousWorldPosY;
-            startPoints[2] = objA->anim.previousWorldPosZ;
-            fConv = (f32)(u32)(objA)->anim.modelInstance->fallbackHitSphereRadius;
-            if (fConv < gObjHitsScalarTenth[0]) {
-                fConv = gObjHitsScalarTenth[0];
+            endPoints[0].x = objA->anim.worldPosX;
+            endPoints[0].y = objA->anim.worldPosY;
+            endPoints[0].z = objA->anim.worldPosZ;
+            startPoints[0].x = objA->anim.previousWorldPosX;
+            startPoints[0].y = objA->anim.previousWorldPosY;
+            startPoints[0].z = objA->anim.previousWorldPosZ;
+            fallbackRadius = (f32)(u32)(objA)->anim.modelInstance->fallbackHitSphereRadius;
+            if (fallbackRadius < 0.1f) {
+                fallbackRadius = 0.1f;
             }
-            hb.radii[0] = fConv;
-            hb.surfaceTypes[0] = -1;
-            hb.queryTypes[0] = 7;
+            hitResults.radii[0] = fallbackRadius;
+            hitResults.surfaceTypes[0] = -1;
+            hitResults.queryTypes[0] = 7;
             pointCount = 1;
         }
         if (pointCount != 0) {
-            hitDetect_calcSweptSphereBounds(&bounds, startPoints, endPoints, hb.radii, pointCount);
+            hitDetect_calcSweptSphereBounds(&bounds, &startPoints[0].x, &endPoints[0].x, hitResults.radii, pointCount);
             trackIntersectBroadphase(objB, &bounds, stateB->trackContactMask, 1);
-            contact = trackGetIntersect(objB, startPoints, endPoints, pointCount, &hb, 0);
+            contact = trackGetIntersect(objB, &startPoints[0].x, &endPoints[0].x, pointCount, &hitResults, 0);
             if (contact != 0) {
                 if ((contact & 1) != 0) {
                     pointCount = 0;
@@ -2137,49 +2133,58 @@ void ObjHits_CheckTrackContact(GameObject* objA, GameObject* objB) {
                 } else {
                     pointCount = 3;
                 }
-                stateB->contactHitVolume = hb.surfaceTypes[pointCount];
-                stateB->contactPosX = endPoints[pointCount * 3];
-                stateB->contactPosY = endPoints[pointCount * 3 + 1];
-                stateB->contactPosZ = endPoints[pointCount * 3 + 2];
-                if (hb.objects[pointCount] != NULL) {
-                    stateB->contactFlags = stateB->contactFlags | OBJHITS_CONTACT_FLAG_KIND_NONZERO;
+                stateB->contactHitVolume = hitResults.surfaceTypes[pointCount];
+                stateB->contactPosX = endPoints[pointCount].x;
+                stateB->contactPosY = endPoints[pointCount].y;
+                stateB->contactPosZ = endPoints[pointCount].z;
+                if (hitResults.objects[pointCount] != NULL) {
+                    stateB->contactFlags |= OBJHITS_CONTACT_FLAG_KIND_NONZERO;
                 } else {
-                    stateB->contactFlags = stateB->contactFlags | OBJHITS_CONTACT_FLAG_KIND0;
+                    stateB->contactFlags |= OBJHITS_CONTACT_FLAG_KIND0;
                 }
             }
         }
     }
 }
 
+static inline void ObjHits_ResetFrameContacts(ObjHitsPriorityState* state) {
+    state->flags &= ~OBJHITS_PRIORITY_STATE_PAIR_RESPONSE_APPLIED;
+    state->contactFlags = 0;
+    state->contactHitVolume = -1;
+    state->hitObject = NULL;
+}
+
 void ObjHits_Update(int objectCount) {
+    ObjHitsSweepEntry** entrySlotBase;
+    int slotIndex;
+    ObjHitsSweepEntry* nextEntry;
+    int hitVolumeIndex;
+    GameObject* obj;
+    GameObject* candAttachedObj;
+    ObjHitsPriorityState* objState;
+    ObjHitsSweepEntry** entrySlot;
+    int candidateIndex;
+    int slotCount;
+    ObjHitsSweepEntry* entry;
+    GameObject* candObj;
+    GameObject** objectList;
+    GameObject* listAttachedObj;
+    GameObject* attachedObj;
+    ObjHitsPriorityState* candState;
+    ObjHitsPriorityState* attachedState;
+    GameObject* listObj;
+    int currentIndex;
     u8 skeletonScratchB[1036];
     u8 skeletonScratchC[1040];
     ObjHitsSkeletonHit skeletonHits[OBJHITS_SKELETON_HIT_CAPACITY + 2];
     u8 skeletonScratchD[100];
     u8 skeletonScratchE[100];
-    GameObject* listObj;
-    ObjHitsSweepEntry** entrySlot;
-    ObjHitsSweepEntry* nextEntry;
-    int slotIndex;
-    GameObject* obj;
-    ObjHitsPriorityState* objState;
-    int candidateIndex;
-    int slotCount;
-    GameObject* candObj;
-    ObjHitsSweepEntry** entrySlotBase;
-    ObjHitsPriorityState* candState;
-    int currentIndex;
-    GameObject* attachedObj;
     ObjHitsSweepEntry* sweepEntries;
     int listCount;
     int startIndex;
-    ObjHitsSweepEntry* entry;
     ObjHitsSweepEntry* candidateEntry;
-    GameObject** objectList;
-    GameObject* candAttachedObj;
     f32 axisDiff;
     f32 diff;
-    int hitVolumeIndex;
 
     objectList = ObjList_GetObjects(&startIndex, &listCount);
     sweepEntries = gObjHitsSweepEntries;
@@ -2187,8 +2192,8 @@ void ObjHits_Update(int objectCount) {
     sweepEntries->maxX = -36288576.0f;
     gObjHitsSweepEntryPtrs[0] = sweepEntries;
     slotCount = 1;
-    entrySlotBase = &gObjHitsSweepEntryPtrs[1];
     nextEntry = &sweepEntries[1];
+    entrySlotBase = &gObjHitsSweepEntryPtrs[1];
     entrySlot = entrySlotBase;
     for (; objectCount > 0; objectCount--) {
         {
@@ -2207,17 +2212,11 @@ void ObjHits_Update(int objectCount) {
                     entrySlot++;
                     gObjHitsSweepEntryPtrs[slotCount++]->maxX = listObj->anim.worldPosX + listState->sweepRadiusX;
                 }
-                listState->flags = listState->flags & ~OBJHITS_PRIORITY_STATE_PAIR_RESPONSE_APPLIED;
-                listState->contactFlags = 0;
-                listState->contactHitVolume = -1;
-                listState->activeHit = 0;
-                attachedObj = listObj->childObjs[0];
-                if ((attachedObj != 0) && (attachedObj->anim.classId == 0x2d)) {
-                    listState = ObjAnim_GetPriorityHitState(&attachedObj->anim);
-                    listState->flags = listState->flags & ~OBJHITS_PRIORITY_STATE_PAIR_RESPONSE_APPLIED;
-                    listState->contactFlags = 0;
-                    listState->contactHitVolume = -1;
-                    listState->activeHit = 0;
+                ObjHits_ResetFrameContacts(listState);
+                listAttachedObj = listObj->childObjs[0];
+                if ((listAttachedObj != 0) && (listAttachedObj->anim.classId == 0x2d)) {
+                    attachedState = (ObjHitsPriorityState*)listAttachedObj->anim.hitReactState;
+                    ObjHits_ResetFrameContacts(attachedState);
                 }
             }
             objectList++;
@@ -2257,10 +2256,10 @@ void ObjHits_Update(int objectCount) {
                     candState = (ObjHitsPriorityState*)candObj->anim.hitReactState;
                     if ((slotIndex != candidateIndex) && (obj->anim.parent != candObj)) {
                         diff = obj->anim.worldPosZ - candObj->anim.worldPosZ;
-                        diff = (diff > gObjHitsScalarZero[0]) ? diff : -diff;
+                        diff = (diff > 0.0f) ? diff : -diff;
                         if (diff < objState->primaryRadiusXZ + candState->primaryRadiusXZ) {
                             diff = obj->anim.worldPosY - candObj->anim.worldPosY;
-                            diff = (diff > *(const f32*)&gObjHitsScalarZero[0]) ? diff : -diff;
+                            diff = (diff > 0.0f) ? diff : -diff;
                             if ((diff < objState->primaryRadiusY + candState->primaryRadiusY) &&
                                 ((objState->flags & OBJHITS_PRIORITY_STATE_POSITION_DIRTY) == 0) &&
                                 ((candState->flags & OBJHITS_PRIORITY_STATE_POSITION_DIRTY) == 0) &&
@@ -2286,7 +2285,7 @@ void ObjHits_Update(int objectCount) {
                             }
                         }
                         if (diff < objState->secondaryRadiusXZ + candState->secondaryRadiusXZ) {
-                            axisDiff = (obj->anim.worldPosY - candObj->anim.worldPosY > gObjHitsScalarZero[0])
+                            axisDiff = (obj->anim.worldPosY - candObj->anim.worldPosY > 0.0f)
                                            ? obj->anim.worldPosY - candObj->anim.worldPosY
                                            : -(obj->anim.worldPosY - candObj->anim.worldPosY);
                             if ((axisDiff < objState->secondaryRadiusY + candState->secondaryRadiusY) &&
@@ -2337,7 +2336,7 @@ void ObjHits_Update(int objectCount) {
             objState->worldPosZ = obj->anim.localPosZ;
         }
         objState->activeHitboxMode = 0;
-        objState->flags = objState->flags & ~OBJHITS_PRIORITY_STATE_HITBOX_BUFFER_CACHED;
+        objState->flags &= ~OBJHITS_PRIORITY_STATE_HITBOX_BUFFER_CACHED;
         if (((objState->priorityHitCount != 0) ||
              ((objState->flags & OBJHITS_PRIORITY_STATE_PAIR_RESPONSE_APPLIED) != 0)) &&
             ((objState->flags & OBJHITS_PRIORITY_STATE_POSITION_DIRTY) == 0) && ((objState->flags & 0x4000) == 0)) {
@@ -2362,16 +2361,17 @@ u32 ObjHitReact_Update(GameObject* obj, ObjHitReactEntry* reactionEntryTable, u3
     ObjAnimDef* animDef;
     ObjAnimComponent* objAnim;
     int moveEnded;
-    int hitType;
+    int priorityHitType;
     ObjHitReactEntry* reactionEntry;
-    StaffCollisionInterface** effectResource;
-    bool sfxActive;
-    PartFxSpawnParams effectParams;
-    StaffCollisionColorArgs effectColorArgs;
+    StaffCollisionInterface** staffCollisionResource;
+    bool isSfxPlaying;
+    PartFxSpawnParams hitEffectParams;
+    StaffCollisionColorArgs hitEffectColor;
     int hitSphereIndex;
+    ModelHitSphereDef* hitSphereDefRow;
 
     objAnim = &obj->anim;
-    effectColorArgs = gObjHitReactEffectColorArgs;
+    hitEffectColor = gObjHitReactEffectColorArgs;
     if ((reactionState & OBJHITREACT_REACTION_STATE_MASK) != OBJHITREACT_REACTION_STATE_INACTIVE) {
         OSReport(sObjHitReactHitstateFrameString, objAnim->currentMoveProgress);
         moveEnded = ObjAnim_AdvanceCurrentMove(obj, (double)*reactionStepScale, (double)timeDelta, NULL);
@@ -2380,47 +2380,49 @@ u32 ObjHitReact_Update(GameObject* obj, ObjHitReactEntry* reactionEntryTable, u3
             reactionState = OBJHITREACT_REACTION_STATE_INACTIVE;
         }
     }
-    hitType = ObjHits_GetPriorityHitWithPosition((GameObject*)(obj), 0, &hitSphereIndex, 0, &effectParams.posX,
-                                                 &effectParams.posY, &effectParams.posZ);
-    if (hitType != 0) {
-        ObjModel* model = ObjAnim_GetActiveModel(objAnim);
-        effectParams.posX = effectParams.posX + playerMapOffsetX;
-        effectParams.posZ = effectParams.posZ + playerMapOffsetZ;
-        effectParams.scale = gObjHitsScalarOne[0];
-        effectParams.rotZ = 0;
-        effectParams.rotY = 0;
-        effectParams.rotX = 0;
-        animDef = model->file;
-        hitSphereIndex = ObjAnim_GetHitReactEntryIndex(animDef, hitSphereIndex);
+    priorityHitType = ObjHits_GetPriorityHitWithPosition(
+        (GameObject*)(obj), 0, &hitSphereIndex, 0, &hitEffectParams.posX, &hitEffectParams.posY, &hitEffectParams.posZ);
+    if (priorityHitType != 0) {
+        ObjAnimBank* bank = ObjAnim_GetActiveBank(objAnim);
+        hitEffectParams.posX += playerMapOffsetX;
+        hitEffectParams.posZ += playerMapOffsetZ;
+        hitEffectParams.scale = 1.0f;
+        hitEffectParams.rotZ = 0;
+        hitEffectParams.rotY = 0;
+        hitEffectParams.rotX = 0;
+        animDef = bank->animDef;
+        hitSphereDefRow = (ModelHitSphereDef*)animDef->hitReactTable;
+        hitSphereIndex = hitSphereDefRow[hitSphereIndex].sphereIndex;
         if (hitSphereIndex >= (int)(reactionEntryCount & OBJHITREACT_ENTRY_COUNT_MASK)) {
             OSReport(sObjHitReactSphereOverflowString, hitSphereIndex);
             hitSphereIndex = 0;
         }
         reactionEntry = &reactionEntryTable[hitSphereIndex];
-        if (hitType != OBJHITREACT_COLLISION_SKIP_REACTION) {
+        if (priorityHitType != OBJHITREACT_COLLISION_SKIP_REACTION) {
             if ((reactionEntry->primaryHitSfxId > OBJHITREACT_NO_SFX_ID) &&
-                (sfxActive = Sfx_IsPlayingFromObject(obj, (u16)reactionEntry->primaryHitSfxId), !sfxActive)) {
+                (isSfxPlaying = Sfx_IsPlayingFromObject(obj, (u16)reactionEntry->primaryHitSfxId), !isSfxPlaying)) {
                 Sfx_PlayFromObject(obj, reactionEntry->primaryHitSfxId);
             }
             if ((reactionEntry->secondaryHitSfxId > OBJHITREACT_NO_SFX_ID) &&
-                (sfxActive = Sfx_IsPlayingFromObject(obj, (u16)reactionEntry->secondaryHitSfxId), !sfxActive)) {
+                (isSfxPlaying = Sfx_IsPlayingFromObject(obj, (u16)reactionEntry->secondaryHitSfxId), !isSfxPlaying)) {
                 Sfx_PlayFromObject(obj, reactionEntry->secondaryHitSfxId);
             }
             if (reactionEntry->hitEffectMode == OBJHITREACT_HIT_FX_MODE_EFFECT) {
-                effectResource = Resource_Acquire(OBJHITREACT_HIT_EFFECT_ID, OBJHITREACT_HIT_EFFECT_RESOURCE_COUNT);
-                (*effectResource)
-                    ->spawn(OBJHITREACT_HIT_EFFECT_PARENT_NONE, OBJHITREACT_HIT_EFFECT_MODE, &effectParams,
-                            OBJHITREACT_HIT_EFFECT_SPAWN_FLAGS, OBJHITREACT_HIT_EFFECT_NO_SOURCE, &effectColorArgs);
-                if (effectResource != NULL) {
-                    Resource_Release(effectResource);
+                staffCollisionResource =
+                    Resource_Acquire(OBJHITREACT_HIT_EFFECT_ID, OBJHITREACT_HIT_EFFECT_RESOURCE_COUNT);
+                (*staffCollisionResource)
+                    ->spawn(OBJHITREACT_HIT_EFFECT_PARENT_NONE, OBJHITREACT_HIT_EFFECT_MODE, &hitEffectParams,
+                            OBJHITREACT_HIT_EFFECT_SPAWN_FLAGS, OBJHITREACT_HIT_EFFECT_NO_SOURCE, &hitEffectColor);
+                if (staffCollisionResource != NULL) {
+                    Resource_Release(staffCollisionResource);
                 }
             } else {
-                objDoHitParticleFx((void*)obj, 0.014f, &effectParams, OBJHITREACT_ALT_EFFECT_COUNT, NULL);
+                objDoHitParticleFx(obj, 0.014f, &hitEffectParams, OBJHITREACT_ALT_EFFECT_COUNT, NULL);
             }
         }
         if (((reactionState & OBJHITREACT_REACTION_STATE_MASK) == OBJHITREACT_REACTION_STATE_INACTIVE) &&
             (reactionEntry->reactionMoveId > OBJHITREACT_NO_REACTION_ANIM)) {
-            ObjAnim_SetCurrentMove(obj, reactionEntry->reactionMoveId, gObjHitsScalarZero[0], 0);
+            ObjAnim_SetCurrentMove(obj, reactionEntry->reactionMoveId, 0.0f, 0);
             *reactionStepScale = reactionEntry->reactionStepScale;
             reactionState = OBJHITREACT_REACTION_STATE_ACTIVE;
         }
@@ -2452,35 +2454,33 @@ void ObjHitReact_ResetActiveObjects(int objectCount) {
                     if (gObjHitReactResetObjectCount < OBJHITREACT_MAX_RESET_OBJECTS) {
                         gObjHitReactResetObjects[gObjHitReactResetObjectCount++] = objAnim;
                     }
-                    priorityState->activeHit = 0;
+                    priorityState->hitObject = NULL;
                     priorityState->flags = (s16)(priorityState->flags & ~OBJHITS_PRIORITY_STATE_PAIR_RESPONSE_APPLIED);
-                    priorityState->capsuleScale = OBJHITREACT_RESET_FRAME_COUNT;
+                    priorityState->nearestPairDistance = OBJHITS_PAIR_DISTANCE_LIMIT;
                 }
             }
         }
-        objectListCursor = objectListCursor + 1;
-        objectCount = objectCount + -1;
+        objectListCursor += 1;
+        objectCount += -1;
     }
 }
 
-uintptr_t ObjHitbox_AllocRotatedBounds(ObjHitbox* hitbox, uintptr_t arena) {
-    GameObject* obj;
+u8* ObjHitbox_AllocRotatedBounds(ObjAnimComponent* objAnim, u8* arena) {
     ObjHitboxTransformState* transformState;
 
-    obj = (GameObject*)hitbox;
-    transformState = (ObjHitboxTransformState*)((arena + 3) & ~(uintptr_t)3);
-    obj->anim.hitboxTransformState = transformState;
-    if (obj->anim.hitboxTransformState != NULL) {
-        obj->anim.hitboxTransformState->activeMatrixIndex = 0;
-        obj->anim.hitboxTransformState->resetFrames = OBJHITBOX_ROTATED_BOUNDS_RESET_FRAMES;
-        obj->anim.hitboxTransformState->contactObjectCount = 0;
-        ObjHitbox_UpdateRotatedBounds(hitbox, 1);
-        ObjHitbox_UpdateRotatedBounds(hitbox, 1);
+    transformState = (ObjHitboxTransformState*)roundUpTo4((size_t)arena);
+    objAnim->hitboxTransformState = transformState;
+    if (objAnim->hitboxTransformState != NULL) {
+        objAnim->hitboxTransformState->activeMatrixIndex = 0;
+        objAnim->hitboxTransformState->resetFrames = OBJHITBOX_ROTATED_BOUNDS_RESET_FRAMES;
+        objAnim->hitboxTransformState->contactObjectCount = 0;
+        ObjHitbox_UpdateRotatedBounds(objAnim, 1);
+        ObjHitbox_UpdateRotatedBounds(objAnim, 1);
     }
-    return (uintptr_t)transformState + sizeof(ObjHitboxTransformState);
+    return (u8*)transformState + sizeof(ObjHitboxTransformState);
 }
 
-void ObjHitReact_LoadMoveEntries(ObjAnimComponent* objAnim, ObjModel* model, int objType, ObjHitReactState* hitState,
+void ObjHitReact_LoadMoveEntries(ObjAnimComponent* objAnim, ObjAnimBank* bank, int objType, ObjHitReactState* hitState,
                                  int moveId, int async) {
     int moveEntryWordIndex;
     s16* moveEntryTable;
@@ -2515,36 +2515,47 @@ void ObjHitReact_LoadMoveEntries(ObjAnimComponent* objAnim, ObjModel* model, int
     return;
 }
 
-uintptr_t ObjHitReact_InitState(int objType, ObjModel* model, ObjHitReactState* hitState, uintptr_t entryArena,
-                                ObjAnimComponent* objAnim) {
+u8* ObjHitReact_InitState(int objType, ObjAnimBank* bank, ObjHitReactState* hitState, u8* entryArena,
+                          ObjAnimComponent* objAnim) {
     ObjHitReactEntry* entries;
 
-    if (model == NULL) {
+    if (bank == NULL) {
         return entryArena;
     }
     ObjHitReact_SetEntryBufferByteCapacity(hitState, OBJHITREACT_ENTRY_ARENA_BYTES);
-    entries = (ObjHitReactEntry*)((entryArena + 7) & ~(uintptr_t)7);
+    entries = (ObjHitReactEntry*)roundUpTo8((size_t)entryArena);
     ObjHitReact_SetEntries(hitState, entries);
-    entryArena = (uintptr_t)entries + ObjHitReact_GetEntryBufferByteCapacity(hitState);
+    entryArena = (u8*)entries + ObjHitReact_GetEntryBufferByteCapacity(hitState);
     ((ObjHitsPriorityState*)hitState)->activeHitboxMode = OBJHITREACT_ACTIVE_HITBOX_MODE;
     if ((((ObjHitsPriorityState*)hitState)->shapeFlags & OBJHITS_SHAPE_RESET_MODE_MASK) != 0) {
         ((ObjHitsPriorityState*)hitState)->resetHitboxMode = OBJHITREACT_RESET_HITBOX_MODE;
     }
-    ObjHitReact_LoadMoveEntries(objAnim, model, objType, hitState, 0, 1);
+    ObjHitReact_LoadMoveEntries(objAnim, bank, objType, hitState, 0, 1);
     return entryArena;
 }
 
 char sObjHitReactHitstateFrameString[] = "hitstate frame=%f\n";
 char sObjHitReactSphereOverflowString[] = "objHitReact.c: sphere overflow! %d\n";
 
-void ObjHitbox_SetStateIndex(GameObject* object, ObjHitReactState* hitStatePtr, int stateIndex) {
-    ObjHitsPriorityState* priorityState;
-    int modelOrSlotIndex;
+static inline void ObjHits_InvalidateObjectWorkSlots(GameObject* object) {
+    int slotIndex;
     ObjHitsPriorityWorkSlot* workSlot;
 
-    modelOrSlotIndex = object->anim.modelInstance->modelCount;
-    if (stateIndex >= modelOrSlotIndex) {
-        stateIndex = modelOrSlotIndex - 1;
+    for (slotIndex = 0; (s16)slotIndex < OBJHITS_PRIORITY_WORK_SLOT_COUNT; slotIndex++) {
+        workSlot = &gObjHitsPriorityHitStates[slotIndex];
+        if ((workSlot->active != 0) && (workSlot->object == object)) {
+            workSlot->active = 0;
+        }
+    }
+}
+
+void ObjHitbox_SetStateIndex(GameObject* object, ObjHitReactState* hitStatePtr, int stateIndex) {
+    ObjHitsPriorityState* priorityState;
+    int modelCount;
+
+    modelCount = object->anim.modelInstance->modelCount;
+    if (stateIndex >= modelCount) {
+        stateIndex = modelCount - 1;
     } else if (stateIndex < 0) {
         stateIndex = 0;
     }
@@ -2552,12 +2563,7 @@ void ObjHitbox_SetStateIndex(GameObject* object, ObjHitReactState* hitStatePtr, 
     if (priorityState->stateIndex == stateIndex) {
         return;
     }
-    for (modelOrSlotIndex = 0; (s16)modelOrSlotIndex < OBJHITS_PRIORITY_WORK_SLOT_COUNT; modelOrSlotIndex++) {
-        workSlot = &gObjHitsPriorityHitStates[modelOrSlotIndex];
-        if ((workSlot->active != 0) && (workSlot->object == object)) {
-            workSlot->active = 0;
-        }
-    }
+    ObjHits_InvalidateObjectWorkSlots(object);
     priorityState->stateIndex = stateIndex;
     return;
 }
@@ -2626,7 +2632,7 @@ void ObjHitbox_SetCapsuleBounds(ObjAnimComponent* obj, s16 radius, s16 verticalM
             hitState->primaryCapsuleOffsetB = vmax;
             hitState->primaryRadius = r16;
             hitState->primaryRadiusSquared = (float)(s32)hitState->primaryRadius * (float)(s32)hitState->primaryRadius;
-            hitState->capsuleScale = OBJHITBOX_DEFAULT_CAPSULE_SCALE;
+            hitState->nearestPairDistance = OBJHITS_PAIR_DISTANCE_LIMIT;
             hitState->primaryRadiusY = obj->hitboxScale * obj->rootMotionScale;
             absVal = vmin;
             if (absVal < 0) {
@@ -2822,11 +2828,11 @@ void ObjHits_SyncObjectPosition(GameObject* obj) {
     return;
 }
 
-uintptr_t ObjHits_AllocObjectState(GameObject* obj, uintptr_t arena) {
-    uintptr_t stateArena;
+u8* ObjHits_AllocObjectState(GameObject* obj, u8* arena) {
+    u8* stateArena;
     ObjHitsPriorityState* hitState;
 
-    stateArena = (arena + 3) & ~(uintptr_t)3;
+    stateArena = (u8*)roundUpTo4((size_t)arena);
     obj->anim.hitReactState = (ObjHitReactState*)stateArena;
     hitState = (ObjHitsPriorityState*)obj->anim.hitReactState;
     ObjHits_RefreshObjectState(obj);
@@ -2840,7 +2846,7 @@ uintptr_t ObjHits_AllocObjectState(GameObject* obj, uintptr_t arena) {
 void ObjHits_RefreshObjectState(GameObject* object) {
     ObjAnimComponent* obj;
     ObjHitsPriorityState* hitState;
-    ObjModel* activeModel;
+    ObjAnimBank* activeBank;
     short capsuleOffsetA;
     short capsuleOffsetB;
 
@@ -2850,9 +2856,9 @@ void ObjHits_RefreshObjectState(GameObject* object) {
         hitState->flags = obj->modelInstance->hitboxFlags;
         hitState->shapeFlags = obj->modelInstance->primaryHitboxShapeFlags;
         if ((hitState->shapeFlags & OBJHITS_SHAPE_SKELETON) != 0) {
-            activeModel = ObjAnim_GetActiveModel(obj);
-            if (((activeModel->file->flags & OBJANIM_DEF_FLAG_SKELETON_HITBOXES) == 0) ||
-                (*(void**)(((int*)activeModel) + 5) == 0)) {
+            activeBank = ObjAnim_GetActiveBank(obj);
+            if (((activeBank->animDef->flags & OBJANIM_DEF_FLAG_SKELETON_HITBOXES) == 0) ||
+                (*(void**)(((int*)activeBank) + 5) == 0)) {
                 hitState->shapeFlags &= ~OBJHITS_SHAPE_SKELETON;
             }
         }
@@ -2862,7 +2868,7 @@ void ObjHits_RefreshObjectState(GameObject* object) {
         hitState->primaryCapsuleOffsetA = obj->modelInstance->primaryCapsuleOffsetA;
         hitState->primaryCapsuleOffsetB = obj->modelInstance->primaryCapsuleOffsetB;
         hitState->stateIndex = (s8)(int)obj->modelInstance->hitboxStateIndex;
-        hitState->capsuleScale = OBJHITBOX_DEFAULT_CAPSULE_SCALE;
+        hitState->nearestPairDistance = OBJHITS_PAIR_DISTANCE_LIMIT;
         hitState->primaryRadiusSquared = (float)(s32)hitState->primaryRadius * (float)(s32)hitState->primaryRadius;
         hitState->secondaryShapeFlags = obj->modelInstance->secondaryHitboxShapeFlags;
         hitState->secondaryRadius = obj->modelInstance->secondaryHitboxRadius;
@@ -2927,43 +2933,48 @@ void ObjHits_RefreshObjectState(GameObject* object) {
 }
 
 int ObjHits_RecordObjectHit(GameObject* obj, GameObject* hitObj, s8 priority, int hitVolume, s8 sphereIndex) {
-    if (priority == 0) {
+    ObjAnimComponent* sourceObj;
+    ObjAnimComponent* targetObj;
+    ObjHitsPriorityState* hitState;
+    int hitSlot;
+    u8 hitVolumeId;
+
+    if (priority == '\0') {
         return 0;
     }
-
-    ObjHitsPriorityState* hitState = (ObjHitsPriorityState*)obj->anim.hitReactState;
+    sourceObj = (ObjAnimComponent*)obj;
+    targetObj = (ObjAnimComponent*)hitObj;
+    hitState = (ObjHitsPriorityState*)sourceObj->hitReactState;
     if ((hitState->flags & OBJHITS_PRIORITY_STATE_ENABLED) == 0) {
         return 0;
     }
-
-    if (hitObj != NULL && hitObj->anim.hitReactState != NULL) {
-        ((ObjHitsPriorityState*)hitObj->anim.hitReactState)->lastHitObject = (uintptr_t)obj;
+    if ((targetObj != NULL) && (targetObj->hitReactState != NULL)) {
+        ((ObjHitsPriorityState*)targetObj->hitReactState)->lastHitObject = (uintptr_t)obj;
     }
-
-    int hitSlot = 0;
+    hitSlot = 0;
+    hitVolumeId = hitVolume;
     while (hitSlot < hitState->priorityHitCount) {
         if ((void*)hitState->hitObjects[hitSlot] == (void*)hitObj) {
             if (hitState->priorities[hitSlot] > priority) {
                 hitState->sphereIndices[hitSlot] = sphereIndex;
                 hitState->priorities[hitSlot] = priority;
-                hitState->hitVolumes[hitSlot] = hitVolume;
-                hitState->hitPosX[hitSlot] = obj->anim.localPosX;
-                hitState->hitPosY[hitSlot] = obj->anim.localPosY;
-                hitState->hitPosZ[hitSlot] = obj->anim.localPosZ;
+                hitState->hitVolumes[hitSlot] = hitVolumeId;
+                hitState->hitPosX[hitSlot] = sourceObj->localPosX;
+                hitState->hitPosY[hitSlot] = sourceObj->localPosY;
+                hitState->hitPosZ[hitSlot] = sourceObj->localPosZ;
             }
             hitSlot = hitState->priorityHitCount + 1;
         }
-        hitSlot = hitSlot + 1;
+        hitSlot += 1;
     }
-
-    if (hitSlot == hitState->priorityHitCount && hitState->priorityHitCount < OBJHITS_PRIORITY_HIT_COUNT) {
+    if ((hitSlot == hitState->priorityHitCount) && (hitState->priorityHitCount < OBJHITS_PRIORITY_HIT_COUNT)) {
         hitState->sphereIndices[hitState->priorityHitCount] = sphereIndex;
         hitState->priorities[hitState->priorityHitCount] = priority;
-        hitState->hitVolumes[hitState->priorityHitCount] = hitVolume;
+        hitState->hitVolumes[hitState->priorityHitCount] = hitVolumeId;
         hitState->hitObjects[hitState->priorityHitCount] = (uintptr_t)hitObj;
-        hitState->hitPosX[hitState->priorityHitCount] = obj->anim.localPosX;
-        hitState->hitPosY[hitState->priorityHitCount] = obj->anim.localPosY;
-        hitState->hitPosZ[hitState->priorityHitCount] = obj->anim.localPosZ;
+        hitState->hitPosX[hitState->priorityHitCount] = sourceObj->localPosX;
+        hitState->hitPosY[hitState->priorityHitCount] = sourceObj->localPosY;
+        hitState->hitPosZ[hitState->priorityHitCount] = sourceObj->localPosZ;
         hitState->priorityHitCount++;
     }
     return 1;
@@ -3003,7 +3014,7 @@ int ObjHits_RecordPositionHit(GameObject* obj, GameObject* hitObj, s8 priority, 
             }
             hitSlot = hitState->priorityHitCount + 1;
         }
-        hitSlot = hitSlot + 1;
+        hitSlot += 1;
     }
     if ((hitSlot == hitState->priorityHitCount) && (hitState->priorityHitCount < OBJHITS_PRIORITY_HIT_COUNT)) {
         hitState->sphereIndices[hitState->priorityHitCount] = sphereIndex;
@@ -3142,11 +3153,11 @@ void ObjHitReact_UpdateResetObjects(void) {
             (obj->activeHitboxMode != OBJHITREACT_DISABLED_HITBOX_MODE)) {
             Obj_UpdateObject((GameObject*)obj);
         }
-        objectOffset = objectOffset + 4;
+        objectOffset += 4;
     }
     objectOffset = 0;
     for (; objectOffset < gObjHitReactResetObjectCount; objectOffset = objectOffset + 1) {
-        ObjHitbox_UpdateRotatedBounds((ObjHitbox*)gObjHitReactResetObjects[objectOffset], 1);
+        ObjHitbox_UpdateRotatedBounds(gObjHitReactResetObjects[objectOffset], 1);
     }
     return;
 }
@@ -3172,11 +3183,11 @@ void ObjHits_InitWorkBuffers(void) {
         (ObjAnimComponent**)mmAlloc(OBJHITREACT_MAX_RESET_OBJECTS * sizeof(ObjAnimComponent*), 0xe, 0);
     gObjHitsPriorityHitStates = mmAlloc(OBJHITS_PRIORITY_WORK_SLOT_COUNT * sizeof(ObjHitsPriorityWorkSlot), 0xe, 0);
     gObjHitsWorkBuffer = mmAlloc(0x1900, 0xe, 0);
-    gObjHitsPrimaryHitboxBufferScratch0 = mmAlloc(0x400, 0xe, 0);
-    gObjHitsPrimaryHitboxBufferScratch1 = mmAlloc(0x400, 0xe, 0);
-    gObjHitsSecondaryHitboxBufferScratch0 = mmAlloc(0x400, 0xe, 0);
-    gObjHitsSecondaryHitboxBufferScratch1 = mmAlloc(0x400, 0xe, 0);
-    gObjHitsPriorityHitTickDelta = gObjHitsScalarTwo[0];
+    gObjHitsPrimaryHitboxScratchBuffers[0] = mmAlloc(0x400, 0xe, 0);
+    gObjHitsPrimaryHitboxScratchBuffers[1] = mmAlloc(0x400, 0xe, 0);
+    gObjHitsSecondaryHitboxScratchBuffers[0] = mmAlloc(0x400, 0xe, 0);
+    gObjHitsSecondaryHitboxScratchBuffers[1] = mmAlloc(0x400, 0xe, 0);
+    gObjHitsPriorityHitTickDelta = 2.0f;
     for (hitVolumeIndex = 0; hitVolumeIndex < 5; hitVolumeIndex++) {
         gObjHitsActiveHitVolumeObjects[hitVolumeIndex] = 0;
     }

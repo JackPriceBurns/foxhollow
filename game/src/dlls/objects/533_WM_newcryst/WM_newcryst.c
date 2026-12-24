@@ -24,44 +24,35 @@ typedef enum WmNewCrystalParticleId {
     WMNEWCRYSTAL_PARTICLE_ID = 0x7ed
 } WmNewCrystalParticleId;
 
-typedef struct WmNewCrystalBurstOrigin {
-    u8 pad00[6];
-    s16 pathPoint;
-    u8 pad08[4];
-    Vec3f position;
-} WmNewCrystalBurstOrigin;
-
 typedef struct WmNewCrystalState {
-    ObjFxCrystalOrbitState primaryOrbit;
-    ObjFxCrystalOrbitState secondaryOrbit;
+    s16 fxState[0x1A];
+    s16 secondaryFxState[0x1A];
     u8 greenBurstsActive;
+    u8 pad69[3];
 } WmNewCrystalState;
 
-STATIC_ASSERT(offsetof(WmNewCrystalBurstOrigin, pathPoint) == 0x06);
-STATIC_ASSERT(offsetof(WmNewCrystalBurstOrigin, position) == 0x0C);
-STATIC_ASSERT(sizeof(WmNewCrystalBurstOrigin) == 0x18);
-STATIC_ASSERT(offsetof(WmNewCrystalState, secondaryOrbit) == 0x34);
+STATIC_ASSERT(offsetof(WmNewCrystalState, secondaryFxState) == 0x34);
 STATIC_ASSERT(offsetof(WmNewCrystalState, greenBurstsActive) == 0x68);
 STATIC_ASSERT(sizeof(WmNewCrystalState) == 0x6C);
 
 int WM_newcrystal_SeqFn(GameObject* obj, int unused, ObjSeqState* animUpdate) {
     WmNewCrystalState* state;
-    WmNewCrystalBurstOrigin burstOrigin;
+    PartFxSpawnParams params;
     Vec cameraDelta;
 
     state = obj->extra;
     for (s32 eventIndex = 0; eventIndex < animUpdate->eventCount; eventIndex++) {
         switch (animUpdate->eventIds[eventIndex]) {
         case WMNEWCRYSTAL_EVENT_DETONATE:
-            PSVECSubtract((Vec*)&Camera_GetCurrent()->x, (Vec*)&obj->anim.localPosX, &cameraDelta);
+            PSVECSubtract((Vec*)&Camera_GetCurrent()->x, &obj->anim.localPos, &cameraDelta);
             PSVECNormalize(&cameraDelta, &cameraDelta);
             PSVECScale(&cameraDelta, &cameraDelta, 100.0f);
-            PSVECAdd((Vec*)&obj->anim.localPosX, &cameraDelta, (Vec*)&obj->anim.localPosX);
+            PSVECAdd(&obj->anim.localPos, &cameraDelta, &obj->anim.localPos);
             obj->anim.worldPosX = obj->anim.localPosX;
             obj->anim.worldPosY = obj->anim.localPosY;
             obj->anim.worldPosZ = obj->anim.localPosZ;
             spawnExplosion(obj, 100.0f, 1, 1, 0, 0, 0, 0, 0);
-            obj->anim.flags = obj->anim.flags | OBJANIM_FLAG_HIDDEN;
+            obj->anim.flags |= OBJANIM_FLAG_HIDDEN;
             if (obj->anim.romDefNo == WMNEWCRYSTAL_OBJECT_BLUE) {
                 mainSetBits(GAMEBIT_WM_KrystalCrystalized, 0);
             }
@@ -77,24 +68,26 @@ int WM_newcrystal_SeqFn(GameObject* obj, int unused, ObjSeqState* animUpdate) {
     }
 
     if (obj->anim.romDefNo == WMNEWCRYSTAL_OBJECT_BLUE) {
-        if (mainGetBit(GAMEBIT_WM_KrystalRelated0E49) == 0) {
-            (*gPartfxInterface)->spawnObject(obj, WMNEWCRYSTAL_PARTICLE_ID, NULL, 2, -1, NULL);
-            (*gPartfxInterface)->spawnObject(obj, WMNEWCRYSTAL_PARTICLE_ID, &burstOrigin, 2, -1, NULL);
+        if (mainGetBit(GAMEBIT_WM_NewCrystalAmbientFx) == 0) {
+            (*gPartfxInterface)->spawnEffect(obj, WMNEWCRYSTAL_PARTICLE_ID, NULL, 2, -1, NULL);
+            (*gPartfxInterface)->spawnEffect(obj, WMNEWCRYSTAL_PARTICLE_ID, &params, 2, -1, NULL);
         }
-        objfx_spawnCrystalOrbitEffects(obj, &state->primaryOrbit, 640.0f, 36.0f, -60.0f, 5.0f, 100.0f, 1);
-        objfx_spawnCrystalOrbitEffects(obj, &state->secondaryOrbit, 640.0f, 36.0f, 60.0f, 5.0f, 0.0f, 1);
+        objfx_spawnCrystalOrbitEffects(obj, state->fxState, 640.0f, 36.0f, -60.0f, 5.0f, 100.0f, 1);
+        objfx_spawnCrystalOrbitEffects(obj, state->secondaryFxState, 640.0f, 36.0f, 60.0f, 5.0f, 0.0f, 1);
     } else if (obj->anim.romDefNo == WMNEWCRYSTAL_OBJECT_GREEN && state->greenBurstsActive != 0) {
-        ObjPath_GetPointLocalPosition(obj, 0, &burstOrigin.position.x, &burstOrigin.position.y,
-                                      &burstOrigin.position.z);
-        PSVECScale(&burstOrigin.position, &burstOrigin.position, obj->anim.rootMotionScale);
-        burstOrigin.pathPoint = 1;
-        objfx_spawnDirectionalBurst(obj, 5, 2.0f, 1, 1, 10, 4.0f, &burstOrigin, 0);
+        ObjPath_GetPointLocalPosition(obj, 0, &params.x, &params.y, &params.z);
+        params.x *= obj->anim.rootMotionScale;
+        params.y *= obj->anim.rootMotionScale;
+        params.z *= obj->anim.rootMotionScale;
+        params.effectParam = 1;
+        objfx_spawnDirectionalBurst(obj, 5, 2.0f, 1, 1, 10, 4.0f, &params, 0);
 
-        ObjPath_GetPointLocalPosition(obj, 1, &burstOrigin.position.x, &burstOrigin.position.y,
-                                      &burstOrigin.position.z);
-        PSVECScale(&burstOrigin.position, &burstOrigin.position, obj->anim.rootMotionScale);
-        burstOrigin.pathPoint = 0;
-        objfx_spawnDirectionalBurst(obj, 5, 2.0f, 1, 1, 10, 4.0f, &burstOrigin, 0);
+        ObjPath_GetPointLocalPosition(obj, 1, &params.x, &params.y, &params.z);
+        params.x *= obj->anim.rootMotionScale;
+        params.y *= obj->anim.rootMotionScale;
+        params.z *= obj->anim.rootMotionScale;
+        params.effectParam = 0;
+        objfx_spawnDirectionalBurst(obj, 5, 2.0f, 1, 1, 10, 4.0f, &params, 0);
     }
     return 0;
 }

@@ -116,11 +116,11 @@ void AreaFXEmit_emitBurst(GameObject* obj, int count) {
                     args.posY += obj->anim.localPosY;
                     args.posZ += obj->anim.localPosZ;
                     (*gPartfxInterface)
-                        ->spawnObject(obj, state->effectId, &args, AREAFXEMIT_WORLD_SPAWN_MODE, AREAFXEMIT_MODEL_NONE,
+                        ->spawnEffect(obj, state->effectId, &args, AREAFXEMIT_WORLD_SPAWN_MODE, AREAFXEMIT_MODEL_NONE,
                                       NULL);
                 } else {
                     (*gPartfxInterface)
-                        ->spawnObject(obj, state->effectId, &args, AREAFXEMIT_LOCAL_SPAWN_MODE, AREAFXEMIT_MODEL_NONE,
+                        ->spawnEffect(obj, state->effectId, &args, AREAFXEMIT_LOCAL_SPAWN_MODE, AREAFXEMIT_MODEL_NONE,
                                       NULL);
                 }
             }
@@ -146,7 +146,7 @@ void AreaFXEmit_emitEffect(GameObject* obj) {
                 AREAFXEMIT_ROTATE_FROM_LOCAL(obj, state, &args.posX, rotation);
                 AREAFXEMIT_ADD_OBJECT_POSITION(obj, &args.posX);
                 (*gPartfxInterface)
-                    ->spawnObject(obj, state->effectId, &args, AREAFXEMIT_WORLD_SPAWN_MODE, AREAFXEMIT_MODEL_NONE,
+                    ->spawnEffect(obj, state->effectId, &args, AREAFXEMIT_WORLD_SPAWN_MODE, AREAFXEMIT_MODEL_NONE,
                                   NULL);
             }
         } else {
@@ -154,7 +154,7 @@ void AreaFXEmit_emitEffect(GameObject* obj) {
             AREAFXEMIT_ROTATE_FROM_LOCAL(obj, state, &args.posX, rotation);
             AREAFXEMIT_ADD_OBJECT_POSITION(obj, &args.posX);
             (*gPartfxInterface)
-                ->spawnObject(obj, state->effectId, &args, AREAFXEMIT_WORLD_SPAWN_MODE, AREAFXEMIT_MODEL_NONE, NULL);
+                ->spawnEffect(obj, state->effectId, &args, AREAFXEMIT_WORLD_SPAWN_MODE, AREAFXEMIT_MODEL_NONE, NULL);
         }
     } else if (type == AREAFXEMIT_SPAWN_OBJECT_RESOURCE) {
         AreaFXEmitModelInterface** resource =
@@ -184,14 +184,14 @@ void AreaFXEmit_emitEffect(GameObject* obj) {
                 AREAFXEMIT_RANDOMIZE_OFFSET(state, &args.posX);
                 AREAFXEMIT_ROTATE_FROM_LOCAL(obj, state, &args.posX, rotation);
                 (*gPartfxInterface)
-                    ->spawnObject(obj, state->effectId, &args, AREAFXEMIT_LOCAL_SPAWN_MODE, AREAFXEMIT_MODEL_NONE,
+                    ->spawnEffect(obj, state->effectId, &args, AREAFXEMIT_LOCAL_SPAWN_MODE, AREAFXEMIT_MODEL_NONE,
                                   NULL);
             }
         } else {
             AREAFXEMIT_RANDOMIZE_OFFSET(state, &args.posX);
             AREAFXEMIT_ROTATE_FROM_LOCAL(obj, state, &args.posX, rotation);
             (*gPartfxInterface)
-                ->spawnObject(obj, state->effectId, &args, AREAFXEMIT_LOCAL_SPAWN_MODE, AREAFXEMIT_MODEL_NONE, NULL);
+                ->spawnEffect(obj, state->effectId, &args, AREAFXEMIT_LOCAL_SPAWN_MODE, AREAFXEMIT_MODEL_NONE, NULL);
         }
     } else if (type >= 6) {
         if (state->emitCount > 0) {
@@ -201,11 +201,11 @@ void AreaFXEmit_emitEffect(GameObject* obj) {
                 if (state->emitType == 6) {
                     AREAFXEMIT_ADD_OBJECT_POSITION(obj, &args.posX);
                     (*gPartfxInterface)
-                        ->spawnObject(obj, state->effectId, &args, AREAFXEMIT_WORLD_SPAWN_MODE, AREAFXEMIT_MODEL_NONE,
+                        ->spawnEffect(obj, state->effectId, &args, AREAFXEMIT_WORLD_SPAWN_MODE, AREAFXEMIT_MODEL_NONE,
                                       NULL);
                 } else {
                     (*gPartfxInterface)
-                        ->spawnObject(obj, state->effectId, &args, AREAFXEMIT_LOCAL_SPAWN_MODE, AREAFXEMIT_MODEL_NONE,
+                        ->spawnEffect(obj, state->effectId, &args, AREAFXEMIT_LOCAL_SPAWN_MODE, AREAFXEMIT_MODEL_NONE,
                                       NULL);
                 }
             }
@@ -215,11 +215,11 @@ void AreaFXEmit_emitEffect(GameObject* obj) {
             if (state->emitType == 6) {
                 AREAFXEMIT_ADD_OBJECT_POSITION(obj, &args.posX);
                 (*gPartfxInterface)
-                    ->spawnObject(obj, state->effectId, &args, AREAFXEMIT_WORLD_SPAWN_MODE, AREAFXEMIT_MODEL_NONE,
+                    ->spawnEffect(obj, state->effectId, &args, AREAFXEMIT_WORLD_SPAWN_MODE, AREAFXEMIT_MODEL_NONE,
                                   NULL);
             } else {
                 (*gPartfxInterface)
-                    ->spawnObject(obj, state->effectId, &args, AREAFXEMIT_LOCAL_SPAWN_MODE, AREAFXEMIT_MODEL_NONE,
+                    ->spawnEffect(obj, state->effectId, &args, AREAFXEMIT_LOCAL_SPAWN_MODE, AREAFXEMIT_MODEL_NONE,
                                   NULL);
             }
         }
@@ -247,7 +247,7 @@ int AreaFXEmit_getObjectTypeId(void) {
 }
 
 void AreaFXEmit_free(GameObject* obj) {
-    (*gExpgfxInterface)->freeSource2((uintptr_t)obj);
+    (*gExpgfxInterface)->freeSource2(obj);
 }
 
 void AreaFXEmit_render(GameObject* obj, int renderArg2, int renderArg3, int renderArg4, int renderArg5, s8 visible) {
@@ -297,7 +297,7 @@ void AreaFXEmit_update(GameObject* obj) {
                 obj->userData1 = -state->emitCount;
                 state->lastDistance = distance;
             } else if ((state->emitCount < 0) && (obj->userData1 > 0)) {
-                obj->userData1 = obj->userData1 - framesThisStep;
+                obj->userData1 -= framesThisStep;
             }
             break;
         }

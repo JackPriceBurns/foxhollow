@@ -33,7 +33,7 @@ void VisAnimator_update(GameObject* obj) {
     state->currentGateState =
         state->gateMask & mainGetBit(ObjAnim_ReadPlacementS16(&obj->anim, &placement->gateGameBit));
     if (state->previousGateState != state->currentGateState) {
-        state->visibilityBit = state->visibilityBit ^ 1;
+        state->visibilityBit ^= 1;
         state->flags |= VIS_ANIMATOR_STATE_REFRESH_PENDING;
     }
 

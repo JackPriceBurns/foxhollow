@@ -13,7 +13,7 @@
  *      ground via trackGetHeight.
  *   5  like 3 but gated on the player having a lock-on target.
  *   6  fixed primary-radius hit volume.
- *   7  self-free once the owner's hit list no longer references it.
+ *   7  self-free when the owner's hit list references it.
  * InvHit_free releases the expgfx source for mode 4.
  */
 #include "dlls/objects/241_InvHit.h"
@@ -32,7 +32,6 @@
 #define INVHIT_OBJECT_TYPE_ID 0
 #define INVHIT_RENDER_SCALE   1.0f
 
-#define INVHIT_PLAYER_CLASS_ID            1
 #define INVHIT_STANDARD_HIT_FLAGS         0x45
 #define INVHIT_HIT_MASK                   0x10
 #define INVHIT_FIXED_RADIUS               0x23
@@ -64,7 +63,7 @@ void InvHit_free(GameObject* obj) {
 
     switch (state->mode) {
     case INVHIT_MODE_HOMING_PROJECTILE:
-        (*gExpgfxInterface)->freeSource2((uintptr_t)obj);
+        (*gExpgfxInterface)->freeSource2(obj);
         break;
     }
 }
@@ -79,28 +78,29 @@ void InvHit_hitDetect(void) {
 
 
 void InvHit_update(GameObject* obj) {
-    InvHitState* state;
+    GameObject* victim;
     GameObject* target;
-
-    state = obj->extra;
+    ObjHitsPriorityState* hitState;
+    ObjHitsPriorityState* ownerHitState;
+    InvHitState* state = obj->extra;
     obj->anim.previousLocalPosX = obj->anim.localPosX;
     obj->anim.previousLocalPosY = obj->anim.localPosY;
     obj->anim.previousLocalPosZ = obj->anim.localPosZ;
     switch (state->mode) {
     case INVHIT_MODE_PROXIMITY_DAMAGE: {
-        GameObject* victim = Obj_GetPlayerObject();
+        victim = Obj_GetPlayerObject();
         while (victim != NULL) {
             f32 deltaX = obj->anim.localPosX - victim->anim.localPosX;
             f32 deltaY = obj->anim.localPosY - victim->anim.localPosY;
             f32 deltaZ = obj->anim.localPosZ - victim->anim.localPosZ;
             f32 distance = sqrtf(deltaX * deltaX + deltaY * deltaY + deltaZ * deltaZ);
             if (distance < (f32)obj->userData2) {
-                ObjHitsPriorityState* victimHits = *(ObjHitsPriorityState**)&victim->anim.hitReactState;
+                ObjHitsPriorityState* victimHits = (ObjHitsPriorityState*)victim->anim.hitReactState;
                 victimHits->priorityHitCount += 1;
-                victimHits->flags = victimHits->flags & ~OBJHITS_PRIORITY_STATE_ENABLED;
-                (*(ObjHitsPriorityState**)&obj->anim.hitReactState)->priorityHitCount += 1;
+                victimHits->flags &= ~OBJHITS_PRIORITY_STATE_ENABLED;
+                ((ObjHitsPriorityState*)obj->anim.hitReactState)->priorityHitCount += 1;
             }
-            if (victim->anim.classId == INVHIT_PLAYER_CLASS_ID) {
+            if (victim->anim.classId == OBJECT_CLASS_PLAYER) {
                 victim = getTrickyObject();
             } else {
                 victim = NULL;
@@ -116,7 +116,7 @@ void InvHit_update(GameObject* obj) {
         }
         break;
     case INVHIT_MODE_LOCKON_GATE: {
-        void* player = Obj_GetPlayerObject();
+        GameObject* player = Obj_GetPlayerObject();
         uintptr_t targetAddress = Player_GetTargetObject((uintptr_t)player);
         if (player != NULL && targetAddress != 0) {
             gInvHitPublishedPos[0] = obj->anim.worldPosX;
@@ -129,20 +129,20 @@ void InvHit_update(GameObject* obj) {
         ObjList_ContainsObject((GameObject*)obj->userData1);
         break;
     case INVHIT_MODE_SELF_FREE: {
-        ObjHitsPriorityState* hitState = *(ObjHitsPriorityState**)&obj->anim.hitReactState;
-        ObjHitsPriorityState* ownerHitState = (ObjHitsPriorityState*)((GameObject*)obj->userData1)->anim.hitReactState;
         int ownerHitIndex;
+
+        hitState = (ObjHitsPriorityState*)obj->anim.hitReactState;
+        ownerHitState = (ObjHitsPriorityState*)((GameObject*)obj->userData1)->anim.hitReactState;
 
         for (ownerHitIndex = 0; ownerHitIndex < ownerHitState->priorityHitCount; ownerHitIndex++) {
             if ((GameObject*)ownerHitState->hitObjects[ownerHitIndex] == obj) {
-                hitState->flags = hitState->flags & ~OBJHITS_PRIORITY_STATE_ENABLED;
+                hitState->flags &= ~OBJHITS_PRIORITY_STATE_ENABLED;
                 Obj_FreeObject(obj);
             }
         }
         break;
     }
     case INVHIT_MODE_HOMING_PROJECTILE: {
-        ObjHitsPriorityState* hitState = *(ObjHitsPriorityState**)&obj->anim.hitReactState;
         TrackGroundHit** hits[2];
         f32 anchorDeltaX;
         f32 anchorDeltaZ;
@@ -151,11 +151,12 @@ void InvHit_update(GameObject* obj) {
         f32 groundThreshold;
         int groundHitIndex;
 
+        hitState = (ObjHitsPriorityState*)obj->anim.hitReactState;
         obj->userData2 -= framesThisStep;
-        if ((void*)hitState->lastHitObject != NULL) {
+        if (hitState->lastHitObject != 0) {
             hitState->flags = 0;
         }
-        target = *(GameObject**)&obj->userData1;
+        target = (GameObject*)obj->userData1;
         if (target != NULL) {
             f32 targetDeltaX;
             f32 targetDeltaZ;
@@ -181,17 +182,17 @@ void InvHit_update(GameObject* obj) {
             anchorDistance = sqrtf(anchorDeltaX * anchorDeltaX + anchorDeltaZ * anchorDeltaZ);
             if (anchorDistance > maxReach) {
                 f32 reachScale = maxReach / anchorDistance;
-                anchorDeltaX = anchorDeltaX * reachScale;
-                anchorDeltaZ = anchorDeltaZ * reachScale;
+                anchorDeltaX *= reachScale;
+                anchorDeltaZ *= reachScale;
                 obj->anim.localPosX = state->anchorX + anchorDeltaX;
                 obj->anim.localPosZ = state->anchorZ + anchorDeltaZ;
             }
-            (*gPartfxInterface)->spawnObject(obj, INVHIT_HOMING_TRAIL_EFFECT_ID, NULL, 0, -1, NULL);
-            (*gPartfxInterface)->spawnObject(obj, INVHIT_HOMING_SECONDARY_EFFECT_ID, NULL, 0, -1, NULL);
+            (*gPartfxInterface)->spawnEffect(obj, INVHIT_HOMING_TRAIL_EFFECT_ID, NULL, 0, -1, NULL);
+            (*gPartfxInterface)->spawnEffect(obj, INVHIT_HOMING_SECONDARY_EFFECT_ID, NULL, 0, -1, NULL);
         }
         {
-            s8 hitCount = (s8)trackGetHeight(obj, obj->anim.localPosX, obj->anim.localPosY, obj->anim.localPosZ,
-                                                   hits, 0, 0);
+            s8 hitCount =
+                (s8)trackGetHeight(obj, obj->anim.localPosX, obj->anim.localPosY, obj->anim.localPosZ, hits, 0, 0);
             groundHitIndex = 0;
             groundHitCount = hitCount;
         }
@@ -214,8 +215,8 @@ void InvHit_init(GameObject* obj, InvHitObjectDef* setup) {
     ObjHitsPriorityState* hitState;
 
     state->mode = setup->mode;
-    hitState = *(ObjHitsPriorityState**)&obj->anim.hitReactState;
-    hitState->flags = hitState->flags & ~OBJHITS_PRIORITY_STATE_ENABLED;
+    hitState = (ObjHitsPriorityState*)obj->anim.hitReactState;
+    hitState->flags &= ~OBJHITS_PRIORITY_STATE_ENABLED;
     switch (state->mode) {
     case INVHIT_MODE_PROXIMITY_DAMAGE:
         obj->userData2 = setup->radius;
@@ -223,7 +224,7 @@ void InvHit_init(GameObject* obj, InvHitObjectDef* setup) {
     case INVHIT_MODE_FIXED_RADIUS:
         hitState->shapeFlags = OBJHITS_SHAPE_SPHERE;
         hitState->primaryRadius = INVHIT_FIXED_RADIUS;
-        hitState->flags = hitState->flags | INVHIT_STANDARD_HIT_FLAGS;
+        hitState->flags |= INVHIT_STANDARD_HIT_FLAGS;
         hitState->hitVolumePriority = INVHIT_FIXED_HIT_PRIORITY;
         hitState->hitVolumeId = INVHIT_DEFAULT_HIT_VOLUME_ID;
         hitState->activeHitboxMode = 0;
@@ -244,7 +245,7 @@ void InvHit_init(GameObject* obj, InvHitObjectDef* setup) {
     case INVHIT_MODE_SELF_FREE:
         hitState->shapeFlags = OBJHITS_SHAPE_SPHERE;
         hitState->primaryRadius = setup->radius;
-        hitState->flags = hitState->flags | INVHIT_STANDARD_HIT_FLAGS;
+        hitState->flags |= INVHIT_STANDARD_HIT_FLAGS;
         hitState->activeHitboxMode = 0;
         hitState->hitVolumePriority = INVHIT_SELF_FREE_HIT_PRIORITY;
         hitState->hitVolumeId = 0;
@@ -257,7 +258,7 @@ void InvHit_init(GameObject* obj, InvHitObjectDef* setup) {
     case INVHIT_MODE_ATTACH:
         hitState->shapeFlags = OBJHITS_SHAPE_SPHERE;
         hitState->primaryRadius = setup->radius;
-        hitState->flags = hitState->flags | INVHIT_STANDARD_HIT_FLAGS;
+        hitState->flags |= INVHIT_STANDARD_HIT_FLAGS;
         hitState->activeHitboxMode = 0;
         hitState->hitVolumePriority = INVHIT_FIXED_HIT_PRIORITY;
         hitState->hitVolumeId = INVHIT_DEFAULT_HIT_VOLUME_ID;
@@ -272,7 +273,7 @@ void InvHit_init(GameObject* obj, InvHitObjectDef* setup) {
     case INVHIT_MODE_PASSIVE_VOLUME:
         hitState->shapeFlags = setup->shapeFlags;
         hitState->primaryRadius = setup->radius;
-        hitState->flags = hitState->flags | OBJHITS_PRIORITY_STATE_ENABLED;
+        hitState->flags |= OBJHITS_PRIORITY_STATE_ENABLED;
         hitState->activeHitboxMode = 0;
         hitState->resetHitboxMode = 0;
         hitState->lateralResponseWeight = 0;
@@ -293,7 +294,7 @@ void InvHit_init(GameObject* obj, InvHitObjectDef* setup) {
         }
         break;
     }
-    obj->objectFlags = obj->objectFlags | (OBJECT_OBJFLAG_HIDDEN | OBJECT_OBJFLAG_HITDETECT_DISABLED);
+    obj->objectFlags |= (OBJECT_OBJFLAG_HIDDEN | OBJECT_OBJFLAG_HITDETECT_DISABLED);
 }
 
 void InvHit_release(void) {

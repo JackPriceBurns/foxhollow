@@ -37,8 +37,8 @@
 #define LANTERN_FIREFLY_RANDOM_ANGLE_MAX          0xFDE8
 #define LANTERN_FIREFLY_DEFAULT_WANDER_RANGE      4
 #define LANTERN_FIREFLY_LIGHT_ANGLE_SHIFT         11
-#define LANTERN_FIREFLY_IS_FOLLOWING_PLAYER(state)                                                          \
-    ((state)->modeFlags.motionMode == LANTERN_FIREFLY_PLAYER_FOLLOW_MOTION_MODE)
+#define LANTERN_FIREFLY_IS_FOLLOWING_PLAYER(state)                                                                     \
+    (state->modeFlags.motionMode == LANTERN_FIREFLY_PLAYER_FOLLOW_MOTION_MODE)
 
 static f32 sLanternFireFlyEffectSpawnTimerThreshold = 60.0f;
 static u8 sLanternFireFlyLightActive;
@@ -47,162 +47,64 @@ static void LanternFireFly_advanceControlRing(GameObject* obj);
 
 STATIC_ASSERT(sizeof(LanternFireFlyControlBits) == 0x1);
 
-extern f32 gLanternFireFlyLightNearDistance;
-extern f32 gLanternFireFlyLightFarDistance;
-extern f32 gLanternFireFlyUnitValue;
-extern f32 gLanternFireFlyInitialTargetHeightOffset;
-extern f32 gLanternFireFlyPlayerAnchorHeightOffset;
+extern const f32 gLanternFireFlyLightNearDistance;
+extern const f32 gLanternFireFlyLightFarDistance;
+extern const f32 gLanternFireFlyUnitValue;
+extern const f32 gLanternFireFlyInitialTargetHeightOffset;
+extern const f32 gLanternFireFlyPlayerAnchorHeightOffset;
 
-void LanternFireFly_setAnchor(GameObject* obj, f32 anchorX, f32 anchorY, f32 anchorZ) {
-    LanternFireFlyState* state = obj->extra;
-    state->anchorX = anchorX;
-    state->anchorY = anchorY;
-    state->anchorZ = anchorZ;
+static void LanternFireFly_pickDriftOffset(GameObject* obj);
+
+void LanternFireFly_initialise(void) {
 }
 
-void LanternFireFly_releaseFromLantern(GameObject* obj) {
+void LanternFireFly_release(void) {
+}
+
+void LanternFireFly_init(GameObject* obj, LanternFireFlyPlacement* placement) {
     LanternFireFlyState* state;
-    LanternFireFlyPlacement* placement;
-    GameObject* player;
-    f32 targetPosition[3];
-    f32* targetPositionPtr = targetPosition;
-    f32 playerX;
-    f32 anchorY;
+    f32 zero;
+    s16 randomValue;
+    int zeroFlag;
 
     state = obj->extra;
-    placement = (LanternFireFlyPlacement*)obj->anim.placementData;
-    state->wanderRange = placement->wanderRange;
-    state->stateId = placement->stateId;
-    state->unk4C = gLanternFireFlyUnitValue;
-    state->driftRangeZ = (f32)(int)ObjAnim_ReadPlacementS16(&obj->anim, &(placement->driftRangeZ));
-    state->unk6F = 0;
-    Obj_SetParent(obj, NULL, 1);
-    player = Obj_GetPlayerObject();
-    playerX = player->anim.worldPosX;
-    targetPositionPtr[0] = playerX;
-    targetPositionPtr[1] = player->anim.worldPosY;
-    targetPositionPtr[2] = player->anim.worldPosZ;
-    targetPositionPtr[1] = player->anim.worldPosY + gLanternFireFlyInitialTargetHeightOffset;
-    anchorY = gLanternFireFlyPlayerAnchorHeightOffset + player->anim.worldPosY;
-    {
-        LanternFireFlyState* targetState = obj->extra;
-        targetState->anchorX = playerX;
-        targetState->anchorY = anchorY;
-        targetState->anchorZ = targetPositionPtr[2];
-        targetState = obj->extra;
-        targetPositionPtr[0] = targetPositionPtr[0] - targetState->anchorX;
-        targetPositionPtr[1] = targetPositionPtr[1] - targetState->anchorY;
-        targetPositionPtr[2] = targetPositionPtr[2] - targetState->anchorZ;
-        targetState->offsetX = targetPositionPtr[0];
-        targetState->offsetY = targetPositionPtr[1];
-        targetState->offsetZ = targetPositionPtr[2];
-        targetState->segmentIndex = LANTERN_FIREFLY_SEGMENT_DELAY_START;
-    }
-    LanternFireFly_advanceControlRing(obj);
-    LanternFireFly_advanceControlRing(obj);
-    LanternFireFly_advanceControlRing(obj);
-    LanternFireFly_advanceControlRing(obj);
-    LanternFireFly_advanceControlRing(obj);
-    LanternFireFly_advanceControlRing(obj);
-    state->modeFlags.motionMode = LANTERN_FIREFLY_PLAYER_FOLLOW_MOTION_MODE;
-    state->timer = ObjAnim_ReadPlacementS16(&obj->anim, &(placement->timer));
-    gameBitIncrement(LANTERN_FIREFLY_ACTIVE_COUNT_GAMEBIT);
-}
+    objAddObjectType(obj, LANTERN_FIREFLY_OBJECT_GROUP);
 
-void LanternFireFly_setTargetPosition(GameObject* obj, f32* vec) {
-    LanternFireFlyState* state = obj->extra;
-    vec[0] = vec[0] - state->anchorX;
-    vec[1] = vec[1] - state->anchorY;
-    vec[2] = vec[2] - state->anchorZ;
-    state->offsetX = vec[0];
-    state->offsetY = vec[1];
-    state->offsetZ = vec[2];
-    state->segmentIndex = LANTERN_FIREFLY_SEGMENT_DELAY_START;
-}
+    zero = 0.0f;
+    state->controlX[0] = zero;
+    state->controlY[0] = zero;
+    state->controlZ[0] = zero;
+    state->controlX[1] = zero;
+    state->controlY[1] = zero;
+    state->controlZ[1] = zero;
+    state->controlX[2] = zero;
+    state->controlY[2] = zero;
+    state->controlZ[2] = zero;
+    state->controlX[3] = zero;
+    state->controlY[3] = zero;
+    state->controlZ[3] = zero;
 
-static void LanternFireFly_pickDriftOffset(GameObject* obj) {
-    MatrixTransform transform;
-    LanternFireFlyState* state;
-    s16 angleDelta;
-    f32 fz;
-
-    state = obj->extra;
-    state->offsetX = 0.0f;
-    state->offsetY = (f32)randomGetRange(-state->wanderRange, state->wanderRange);
-    if (state->driftRangeZ < 21.0f) {
-        state->offsetZ = 0.0f;
-    } else {
-        state->offsetZ =
-            state->driftRangeZ - (f32)randomGetRange(LANTERN_FIREFLY_DRIFT_RANDOM_MIN_Z, (s16)(int)state->driftRangeZ);
-    }
-    angleDelta = randomGetRange(LANTERN_FIREFLY_ANGLE_DELTA_MIN, LANTERN_FIREFLY_ANGLE_DELTA_MAX);
-    state->randomAngle += angleDelta;
-    fz = 0.0f;
-    transform.x = fz;
-    transform.y = fz;
-    transform.z = fz;
-    transform.scale = gLanternFireFlyUnitValue;
-    transform.rotZ = 0;
-    transform.rotY = 0;
-    transform.rotX = state->randomAngle;
-    vecRotateZXY(&transform.rotX, &state->offsetX);
-}
-
-static void LanternFireFly_advanceControlRing(GameObject* obj) {
-    LanternFireFlyState* state;
-
-    state = obj->extra;
-    state->controlX[0] = state->controlX[1];
-    state->controlY[0] = state->controlY[1];
-    state->controlZ[0] = state->controlZ[1];
-    state->controlX[1] = state->controlX[2];
-    state->controlY[1] = state->controlY[2];
-    state->controlZ[1] = state->controlZ[2];
-    state->controlX[2] = state->controlX[3];
-    state->controlY[2] = state->controlY[3];
-    state->controlZ[2] = state->controlZ[3];
-    if (state->modeFlags.motionMode == LANTERN_FIREFLY_PLAYER_FOLLOW_MOTION_MODE) {
-        GameObject* player = Obj_GetPlayerObject();
-        state->speed = 0.0015f * Vec_distance((void*)&obj->anim.worldPosX, &player->anim.worldPosX) + 0.0001f;
-    } else {
-        state->speed =
-            0.0015f * (f32)(s32)randomGetRange(LANTERN_FIREFLY_RANDOM_SPEED_MIN, LANTERN_FIREFLY_RANDOM_SPEED_MAX);
-    }
-    state->controlX[3] = state->offsetX;
-    state->controlY[3] = state->offsetY;
-    state->controlZ[3] = state->offsetZ;
-}
-
-int LanternFireFly_getExtraSize(void) {
-    return sizeof(LanternFireFlyState);
-}
-
-int LanternFireFly_getObjectTypeId(void) {
-    return 0;
-}
-
-void LanternFireFly_free(GameObject* obj, int flag) {
-    LanternFireFlyState* state = obj->extra;
-    if (state->light != NULL) {
-        ModelLightStruct_free(state->light);
-        state->light = NULL;
-    }
-    if (flag == 0 && state->light != NULL && state->modeFlags.motionMode != LANTERN_FIREFLY_PLAYER_FOLLOW_MOTION_MODE) {
-        sLanternFireFlyLightActive = 0;
-    }
-    objFreeObjectType(obj, LANTERN_FIREFLY_OBJECT_GROUP);
-    (*gExpgfxInterface)->freeSource2((uintptr_t)obj);
-}
-
-void LanternFireFly_render(GameObject* obj, int renderArg2, int renderArg3, int renderArg4, int renderArg5,
-                           s8 visible) {
-    s32 visibleValue = visible;
-    if (visibleValue != 0) {
-        objRenderModelAndHitVolumes(obj, renderArg2, renderArg3, renderArg4, renderArg5, gLanternFireFlyUnitValue);
-    }
-}
-
-void LanternFireFly_hitDetect(void) {
+    state->light = NULL;
+    state->lightSpawned = 0;
+    state->speed = 0.08f;
+    state->unk48 = 0.0275f;
+    state->splineT = gLanternFireFlyUnitValue;
+    state->segmentIndex = 0;
+    state->unk6B = 0;
+    randomValue = randomGetRange(LANTERN_FIREFLY_RANDOM_PERIOD_MIN, LANTERN_FIREFLY_RANDOM_PERIOD_MAX);
+    state->randomPeriod = randomValue;
+    randomValue = randomGetRange(0, LANTERN_FIREFLY_RANDOM_ANGLE_MAX);
+    state->randomAngle = randomValue;
+    state->wanderRange = LANTERN_FIREFLY_DEFAULT_WANDER_RANGE;
+    state->stateId = LANTERN_FIREFLY_LIGHT_STATE_B;
+    state->unk4C = 0.0f;
+    state->driftRangeZ = 5.0f;
+    state->anchorX = placement->base.posX;
+    state->anchorY = placement->base.posY;
+    state->anchorZ = placement->base.posZ;
+    zeroFlag = 0;
+    state->unk6F = zeroFlag;
+    state->modeFlags.motionMode = zeroFlag;
 }
 
 void LanternFireFly_update(GameObject* obj) {
@@ -221,8 +123,8 @@ void LanternFireFly_update(GameObject* obj) {
     obj->anim.previousLocalPosY = obj->anim.localPosY;
     obj->anim.previousLocalPosZ = obj->anim.localPosZ;
 
-    if (state->splineT > *(f32*)&gLanternFireFlyUnitValue) {
-        state->splineT -= gLanternFireFlyUnitValue;
+    if (state->splineT > gLanternFireFlyUnitValue) {
+        state->splineT = state->splineT - gLanternFireFlyUnitValue;
         if (state->segmentIndex >= LANTERN_FIREFLY_SEGMENT_DELAY_START) {
             if (state->segmentIndex != LANTERN_FIREFLY_SEGMENT_DELAY_END) {
                 state->segmentIndex++;
@@ -277,17 +179,17 @@ void LanternFireFly_update(GameObject* obj) {
     squaredY = velocityPtr[1] * velocityPtr[1];
     stepScale = sqrtf(squaredZ + (squaredX + squaredY));
     velocityPtr[0] = velocityPtr[0] * (stepScale = gLanternFireFlyUnitValue / (f32)((s32)(stepScale / 2.5f) + 1));
-    velocityPtr[1] = velocityPtr[1] * stepScale;
-    velocityPtr[2] = velocityPtr[2] * stepScale;
+    velocityPtr[1] *= stepScale;
+    velocityPtr[2] *= stepScale;
 
     if (LANTERN_FIREFLY_IS_FOLLOWING_PLAYER(state)) {
         Sfx_KeepAliveLoopedObjectSound(obj, SFXTRIG_pk_lightcritter_lp);
         if ((f32)state->timer > sLanternFireFlyEffectSpawnTimerThreshold) {
             if (state->stateId == LANTERN_FIREFLY_LIGHT_STATE_A || state->stateId == LANTERN_FIREFLY_LIGHT_STATE_B) {
-                (*gPartfxInterface)->spawnObject((void*)obj, LANTERN_FIREFLY_EFFECT_GLOW_A, NULL, 1, -1, NULL);
-                (*gPartfxInterface)->spawnObject((void*)obj, LANTERN_FIREFLY_EFFECT_GLOW_B, NULL, 1, -1, NULL);
+                (*gPartfxInterface)->spawnEffect(obj, LANTERN_FIREFLY_EFFECT_GLOW_A, NULL, 1, -1, NULL);
+                (*gPartfxInterface)->spawnEffect(obj, LANTERN_FIREFLY_EFFECT_GLOW_B, NULL, 1, -1, NULL);
             } else {
-                (*gPartfxInterface)->spawnObject((void*)obj, LANTERN_FIREFLY_EFFECT_TRAIL, NULL, 1, -1, NULL);
+                (*gPartfxInterface)->spawnEffect(obj, LANTERN_FIREFLY_EFFECT_TRAIL, NULL, 1, -1, NULL);
             }
         }
         if ((state->timer -= framesThisStep) < 0) {
@@ -315,61 +217,161 @@ void LanternFireFly_update(GameObject* obj) {
             modelLightStruct_setDistanceAttenuation(state->light, attenuation, 30.0f + attenuation);
         }
     } else {
-        (*gPartfxInterface)->spawnObject((void*)obj, LANTERN_FIREFLY_EFFECT_GLOW_A, NULL, 1, -1, NULL);
-        (*gPartfxInterface)->spawnObject((void*)obj, LANTERN_FIREFLY_EFFECT_GLOW_B, NULL, 1, -1, NULL);
+        (*gPartfxInterface)->spawnEffect(obj, LANTERN_FIREFLY_EFFECT_GLOW_A, NULL, 1, -1, NULL);
+        (*gPartfxInterface)->spawnEffect(obj, LANTERN_FIREFLY_EFFECT_GLOW_B, NULL, 1, -1, NULL);
     }
 }
 
-void LanternFireFly_init(GameObject* obj, LanternFireFlyPlacement* placement) {
+void LanternFireFly_hitDetect(void) {
+}
+
+void LanternFireFly_render(GameObject* obj, int renderArg2, int renderArg3, int renderArg4, int renderArg5,
+                           s8 visible) {
+    s32 visibleValue = visible;
+    if (visibleValue != 0) {
+        objRenderModelAndHitVolumes(obj, renderArg2, renderArg3, renderArg4, renderArg5, gLanternFireFlyUnitValue);
+    }
+}
+
+void LanternFireFly_free(GameObject* obj, int flag) {
+    LanternFireFlyState* state = obj->extra;
+    if (state->light != NULL) {
+        ModelLightStruct_free(state->light);
+        state->light = NULL;
+    }
+    if (flag == 0 && state->light != NULL && state->modeFlags.motionMode != LANTERN_FIREFLY_PLAYER_FOLLOW_MOTION_MODE) {
+        sLanternFireFlyLightActive = 0;
+    }
+    objFreeObjectType(obj, LANTERN_FIREFLY_OBJECT_GROUP);
+    (*gExpgfxInterface)->freeSource2(obj);
+}
+
+int LanternFireFly_getObjectTypeId(void) {
+    return 0;
+}
+
+int LanternFireFly_getExtraSize(void) {
+    return sizeof(LanternFireFlyState);
+}
+
+static void LanternFireFly_advanceControlRing(GameObject* obj) {
     LanternFireFlyState* state;
-    f32 zero;
-    s16 randomValue;
-    int zeroFlag;
 
     state = obj->extra;
-    objAddObjectType(obj, LANTERN_FIREFLY_OBJECT_GROUP);
-
-    zero = 0.0f;
-    state->controlX[0] = zero;
-    state->controlY[0] = zero;
-    state->controlZ[0] = zero;
-    state->controlX[1] = zero;
-    state->controlY[1] = zero;
-    state->controlZ[1] = zero;
-    state->controlX[2] = zero;
-    state->controlY[2] = zero;
-    state->controlZ[2] = zero;
-    state->controlX[3] = zero;
-    state->controlY[3] = zero;
-    state->controlZ[3] = zero;
-
-    state->light = NULL;
-    state->lightSpawned = 0;
-    state->speed = 0.08f;
-    state->unk48 = 0.0275f;
-    state->splineT = gLanternFireFlyUnitValue;
-    state->segmentIndex = 0;
-    state->unk6B = 0;
-    randomValue = randomGetRange(LANTERN_FIREFLY_RANDOM_PERIOD_MIN, LANTERN_FIREFLY_RANDOM_PERIOD_MAX);
-    state->randomPeriod = randomValue;
-    randomValue = randomGetRange(0, LANTERN_FIREFLY_RANDOM_ANGLE_MAX);
-    state->randomAngle = randomValue;
-    state->wanderRange = LANTERN_FIREFLY_DEFAULT_WANDER_RANGE;
-    state->stateId = LANTERN_FIREFLY_LIGHT_STATE_B;
-    state->unk4C = 0.0f;
-    state->driftRangeZ = 5.0f;
-    state->anchorX = placement->base.posX;
-    state->anchorY = placement->base.posY;
-    state->anchorZ = placement->base.posZ;
-    zeroFlag = 0;
-    state->unk6F = zeroFlag;
-    state->modeFlags.motionMode = zeroFlag;
+    state->controlX[0] = state->controlX[1];
+    state->controlY[0] = state->controlY[1];
+    state->controlZ[0] = state->controlZ[1];
+    state->controlX[1] = state->controlX[2];
+    state->controlY[1] = state->controlY[2];
+    state->controlZ[1] = state->controlZ[2];
+    state->controlX[2] = state->controlX[3];
+    state->controlY[2] = state->controlY[3];
+    state->controlZ[2] = state->controlZ[3];
+    if (state->modeFlags.motionMode == LANTERN_FIREFLY_PLAYER_FOLLOW_MOTION_MODE) {
+        GameObject* player = Obj_GetPlayerObject();
+        state->speed = 0.0015f * Vec_distance((void*)&obj->anim.worldPosX, &player->anim.worldPosX) + 0.0001f;
+    } else {
+        state->speed =
+            0.0015f * (f32)(s32)randomGetRange(LANTERN_FIREFLY_RANDOM_SPEED_MIN, LANTERN_FIREFLY_RANDOM_SPEED_MAX);
+    }
+    state->controlX[3] = state->offsetX;
+    state->controlY[3] = state->offsetY;
+    state->controlZ[3] = state->offsetZ;
 }
 
-void LanternFireFly_release(void) {
+static void LanternFireFly_pickDriftOffset(GameObject* obj) {
+    MatrixTransform transform;
+    LanternFireFlyState* state;
+    s16 angleDelta;
+    f32 fz;
+
+    state = obj->extra;
+    state->offsetX = 0.0f;
+    state->offsetY = randomGetRange(-state->wanderRange, state->wanderRange);
+    if (state->driftRangeZ < 21.0f) {
+        state->offsetZ = 0.0f;
+    } else {
+        state->offsetZ =
+            state->driftRangeZ - randomGetRange(LANTERN_FIREFLY_DRIFT_RANDOM_MIN_Z, (s16)(int)state->driftRangeZ);
+    }
+    angleDelta = randomGetRange(LANTERN_FIREFLY_ANGLE_DELTA_MIN, LANTERN_FIREFLY_ANGLE_DELTA_MAX);
+    state->randomAngle += angleDelta;
+    fz = 0.0f;
+    transform.x = fz;
+    transform.y = fz;
+    transform.z = fz;
+    transform.scale = gLanternFireFlyUnitValue;
+    transform.rotZ = 0;
+    transform.rotY = 0;
+    transform.rotX = state->randomAngle;
+    vecRotateZXY(&transform.rotX, &state->offsetX);
 }
 
-void LanternFireFly_initialise(void) {
+void LanternFireFly_setTargetPosition(GameObject* obj, f32* vec) {
+    LanternFireFlyState* state = obj->extra;
+    vec[0] -= state->anchorX;
+    vec[1] -= state->anchorY;
+    vec[2] -= state->anchorZ;
+    state->offsetX = vec[0];
+    state->offsetY = vec[1];
+    state->offsetZ = vec[2];
+    state->segmentIndex = LANTERN_FIREFLY_SEGMENT_DELAY_START;
+}
+
+void LanternFireFly_releaseFromLantern(GameObject* obj) {
+    LanternFireFlyState* state;
+    LanternFireFlyPlacement* placement;
+    GameObject* player;
+    f32 targetPosition[3];
+    f32* targetPositionPtr = targetPosition;
+    f32 playerX;
+    f32 anchorY;
+
+    state = obj->extra;
+    placement = (LanternFireFlyPlacement*)obj->anim.placementData;
+    state->wanderRange = placement->wanderRange;
+    state->stateId = placement->stateId;
+    state->unk4C = gLanternFireFlyUnitValue;
+    state->driftRangeZ = (f32)(int)ObjAnim_ReadPlacementS16(&obj->anim, &(placement->driftRangeZ));
+    state->unk6F = 0;
+    Obj_SetParent(obj, NULL, 1);
+    player = Obj_GetPlayerObject();
+    playerX = player->anim.worldPosX;
+    targetPositionPtr[0] = playerX;
+    targetPositionPtr[1] = player->anim.worldPosY;
+    targetPositionPtr[2] = player->anim.worldPosZ;
+    targetPositionPtr[1] = player->anim.worldPosY + gLanternFireFlyInitialTargetHeightOffset;
+    anchorY = gLanternFireFlyPlayerAnchorHeightOffset + player->anim.worldPosY;
+    {
+        LanternFireFlyState* targetState = obj->extra;
+        targetState->anchorX = playerX;
+        targetState->anchorY = anchorY;
+        targetState->anchorZ = targetPositionPtr[2];
+        targetState = obj->extra;
+        targetPositionPtr[0] -= targetState->anchorX;
+        targetPositionPtr[1] -= targetState->anchorY;
+        targetPositionPtr[2] -= targetState->anchorZ;
+        targetState->offsetX = targetPositionPtr[0];
+        targetState->offsetY = targetPositionPtr[1];
+        targetState->offsetZ = targetPositionPtr[2];
+        targetState->segmentIndex = LANTERN_FIREFLY_SEGMENT_DELAY_START;
+    }
+    LanternFireFly_advanceControlRing(obj);
+    LanternFireFly_advanceControlRing(obj);
+    LanternFireFly_advanceControlRing(obj);
+    LanternFireFly_advanceControlRing(obj);
+    LanternFireFly_advanceControlRing(obj);
+    LanternFireFly_advanceControlRing(obj);
+    state->modeFlags.motionMode = LANTERN_FIREFLY_PLAYER_FOLLOW_MOTION_MODE;
+    state->timer = ObjAnim_ReadPlacementS16(&obj->anim, &(placement->timer));
+    gameBitIncrement(LANTERN_FIREFLY_ACTIVE_COUNT_GAMEBIT);
+}
+
+void LanternFireFly_setAnchor(GameObject* obj, f32 anchorX, f32 anchorY, f32 anchorZ) {
+    LanternFireFlyState* state = obj->extra;
+    state->anchorX = anchorX;
+    state->anchorY = anchorY;
+    state->anchorZ = anchorZ;
 }
 
 OBJECT_INIT_ADAPTER(gLanternFireFlyObjDescriptorInitAdapter, LanternFireFly_init, obj, placement)
@@ -407,3 +409,9 @@ LanternFireFlyDescriptorWithPadding gLanternFireFlyObjDescriptor = {
     },
     0,
 };
+
+const f32 gLanternFireFlyLightNearDistance = 80.0f;
+const f32 gLanternFireFlyLightFarDistance = 100.0f;
+const f32 gLanternFireFlyUnitValue = 1.0f;
+const f32 gLanternFireFlyInitialTargetHeightOffset = 40.0f;
+const f32 gLanternFireFlyPlayerAnchorHeightOffset = 34.0f;

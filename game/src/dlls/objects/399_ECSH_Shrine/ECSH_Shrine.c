@@ -6,7 +6,7 @@
  */
 #include "dlls/objects/399_ECSH_Shrine.h"
 
-#include "dolphin/math.h"
+#include "MSL_C/PPCEABI/bare/H/math_trig_api.h"
 #include "game/objects/object_setup.h"
 #include "main/audio/audio_control.h"
 #include "main/audio/music.h"
@@ -30,24 +30,6 @@
 #include "main/sky.h"
 #include "main/vecmath.h"
 #include "sys/objects.h"
-
-typedef struct ECSHShrineCupPosition {
-    f32 x;
-    f32 z;
-} ECSHShrineCupPosition;
-
-typedef struct ECSHShrinePuzzleScratch {
-    f32 cupPositions[12];
-    s16 cupSlotMap[6];
-    s16 nextCupSlotMap[6];
-} ECSHShrinePuzzleScratch;
-
-STATIC_ASSERT(offsetof(ECSHShrinePuzzleScratch, cupPositions) == 0x00);
-STATIC_ASSERT(offsetof(ECSHShrinePuzzleScratch, cupSlotMap) == 0x30);
-STATIC_ASSERT(offsetof(ECSHShrinePuzzleScratch, nextCupSlotMap) == 0x3C);
-STATIC_ASSERT(sizeof(ECSHShrinePuzzleScratch) == 0x48);
-STATIC_ASSERT(sizeof(ECSHShrineCupPosition) == 0x08);
-
 
 #define ECSH_SHRINE_CAMERA_MODE_STATIC 0x48
 
@@ -179,8 +161,6 @@ ECSHShrinePuzzleScratch gECSHShrinePuzzleScratch = {
     {0, 1, 2, 3, 4, 5},
 };
 
-
-
 void ecshShrine_updateHoverMotion(GameObject* obj) {
     const ObjPlacement* placement;
     ECSHShrineState* state;
@@ -211,12 +191,12 @@ void ecshShrine_updateHoverMotion(GameObject* obj) {
 
     trigA = mathSinf((ECSH_SHRINE_ORBIT_PI * state->orbitPhaseB) / ECSH_SHRINE_ORBIT_ANGLE_SCALE);
     trigB = mathSinf((ECSH_SHRINE_ORBIT_PI * state->orbitPhaseA) / ECSH_SHRINE_ORBIT_ANGLE_SCALE);
-    trigB = trigB + trigA;
+    trigB += trigA;
     obj->anim.rotZ = ECSH_SHRINE_ORBIT_ROTATION_SCALE * trigB;
 
     trigA = mathSinf((ECSH_SHRINE_ORBIT_PI * state->orbitPhaseC) / ECSH_SHRINE_ORBIT_ANGLE_SCALE);
     trigB = mathSinf((ECSH_SHRINE_ORBIT_PI * state->orbitPhaseA) / ECSH_SHRINE_ORBIT_ANGLE_SCALE);
-    trigB = trigB + trigA;
+    trigB += trigA;
     obj->anim.rotY = ECSH_SHRINE_ORBIT_ROTATION_SCALE * trigB;
 
     ObjAnim_AdvanceCurrentMove(obj, ECSH_SHRINE_ANIMATION_STEP, timeDelta, &animEvents);
@@ -374,7 +354,7 @@ void ecshShrine_free(GameObject* obj) {
         ModelLightStruct_free(state->light);
         state->light = NULL;
     }
-    objFreeObjectType(obj, OBJECT_CLASS_KRAZOA_SHRINE);
+    objFreeObjectType(obj, ECSH_SHRINE_OBJECT_GROUP);
     mainSetBits(GAMEBIT_IN_KRAZOA_SHRINE, 0);
     mainSetBits(GAMEBIT_SHRINE_MUSIC_LOCK, 1);
     mainSetBits(GAMEBIT_WMRelated0A7F, 1);
@@ -394,7 +374,7 @@ void ecshShrine_render(GameObject* obj, int renderArg2, int renderArg3, int rend
     }
     objRenderModelAndHitVolumes(obj, renderArg2, renderArg3, renderArg4, renderArg5, ECSH_SHRINE_RENDER_SCALE);
     objDoParticleFx(obj, ECSH_SHRINE_PARTICLE_SCALE, ECSH_SHRINE_PARTICLE_TYPE, ECSH_SHRINE_PARTICLE_EXTRA_SCALE,
-                           state->light);
+                    state->light);
 }
 
 void ecshShrine_hitDetect(void) {
@@ -421,13 +401,13 @@ void ecshShrine_hitDetect(void) {
  *   used as round-entry/exit and 5 as the guess-resolution state.
  */
 void ecshShrine_update(GameObject* obj) {
-    f32 cupPositionSwap[2];
-    int messageArgC;
+    void* messageArgC;
     int messageArgA;
-    uintptr_t messageArgB;
-    ECSHShrinePuzzleScratch* puzzle;
-    ECSHShrineState* state;
-    GameObject* player;
+    GameObject* messageArgB;
+    ECSHShrinePuzzleScratch* puzzle = &gECSHShrinePuzzleScratch;
+    ECSHShrineState* state = obj->extra;
+    GameObject* player = Obj_GetPlayerObject();
+    ECSHShrineCupPosition cupPositionSwap = {0.0f, 0.0f};
     u8 byteValue;
     int shufflePattern;
     int cupIndex;
@@ -435,11 +415,6 @@ void ecshShrine_update(GameObject* obj) {
     f32 zero;
     f32 timerValue;
 
-    puzzle = &gECSHShrinePuzzleScratch;
-    state = obj->extra;
-    player = Obj_GetPlayerObject();
-    cupPositionSwap[0] = 0.0f;
-    cupPositionSwap[1] = 0.0f;
     if (state->introTextLatch == 0) {
         byteValue = mainGetBit(GAMEBIT_K1_SHRINE_INTRO_TEXT_TRIGGER);
         state->introTextLatch = byteValue;
@@ -450,7 +425,7 @@ void ecshShrine_update(GameObject* obj) {
         }
     }
     if (obj->userData1 != 0) {
-        obj->userData1 = obj->userData1 - 1;
+        obj->userData1 -= 1;
         if (obj->userData1 == 0) {
             skySetSlotFlag80(ECSH_SHRINE_SKY_FLAGS, 1);
             getEnvfxAct(obj, player, ECSH_SHRINE_ENVFX_A, ECSH_SHRINE_ENVFX_FLAGS);
@@ -463,16 +438,16 @@ void ecshShrine_update(GameObject* obj) {
         staffToggle(player, ECSH_SHRINE_STAFF_DISABLED);
     }
     messageArgC = 0;
-    while (ObjMsg_Pop(obj, (u32*)&messageArgA, &messageArgB, (u32*)&messageArgC) != 0) {
+    while (ObjMsg_Pop(obj, (u32*)&messageArgA, &messageArgB, &messageArgC) != 0) {
     }
     GameBitLatch_Update(&state->gameBitLatch, ECSH_SHRINE_STATE_FLAG_TEST_RUNNING, ECSH_SHRINE_NO_GAMEBIT,
-                          ECSH_SHRINE_NO_GAMEBIT, GAMEBIT_ECSH_TestObservRunning, MUSICTRIG_krazoa_doors_open);
+                        ECSH_SHRINE_NO_GAMEBIT, GAMEBIT_ECSH_TestObservRunning, MUSICTRIG_krazoa_doors_open);
     GameBitLatch_UpdateInverted(&state->gameBitLatch, ECSH_SHRINE_STATE_FLAG_MUSIC_LATCH_01, ECSH_SHRINE_NO_GAMEBIT,
-                                  ECSH_SHRINE_NO_GAMEBIT, GAMEBIT_SHRINE_MUSIC_LOCK, MUSICTRIG_vfp_walkabout);
+                                ECSH_SHRINE_NO_GAMEBIT, GAMEBIT_SHRINE_MUSIC_LOCK, MUSICTRIG_vfp_walkabout);
     GameBitLatch_Update(&state->gameBitLatch, ECSH_SHRINE_STATE_FLAG_MUSIC_LATCH_10, ECSH_SHRINE_NO_GAMEBIT,
-                          ECSH_SHRINE_NO_GAMEBIT, GAMEBIT_SHRINE_MUSIC_LOCK, MUSICTRIG_PU3_Adventure_c4);
+                        ECSH_SHRINE_NO_GAMEBIT, GAMEBIT_SHRINE_MUSIC_LOCK, MUSICTRIG_PU3_Adventure_c4);
     if (state->cooldownTimer > (zero = 0.0f)) {
-        state->cooldownTimer = state->cooldownTimer - timeDelta;
+        state->cooldownTimer -= timeDelta;
         if (state->cooldownTimer <= zero) {
             state->cooldownTimer = zero;
         }
@@ -484,7 +459,7 @@ void ecshShrine_update(GameObject* obj) {
             state->voiceTimer = timerValue;
             if (timerValue <= zero) {
                 Sfx_PlayFromObject(obj, SFXTRIG_spirit_voice);
-                state->voiceTimer = (f32)randomGetRange(ECSH_SHRINE_VOICE_DELAY_MIN, ECSH_SHRINE_VOICE_DELAY_MAX);
+                state->voiceTimer = randomGetRange(ECSH_SHRINE_VOICE_DELAY_MIN, ECSH_SHRINE_VOICE_DELAY_MAX);
             }
             if ((obj->anim.resetHitboxFlags & INTERACT_FLAG_ACTIVATED) != 0) {
                 state->testPhase = ECSH_SHRINE_PHASE_INTRO_TRANSITION;
@@ -543,13 +518,12 @@ void ecshShrine_update(GameObject* obj) {
             if (state->animTimer > (timerValue = 0.0f)) {
                 if (state->animState == 1 && state->shuffleSfxPlayed == 0 &&
                     state->animTimer < state->shuffleSfxThreshold) {
-                    if (randomGetRange(0, ECSH_SHRINE_SHUFFLE_SFX_ROLL_MAX) >
-                        ECSH_SHRINE_SHUFFLE_SFX_ROLL_THRESHOLD) {
+                    if (randomGetRange(0, ECSH_SHRINE_SHUFFLE_SFX_ROLL_MAX) > ECSH_SHRINE_SHUFFLE_SFX_ROLL_THRESHOLD) {
                         Sfx_PlayFromObject(obj, SFXTRIG_spirit_voice_var);
                     }
                     state->shuffleSfxPlayed = 1;
                 }
-                state->animTimer = state->animTimer - timeDelta;
+                state->animTimer -= timeDelta;
                 if (state->animTimer < 0.0f) {
                     state->animTimer = 0.0f;
                 }
@@ -584,8 +558,8 @@ void ecshShrine_update(GameObject* obj) {
                         }
                     } else {
                         state->shuffleSfxPlayed = 0;
-                        state->shuffleSfxThreshold = (f32)randomGetRange(ECSH_SHRINE_SHUFFLE_SFX_DELAY_MIN,
-                                                                              ECSH_SHRINE_SHUFFLE_SFX_DELAY_MAX);
+                        state->shuffleSfxThreshold =
+                            randomGetRange(ECSH_SHRINE_SHUFFLE_SFX_DELAY_MIN, ECSH_SHRINE_SHUFFLE_SFX_DELAY_MAX);
                         Sfx_PlayFromObject(obj, SFXTRIG_spirit_basketspin);
                         state->animState = 0;
                         state->animTimer = ECSH_SHRINE_SHUFFLE_START_TIMER;
@@ -597,17 +571,21 @@ void ecshShrine_update(GameObject* obj) {
                             shufflePattern = randomGetRange(0, ECSH_SHRINE_ROUND_THREE_PATTERN_MAX);
                         }
                         if (shufflePattern == 0) {
+                            s16* cupSlots = puzzle->cupSlotMap;
+
                             for (cupIndex = 0; cupIndex < ECSH_SHRINE_CUP_COUNT; cupIndex++) {
-                                puzzle->cupSlotMap[cupIndex] += 1;
-                                if (puzzle->cupSlotMap[cupIndex] > ECSH_SHRINE_LAST_CUP_INDEX) {
-                                    puzzle->cupSlotMap[cupIndex] = 0;
+                                cupSlots[cupIndex] += 1;
+                                if (cupSlots[cupIndex] > ECSH_SHRINE_LAST_CUP_INDEX) {
+                                    cupSlots[cupIndex] = 0;
                                 }
                             }
                         } else if (shufflePattern == 1) {
+                            s16* cupSlots = puzzle->cupSlotMap;
+
                             for (cupIndex = 0; cupIndex < ECSH_SHRINE_CUP_COUNT; cupIndex++) {
-                                puzzle->cupSlotMap[cupIndex] -= 1;
-                                if (puzzle->cupSlotMap[cupIndex] < 0) {
-                                    puzzle->cupSlotMap[cupIndex] = 5;
+                                cupSlots[cupIndex] -= 1;
+                                if (cupSlots[cupIndex] < 0) {
+                                    cupSlots[cupIndex] = 5;
                                 }
                             }
                         } else if (shufflePattern == 2) {
@@ -631,27 +609,27 @@ void ecshShrine_update(GameObject* obj) {
                             puzzle->cupSlotMap[1] = puzzle->cupSlotMap[3];
                             puzzle->cupSlotMap[3] = swapSlot;
                         } else if (shufflePattern == 6) {
-                            cupPositionSwap[0] = puzzle->cupPositions[2];
-                            cupPositionSwap[1] = puzzle->cupPositions[3];
+                            cupPositionSwap.x = puzzle->cupPositions[2];
+                            cupPositionSwap.z = puzzle->cupPositions[3];
                             puzzle->cupPositions[2] = puzzle->cupPositions[4];
                             puzzle->cupPositions[3] = puzzle->cupPositions[5];
                             puzzle->cupPositions[4] = puzzle->cupPositions[8];
                             puzzle->cupPositions[5] = puzzle->cupPositions[9];
                             puzzle->cupPositions[8] = puzzle->cupPositions[10];
                             puzzle->cupPositions[9] = puzzle->cupPositions[11];
-                            puzzle->cupPositions[10] = cupPositionSwap[0];
-                            puzzle->cupPositions[11] = cupPositionSwap[1];
+                            puzzle->cupPositions[10] = cupPositionSwap.x;
+                            puzzle->cupPositions[11] = cupPositionSwap.z;
                         } else if (shufflePattern == 7) {
-                            cupPositionSwap[0] = puzzle->cupPositions[10];
-                            cupPositionSwap[1] = puzzle->cupPositions[11];
+                            cupPositionSwap.x = puzzle->cupPositions[10];
+                            cupPositionSwap.z = puzzle->cupPositions[11];
                             puzzle->cupPositions[10] = puzzle->cupPositions[8];
                             puzzle->cupPositions[11] = puzzle->cupPositions[9];
                             puzzle->cupPositions[8] = puzzle->cupPositions[4];
                             puzzle->cupPositions[9] = puzzle->cupPositions[5];
                             puzzle->cupPositions[4] = puzzle->cupPositions[2];
                             puzzle->cupPositions[5] = puzzle->cupPositions[3];
-                            puzzle->cupPositions[2] = cupPositionSwap[0];
-                            puzzle->cupPositions[3] = cupPositionSwap[1];
+                            puzzle->cupPositions[2] = cupPositionSwap.x;
+                            puzzle->cupPositions[3] = cupPositionSwap.z;
                         }
                     }
                     break;
@@ -713,7 +691,7 @@ void ecshShrine_update(GameObject* obj) {
                             Sfx_PlayFromObject(obj, SFXTRIG_iceywindlp16);
                         }
                     } else {
-                        state->guessTimer = state->guessTimer - timeDelta;
+                        state->guessTimer -= timeDelta;
                         if (state->guessTimer <= 0.0f) {
                             state->testPhase = ECSH_SHRINE_PHASE_FAIL;
                             (*gScreenTransitionInterface)
@@ -799,7 +777,7 @@ void ecshShrine_init(GameObject* obj, const s8* placement) {
     byteValue = mainGetBit(GAMEBIT_K1_SHRINE_INTRO_TEXT_TRIGGER);
     state->introTextLatch = byteValue;
     gECSHShrineActiveObject = obj;
-    objAddObjectType(obj, OBJECT_CLASS_KRAZOA_SHRINE);
+    objAddObjectType(obj, ECSH_SHRINE_OBJECT_GROUP);
     obj->userData1 = ECSH_SHRINE_LOAD_TIMER_START;
     if (state->light == NULL) {
         state->light = objCreateLight(NULL, 1);

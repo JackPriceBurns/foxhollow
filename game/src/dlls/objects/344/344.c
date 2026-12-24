@@ -8,7 +8,7 @@
 #include "main/carryable_interface.h"
 #include "main/dll/dll_0243_dbholecontrol1.h"
 #include "main/dll/dll_0282_barrelgener.h"
-#include "main/dll/dll_02B5_timer.h"
+#include "dlls/objects/693_Timer.h"
 #include "main/dll/player.h"
 #include "main/dll/player_motion.h"
 #include "main/dll/player_state.h"
@@ -32,7 +32,7 @@
 #include "sys/objects.h"
 #include "sys/objects/lifecycle.h"
 #include "main/audio/sfx.h"
-#include "main/dll/dll_80136a40.h"
+#include "dlls/objects/196_Tricky.h"
 #include "main/dll/savegame_object.h"
 
 #define GUNPOWDER_BARREL_HIT_VOLUME_SLOT_BLAST     5
@@ -45,6 +45,7 @@
 #define GUNPOWDER_BARREL_MOTION_FLAG_SLEEPING      0x01
 #define GUNPOWDER_BARREL_MOTION_FLAG_IN_FLIGHT     0x02
 #define GUNPOWDER_BARREL_DETONATION_TRIGGER_IMPACT 4
+#define GUNPOWDER_BARREL_GROUND_GRACE_FRAMES       3
 #define GUNPOWDER_BARREL_DETONATION_TRIGGER_TIMER  0xA
 #define GUNPOWDER_BARREL_FUSE_DURATION_FRAMES      0x14
 #define GUNPOWDER_BARREL_RESPAWN_DURATION_FRAMES   0x3C
@@ -58,6 +59,13 @@ typedef struct GunpowderBarrelTimerInterface {
 } GunpowderBarrelTimerInterface;
 
 STATIC_ASSERT(offsetof(GunpowderBarrelTimerInterface, render) == 0x10);
+
+typedef union GunpowderBarrelCollisionScratch {
+    TrackLineIntersectResult hit;
+    f32 words[24];
+} GunpowderBarrelCollisionScratch;
+
+STATIC_ASSERT(sizeof(GunpowderBarrelCollisionScratch) == 0x60);
 
 f32 gGunpowderBarrelReleaseOffset = 10.0f;
 f32 gGunpowderBarrelImpactSoundSpeedThreshold = 0.4f;
@@ -82,8 +90,8 @@ void gunpowderBarrel_clearHeldState(GameObject* obj) {
     state->throwVelocity.y = zero;
     state->throwVelocity.x = zero;
     state->throwVelocity.z = zero;
-    state->motionFlags = state->motionFlags | GUNPOWDER_BARREL_MOTION_FLAG_SLEEPING;
-    obj->anim.resetHitboxFlags = obj->anim.resetHitboxFlags & ~INTERACT_FLAG_DISABLED;
+    state->motionFlags |= GUNPOWDER_BARREL_MOTION_FLAG_SLEEPING;
+    obj->anim.resetHitboxFlags &= ~INTERACT_FLAG_DISABLED;
     state->accumulatedFallVelocity = zero;
     state->heldFlags.held = 0;
 }
@@ -91,8 +99,8 @@ void gunpowderBarrel_clearHeldState(GameObject* obj) {
 void gunpowderBarrel_setHeldState(GameObject* obj) {
     GunpowderBarrelState* state = obj->extra;
     state->heldFlags.held = 1;
-    obj->anim.resetHitboxFlags = obj->anim.resetHitboxFlags | INTERACT_FLAG_DISABLED;
-    state->motionFlags = state->motionFlags & ~GUNPOWDER_BARREL_MOTION_FLAG_IN_FLIGHT;
+    obj->anim.resetHitboxFlags |= INTERACT_FLAG_DISABLED;
+    state->motionFlags &= ~GUNPOWDER_BARREL_MOTION_FLAG_IN_FLIGHT;
 }
 
 void gunpowderBarrel_launchAtTarget(GameObject* obj, u8 usePlayerStrength) {
@@ -126,9 +134,9 @@ void gunpowderBarrel_launchAtTarget(GameObject* obj, u8 usePlayerStrength) {
     transform.rotY = 0;
     transform.rotX = state->launchYaw;
     vecRotateZXY(&transform.rotX, &state->throwVelocity.x);
-    state->motionFlags = state->motionFlags | GUNPOWDER_BARREL_MOTION_FLAG_SLEEPING;
+    state->motionFlags |= GUNPOWDER_BARREL_MOTION_FLAG_SLEEPING;
     Sfx_PlayFromObject(obj, SFXTRIG_barrel_throw_d3);
-    state->motionFlags = state->motionFlags | GUNPOWDER_BARREL_MOTION_FLAG_IN_FLIGHT;
+    state->motionFlags |= GUNPOWDER_BARREL_MOTION_FLAG_IN_FLIGHT;
     if (state->configFlags.returnHome != 0) {
         placement = (GunpowderBarrelPlacement*)obj->anim.placement;
         generatorLinkId = ObjAnim_ReadPlacementS16(&obj->anim, &placement->generatorLinkId);
@@ -171,7 +179,7 @@ void gunpowderBarrel_setPlayerHeldState(GameObject* obj, u8 heldByPlayer) {
         hitState->axialResponseWeight = 1;
         objectAddress->anim.resetHitboxFlags = (u8)(objectAddress->anim.resetHitboxFlags | INTERACT_FLAG_DISABLED);
         state->heldFlags.playerHeld = 1;
-        state->motionFlags = state->motionFlags & ~GUNPOWDER_BARREL_MOTION_FLAG_IN_FLIGHT;
+        state->motionFlags &= ~GUNPOWDER_BARREL_MOTION_FLAG_IN_FLIGHT;
         ObjHits_SetFlags((ObjAnimComponent*)objectAddress, OBJHITS_PRIORITY_STATE_IMMOVABLE | 0x80);
         ObjHits_ClearSourceMask((ObjAnimComponent*)objectAddress, 1);
         ObjHits_EnableObject(objectAddress);
@@ -182,7 +190,7 @@ void gunpowderBarrel_setPlayerHeldState(GameObject* obj, u8 heldByPlayer) {
         state->heldFlags.playerHeld = 0;
         objectAddress->anim.resetHitboxFlags = (u8)(objectAddress->anim.resetHitboxFlags & ~INTERACT_FLAG_DISABLED);
         ObjHits_ClearFlags((ObjAnimComponent*)objectAddress, OBJHITS_PRIORITY_STATE_IMMOVABLE);
-        state->motionFlags = state->motionFlags | GUNPOWDER_BARREL_MOTION_FLAG_SLEEPING;
+        state->motionFlags |= GUNPOWDER_BARREL_MOTION_FLAG_SLEEPING;
     }
 }
 
@@ -194,10 +202,10 @@ void gunpowderBarrel_addThrowVelocity(GameObject* obj, f32* velocity) {
     if (state->fuseFrames != 0) {
         return;
     }
-    state->throwVelocity.y = state->throwVelocity.y + velocity[1];
-    state->throwVelocity.x = state->throwVelocity.x + velocity[0];
-    state->throwVelocity.z = state->throwVelocity.z + velocity[2];
-    state->motionFlags = state->motionFlags | GUNPOWDER_BARREL_MOTION_FLAG_SLEEPING;
+    state->throwVelocity.y += velocity[1];
+    state->throwVelocity.x += velocity[0];
+    state->throwVelocity.z += velocity[2];
+    state->motionFlags |= GUNPOWDER_BARREL_MOTION_FLAG_SLEEPING;
 }
 
 void gunpowderBarrel_homeOnTarget(GameObject* obj, s16 rotYModeArg, s16 rotZModeArg) {
@@ -272,7 +280,7 @@ void gunpowderBarrel_homeOnTarget(GameObject* obj, s16 rotYModeArg, s16 rotZMode
             t = 0.0f;
         } else {
             t = (f32)(u16)obj->anim.rotZ;
-            t = t * (approachRate * rotZMode);
+            t *= (approachRate * rotZMode);
         }
         obj->anim.rotZ = (f32)obj->anim.rotZ + t;
     }
@@ -290,7 +298,7 @@ void gunpowderBarrel_triggerExplosion(GameObject* obj) {
         (((ObjHitsPriorityState*)obj->anim.hitReactState)->contactFlags != 0 &&
          (state->motionFlags & GUNPOWDER_BARREL_MOTION_FLAG_IN_FLIGHT) != 0)) {
         state->detonationTrigger += 1;
-        state->motionFlags = state->motionFlags | GUNPOWDER_BARREL_MOTION_FLAG_SLEEPING;
+        state->motionFlags |= GUNPOWDER_BARREL_MOTION_FLAG_SLEEPING;
     }
     if (state->detonationTrigger != 0) {
         if (state->configFlags.returnHome) {
@@ -332,12 +340,12 @@ void gunpowderBarrel_triggerExplosion(GameObject* obj) {
         ObjHits_SetSourceMask((ObjAnimComponent*)obj, 1);
         ObjHitbox_SetCapsuleBounds((ObjAnimComponent*)obj, 0x14, -5, 0x14);
         ObjHits_EnableObject(obj);
+        if (fhConfigRevision() == 1) {
+            ObjHits_MarkObjectPositionDirty(&obj->anim);
+        }
         ObjHits_SetHitVolumeSlot((ObjAnimComponent*)obj, GUNPOWDER_BARREL_HIT_VOLUME_SLOT_BLAST, 4, 0);
         Sfx_PlayFromObject(obj, SFXTRIG_en_barrelblow11_d1);
         obj->anim.localPosY += 10.0f;
-        if (fhConfigRevision() == 1) {
-            ObjHits_MarkObjectPositionDirty(obj);
-        }
         spawnExplosion(obj, 0.0f, 1, 1, 0, 0, 0, 1, 0);
         if (state->heldByCarryInterface != 0) {
             (*gCarryableInterface)->stopCarrying(obj, &state->carryable);
@@ -355,10 +363,10 @@ void gunpowderBarrel_triggerExplosion(GameObject* obj) {
         if (tricky != 0) {
             trickyImpress((GameObject*)tricky);
         }
-        state->motionFlags = state->motionFlags & ~GUNPOWDER_BARREL_MOTION_FLAG_IN_FLIGHT;
+        state->motionFlags &= ~GUNPOWDER_BARREL_MOTION_FLAG_IN_FLIGHT;
         timerObject = state->linkedTimerObject;
         if (timerObject != 0) {
-            timer_clearManualFlags(timerObject);
+            timer_clearStartAndEndFlags(timerObject);
         }
     }
 }
@@ -429,7 +437,7 @@ void gunpowderBarrel_updatePhysics(GameObject* obj) {
                 state->detonationTrigger = GUNPOWDER_BARREL_DETONATION_TRIGGER_IMPACT;
             } else {
                 if (!state->heldFlags.wasOnGround &&
-                    (fhConfigRevision() == 0 || state->rev1LandingSoundCooldown == 0)) {
+                    (fhConfigRevision() == 0 || state->groundGraceFrames == 0)) {
                     if (state->heldFlags.landed) {
                         Sfx_PlayFromObject(obj, SFXTRIG_barrel_putdown);
                     } else {
@@ -477,9 +485,9 @@ void gunpowderBarrel_updatePhysics(GameObject* obj) {
     state->heldFlags.wasOnGround = state->heldFlags.onGround;
     if (fhConfigRevision() == 1) {
         if (state->heldFlags.onGround) {
-            state->rev1LandingSoundCooldown = 3;
-        } else if (--state->rev1LandingSoundCooldown < 0) {
-            state->rev1LandingSoundCooldown = 0;
+            state->groundGraceFrames = GUNPOWDER_BARREL_GROUND_GRACE_FRAMES;
+        } else if (--state->groundGraceFrames < 0) {
+            state->groundGraceFrames = 0;
         }
     }
 }
@@ -503,7 +511,7 @@ void gunpowderBarrel_free(GameObject* obj, int keepLinkedTimer) {
     objFreeObjectType(obj, GUNPOWDER_BARREL_OBJECT_GROUP);
     objFreeObjectType(obj, GUNPOWDER_BARREL_LOOSE_OBJECT_GROUP);
     if (state->fuseFrames != 0) {
-        (*gExpgfxInterface)->freeSource2((uintptr_t)obj);
+        (*gExpgfxInterface)->freeSource2(obj);
     }
 }
 
@@ -528,7 +536,7 @@ void gunpowderBarrel_render(GameObject* obj, int renderArg2, int renderArg3, int
     linkedTimer = state->linkedTimerObject;
     if (linkedTimer != 0) {
         (*(GunpowderBarrelTimerInterface**)linkedTimer->anim.dll)
-            ->render((GameObject*)linkedTimer, renderArg2, renderArg3, renderArg4, renderArg5, visible);
+            ->render(linkedTimer, renderArg2, renderArg3, renderArg4, renderArg5, visible);
     }
 }
 
@@ -536,7 +544,7 @@ void gunpowderBarrel_hitDetect(GameObject* barrel) {
     GunpowderBarrelState* state;
     f32 capturedVelocity[3];
     f32 collisionNormal[3];
-    TrackBBoxHit collision;
+    GunpowderBarrelCollisionScratch collision;
 
     state = barrel->extra;
 
@@ -572,9 +580,9 @@ void gunpowderBarrel_hitDetect(GameObject* barrel) {
         capturedVelocity[2] = barrel->anim.localPosZ - barrel->anim.previousLocalPosZ;
         {
             f32 inverseDeltaTime = 0.99f * oneOverTimeDelta;
-            capturedVelocity[0] = capturedVelocity[0] * inverseDeltaTime;
-            capturedVelocity[1] = capturedVelocity[1] * inverseDeltaTime;
-            capturedVelocity[2] = capturedVelocity[2] * inverseDeltaTime;
+            capturedVelocity[0] *= inverseDeltaTime;
+            capturedVelocity[1] *= inverseDeltaTime;
+            capturedVelocity[2] *= inverseDeltaTime;
         }
         state->throwVelocity.x = ((f32*)capturedVelocity)[0] + state->throwVelocity.x;
         state->throwVelocity.y = ((f32*)capturedVelocity)[1] + state->throwVelocity.y;
@@ -587,23 +595,23 @@ void gunpowderBarrel_hitDetect(GameObject* barrel) {
             state->throwVelocity.z = 0.5f * state->throwVelocity.z;
             state->throwVelocity.y = zero;
         }
-        state->motionFlags = state->motionFlags | GUNPOWDER_BARREL_MOTION_FLAG_SLEEPING;
+        state->motionFlags |= GUNPOWDER_BARREL_MOTION_FLAG_SLEEPING;
     }
 
     if (state->heldByCarryInterface == 0 &&
-        trackGetLineIntersect(&barrel->anim.previousLocalPosX, &barrel->anim.localPosX, 8.0f, 1, &collision, barrel, 8,
-                              -1, 0xff, 0) != 0) {
-        if (collision.kind == 0x14) {
+        trackGetLineIntersect(&barrel->anim.previousLocalPosX, &barrel->anim.localPosX, 8.0f, 1, &collision.hit, barrel,
+                              8, -1, 0xff, 0) != 0) {
+        if (collision.hit.kind == 0x14) {
             state->detonationTrigger = GUNPOWDER_BARREL_DETONATION_TRIGGER_IMPACT;
         }
 
-        if (state->heldFlags.playerHeld != 0 && collision.kind == 3) {
+        if (state->heldFlags.playerHeld != 0 && collision.hit.kind == 3) {
             gunpowderBarrel_setPlayerHeldState(barrel, 0);
             objFreeObjectType(barrel, GUNPOWDER_BARREL_LOOSE_OBJECT_GROUP);
         } else {
-            collisionNormal[0] = collision.normalX;
-            collisionNormal[1] = collision.normalY;
-            collisionNormal[2] = collision.normalZ;
+            collisionNormal[0] = collision.hit.normalX;
+            collisionNormal[1] = collision.hit.normalY;
+            collisionNormal[2] = collision.hit.normalZ;
             Vec3_ReflectAgainstNormal(collisionNormal, &barrel->anim.velocityX, &barrel->anim.velocityX);
             Vec3_ReflectAgainstNormal(collisionNormal, &state->throwVelocity.x, &state->throwVelocity.x);
 
@@ -684,7 +692,7 @@ void gunpowderBarrel_update(GameObject* obj) {
         state->linkedTimerObject = NULL;
     }
     {
-        u32 messageArgument;
+        void* messageArgument;
         u32 message;
         message = 0;
         messageArgument = 0;
@@ -716,7 +724,7 @@ void gunpowderBarrel_update(GameObject* obj) {
             ObjHitbox_SetCapsuleBounds((ObjAnimComponent*)obj, r, (s32)(-r / 2.0f), (s32)(r / 2.0f));
         }
         if (state->linkedTimerObject != NULL) {
-            timer_clearManualFlags(state->linkedTimerObject);
+            timer_clearStartAndEndFlags(state->linkedTimerObject);
         }
         if (state->fuseFrames > GUNPOWDER_BARREL_FUSE_DURATION_FRAMES) {
             int index;
@@ -837,7 +845,7 @@ void gunpowderBarrel_update(GameObject* obj) {
         }
     }
     if (state->linkedTimerObject != NULL) {
-        if (timer_hasExpired(state->linkedTimerObject) != 0) {
+        if (timer_hasEnded(state->linkedTimerObject) != 0) {
             state->detonationTrigger = GUNPOWDER_BARREL_DETONATION_TRIGGER_TIMER;
         }
     }
@@ -846,7 +854,7 @@ void gunpowderBarrel_update(GameObject* obj) {
 void gunpowderBarrel_init(GameObject* obj, GunpowderBarrelPlacement* placement) {
     GunpowderBarrelState* state = obj->extra;
 
-    state->carryable.flags |= CARRYABLE_FLAG_GRAVITY_DISABLED;
+    ((GunpowderBarrelState*)obj->extra)->carryable.flags |= CARRYABLE_FLAG_GRAVITY_DISABLED;
     (*gCarryableInterface)->init(obj, &state->carryable, GUNPOWDER_BARREL_CARRYABLE_MODE);
     objAddObjectType(obj, GUNPOWDER_BARREL_OBJECT_GROUP);
     objAddObjectType(obj, GUNPOWDER_BARREL_LOOSE_OBJECT_GROUP);

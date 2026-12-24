@@ -16,7 +16,7 @@ f32 gEffect18Progress1 = 0.3f;
 f32 gEffect18Progress2 = 0.1f;
 f32 gEffect18Progress3 = 0.3f;
 
-EFFECT_RESOURCE_ADAPTERS(gEffect18Resource, Effect18_initialise, Effect18_spawnObject, Effect18_updateFrameState)
+EFFECT_RESOURCE_ADAPTERS(gEffect18Resource, Effect18_initialise, Effect18_spawnEffect, Effect18_updateFrameState)
 
 EffectResourceDescriptor Effect18_funcs = {
     {
@@ -32,8 +32,8 @@ EffectResourceDescriptor Effect18_funcs = {
     },
 };
 
-int Effect18_spawnObject(void* sourceObj, int effectId, PartFxSpawnParams* spawnParams, u32 spawnFlags, u8 modelId,
-                         void* extraArgs) {
+int Effect18_spawnEffect(GameObject* sourceObj, int effectId, PartFxSpawnParams* spawnParams, u32 spawnFlags,
+                         s8 sourceParam, void* extraArgs) {
     int spawnResult;
     f32 thr;
     PartFxSpawn cfg;
@@ -60,7 +60,7 @@ int Effect18_spawnObject(void* sourceObj, int effectId, PartFxSpawnParams* spawn
         cfg.sourceVecZ = spawnParams->rotZ;
         cfg.sourceVecY = spawnParams->rotY;
         cfg.sourceVecX = spawnParams->rotX;
-        cfg.modelIdByte = modelId;
+        cfg.sourceParam = sourceParam;
     }
     cfg.behaviorFlags = 0;
     cfg.renderFlags = 0;
@@ -74,7 +74,7 @@ int Effect18_spawnObject(void* sourceObj, int effectId, PartFxSpawnParams* spawn
     cfg.velocityZ = 0.0f;
     cfg.scale = 0.0f;
     cfg.lifetimeFrames = 0;
-    cfg.quadVertex3Pad06 = -1;
+    cfg.impactEffectId = -1;
     cfg.initialAlpha = 0xff;
     cfg.linkGroup = 0;
     cfg.textureId = 0;
@@ -392,20 +392,20 @@ int Effect18_spawnObject(void* sourceObj, int effectId, PartFxSpawnParams* spawn
     default:
         return -1;
     }
-    cfg.behaviorFlags = cfg.behaviorFlags | spawnFlags;
+    cfg.behaviorFlags |= spawnFlags;
     if (((cfg.behaviorFlags & 1) != 0) && ((cfg.behaviorFlags & 2) != 0)) {
-        cfg.behaviorFlags ^= 2LL;
+        cfg.behaviorFlags ^= 2;
     }
     if ((cfg.behaviorFlags & 1) != 0) {
         if ((spawnFlags & 0x200000) != 0) {
-            cfg.startPosX = cfg.startPosX + cfg.sourcePosX;
-            cfg.startPosY = cfg.startPosY + cfg.sourcePosY;
-            cfg.startPosZ = cfg.startPosZ + cfg.sourcePosZ;
+            cfg.startPosX += cfg.sourcePosX;
+            cfg.startPosY += cfg.sourcePosY;
+            cfg.startPosZ += cfg.sourcePosZ;
         } else {
             if (cfg.attachedSource != 0) {
-                cfg.startPosX = cfg.startPosX + ((GameObject*)cfg.attachedSource)->anim.worldPosX;
-                cfg.startPosY = cfg.startPosY + ((GameObject*)cfg.attachedSource)->anim.worldPosY;
-                cfg.startPosZ = cfg.startPosZ + ((GameObject*)cfg.attachedSource)->anim.worldPosZ;
+                cfg.startPosX = cfg.startPosX + cfg.attachedSource->anim.worldPosX;
+                cfg.startPosY = cfg.startPosY + cfg.attachedSource->anim.worldPosY;
+                cfg.startPosZ = cfg.startPosZ + cfg.attachedSource->anim.worldPosZ;
             }
         }
     }

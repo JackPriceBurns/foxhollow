@@ -34,6 +34,8 @@ typedef struct Dim2LavaControlState {
     int musicTriggerId;
 } Dim2LavaControlState;
 
+/* gDIM2LavaControlObjDescriptor from slot02 onwards: the export table other
+ * objects reach through obj->anim.dll. */
 typedef struct Dim2LavaControlInterface {
     OBJECT_INTERFACE_FIELDS;
     void (*tickCountdown)(GameObject* obj);
@@ -58,6 +60,9 @@ STATIC_ASSERT(offsetof(Dim2LavaControlState, unknown05) == 0x05);
 STATIC_ASSERT(offsetof(Dim2LavaControlState, musicLatch) == 0x08);
 STATIC_ASSERT(offsetof(Dim2LavaControlState, musicTriggerId) == 0x0C);
 STATIC_ASSERT(sizeof(Dim2LavaControlState) == 0x10);
+
+STATIC_ASSERT(offsetof(Dim2LavaControlInterface, tickCountdown) == 0x20);
+STATIC_ASSERT(sizeof(Dim2LavaControlInterface) == 0x24);
 
 void dim2lavacontrol_tickCountdown(GameObject* obj);
 int dim2lavacontrol_getExtraSize(void);

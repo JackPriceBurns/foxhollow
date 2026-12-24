@@ -1,3 +1,18 @@
+/*
+ * DLL 685 - a decorative wobbling/swaying object whose
+ * animation move is driven by a pair of shared, free-running phase
+ * accumulators. The first non-disabled instance to update becomes the
+ * global phase driver
+ * and advances both phases by timeDelta each frame, wrapping each at
+ * 1.0f; every softbody then samples one of the two phases to
+ * pick its current animation move. Which phase is used depends on the
+ * object's romDefNo: moves in [0x6AF,0x6B2) use the first phase, all
+ * others use the second.
+ *
+ * init applies the placement's packed 1/256-turn rotations and optional
+ * scale (also scaling the hit sphere); the object has no per-instance
+ * extra state (getExtraSize returns 0).
+ */
 #include "main/dll/dll_02AD_softbody.h"
 #include "main/frame_timing.h"
 #include "main/object_render.h"

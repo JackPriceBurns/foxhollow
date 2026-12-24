@@ -13,6 +13,8 @@
 #include "main/obj_trigger.h"
 #include "sys/objects.h"
 
+#define CC_TEST_INFO_TEXT_DISPLAY_DURATION 600.0f
+
 int CCTestInfot_getExtraSize(void) {
     return sizeof(CCTestInfotState);
 }
@@ -30,23 +32,18 @@ void CCTestInfot_update(GameObject* obj) {
             state->isDisguised = 1;
         }
     }
-
     objSetHintTextIdx(obj, state->isDisguised);
     Obj_SetActiveModelIndex(obj, state->isDisguised);
-
     if (ObjTrigger_IsSet(obj) != 0 && isAreaNameTextActive() == 0) {
-        state->displayTimer = 600.0f;
+        state->displayTimer = CC_TEST_INFO_TEXT_DISPLAY_DURATION;
     }
-
-    if (state->displayTimer <= 0.0f) {
-        return;
-    }
-
-    if ((obj->anim.resetHitboxFlags & INTERACT_FLAG_IN_RANGE) == 0) {
-        state->displayTimer = 0.0f;
-    } else {
-        state->displayTimer = state->displayTimer - timeDelta;
-        showHelpText(obj->anim.modelInstance->helpTextIds[state->isDisguised]);
+    if (state->displayTimer > 0.0f) {
+        if ((obj->anim.resetHitboxFlags & INTERACT_FLAG_IN_RANGE) == 0) {
+            state->displayTimer = 0.0f;
+        } else {
+            state->displayTimer -= timeDelta;
+            showHelpText(obj->anim.modelInstance->helpTextIds[state->isDisguised]);
+        }
     }
 }
 

@@ -7,9 +7,9 @@
 /*
  * Retail string evidence labels this source-side path as objanim.c/setBlendMove.
  */
-void ObjAnim_SetBlendMove(ObjAnimComponent* objAnim, ObjAnimDef* animDef, ObjAnimState* state, u32 moveId,
-                          int eventState)
-{
+#define OBJANIM_PROGRESS_ONE 1.0f
+
+void ObjAnim_SetBlendMove(GameObject* obj, ObjAnimDef* animDef, ObjAnimState* state, u32 moveId, int eventState) {
     int requestedEventState;
     int moveIndex;
     ObjAnimMoveData* moveData;
@@ -19,90 +19,71 @@ void ObjAnim_SetBlendMove(ObjAnimComponent* objAnim, ObjAnimDef* animDef, ObjAni
     requestedEventState = eventState;
     requestedEventState |= eventState;
     moveIndex =
-        animDef->animGroupBaseIndices[(s32)moveId >> OBJANIM_MOVE_GROUP_SHIFT] + (moveId & OBJANIM_MOVE_INDEX_MASK);
-    if (moveIndex >= animDef->animationCount)
-    {
-        moveIndex = animDef->animationCount - 1;
+        animDef->moveGroupBaseIndices[(s32)moveId >> OBJANIM_MOVE_GROUP_SHIFT] + (moveId & OBJANIM_MOVE_INDEX_MASK);
+    if (moveIndex >= animDef->moveCount) {
+        moveIndex = animDef->moveCount - 1;
     }
-    if (moveIndex < 0)
-    {
+    if (moveIndex < 0) {
         moveIndex = 0;
     }
-    if ((animDef->flags & OBJANIM_DEF_FLAG_CACHED_MOVES) != 0)
-    {
-        if (state->lastBlendMoveIndex != moveIndex)
-        {
+    if ((animDef->flags & MODEL_FLAG_CACHED_ANIMATIONS) != 0) {
+        if (state->lastBlendMoveIndex != moveIndex) {
             state->blendCacheSlot = state->blendToggle;
             state->prevBlendCacheSlot = (u16)(OBJANIM_MOVE_CACHE_SLOT_COUNT - 1 - state->blendToggle);
-            if (animDef->cachedAnimIds[moveIndex] == OBJANIM_MISSING_MOVE_ID)
-            {
-                OSReport(gObjAnimMissingCachedMoveWarning, animDef->modelId);
+            if (animDef->cachedAnimIds[moveIndex] == OBJANIM_MISSING_MOVE_ID) {
+                OSReport(gObjAnimMissingCachedMoveWarning, animDef->modNo);
                 moveIndex = 0;
             }
             ObjAnim_LoadCachedMove((int)animDef->cachedAnimIds[moveIndex], (int)(s16)moveIndex,
                                    state->blendMoveCache[state->blendCacheSlot], animDef);
             state->lastBlendMoveIndex = moveIndex;
         }
-        moveData = (ObjAnimMoveData*)(state->blendMoveCache[state->blendCacheSlot] + OBJANIM_CACHED_MOVE_DATA_OFFSET);
-    }
-    else
-    {
+        moveData = &state->blendMoveCache[state->blendCacheSlot]->moveData;
+    } else {
         state->blendCacheSlot = moveIndex;
-        moveData = (ObjAnimMoveData*)animDef->moveData[state->blendCacheSlot];
+        moveData = animDef->moveData[state->blendCacheSlot];
     }
-    state->blendFrameData = (ObjAnimFrameCommand*)moveData->frameCommands;
+    state->blendFrameData = (ObjAnimFrameHeader*)moveData->frameCommands;
     blendFrameType = moveData->frameControl & OBJANIM_FRAME_TYPE_MASK;
-    if (blendFrameType != state->frameType)
-    {
+    if (blendFrameType != state->frameType) {
         state->eventState = 0;
-    }
-    else
-    {
-        blendFrameLength = (float)state->blendFrameData->frameLength;
-        if (blendFrameType == OBJANIM_FRAME_TYPE_CLAMPED)
-        {
-            blendFrameLength = blendFrameLength - 1.0f;
+    } else {
+        blendFrameLength = (float)state->blendFrameData->frameCount;
+        if (blendFrameType == OBJANIM_FRAME_TYPE_CLAMPED) {
+            blendFrameLength -= OBJANIM_PROGRESS_ONE;
         }
-        if (blendFrameLength != state->frameLength)
-        {
+        if (blendFrameLength != state->frameLength) {
             state->eventState = 0;
-        }
-        else
-        {
+        } else {
             state->eventState = requestedEventState;
         }
     }
     return;
 }
 
-void Object_ObjAnimSetPrimaryBlendMove(ObjAnimComponent* objAnim, u32 moveId, int eventState)
-{
-    ObjModel* model;
+void ObjAnim_SetLayeredBlendMove(GameObject* obj, u32 moveId, int eventState) {
+    ObjAnimBank* bank;
 
-    model = ObjAnim_GetActiveModel(objAnim);
-    if (model->file->animationCount != 0)
-    {
-        ObjAnim_SetBlendMove(objAnim, model->file, model->animStateB, moveId, (s16)eventState);
+    bank = ObjAnim_GetActiveBank(&obj->anim);
+    if (bank->animDef->moveCount != 0) {
+        ObjAnim_SetBlendMove(obj, bank->animDef, bank->activeState, moveId, (s16)eventState);
     }
     return;
 }
 
-void Object_ObjAnimSetSecondaryBlendMove(ObjAnimComponent* objAnim, u32 moveId, int eventState)
-{
-    ObjModel* model;
+void ObjAnim_SetCurrentBlendMove(GameObject* obj, u32 moveId, int eventState) {
+    ObjAnimBank* bank;
 
-    model = ObjAnim_GetActiveModel(objAnim);
-    if (model->file->animationCount != 0)
-    {
-        ObjAnim_SetBlendMove(objAnim, model->file, model->animStateA, moveId, (s16)eventState);
+    bank = ObjAnim_GetActiveBank(&obj->anim);
+    if (bank->animDef->moveCount != 0) {
+        ObjAnim_SetBlendMove(obj, bank->animDef, bank->currentState, moveId, (s16)eventState);
     }
     return;
 }
 
-int Object_ObjAnimAdvanceMove(void* objAnimHandle, f32 moveStepScale, f32 deltaTime, ObjAnimEventList* events)
-{
+int ObjAnim_AdvanceLayeredMove(GameObject* obj, f32 moveStepScale, f32 deltaTime, ObjAnimEventList* events) {
     ObjAnimComponent* objAnim;
-    ObjModel* model;
+    ObjAnimBank* bank;
     ObjAnimState* state;
     ObjAnimEventTable* eventTable;
     f32 previousProgress;
@@ -120,59 +101,45 @@ int Object_ObjAnimAdvanceMove(void* objAnimHandle, f32 moveStepScale, f32 deltaT
     int eventFrame;
     int scanMode;
 
-    objAnim = (ObjAnimComponent*)objAnimHandle;
+    objAnim = &obj->anim;
     wrapped = 0;
-    model = ObjAnim_GetActiveModel(objAnim);
-    if (model->file->animationCount == 0)
-    {
+    bank = ObjAnim_GetActiveBank(objAnim);
+    if (bank->animDef->moveCount == 0) {
         return 0;
     }
 
-    state = model->animStateB;
+    state = bank->activeState;
     state->frameStep = moveStepScale * state->frameLength;
-    if (state->eventCountdown != 0)
-    {
-        if ((state->moveControlFlags & OBJANIM_MOVE_CONTROL_REFRESH_SAVED_STEP) != 0)
-        {
+    if (state->eventCountdown != 0) {
+        if ((state->moveControlFlags & OBJANIM_MOVE_CONTROL_REFRESH_SAVED_STEP) != 0) {
             state->savedFrameStep = state->frameStep;
         }
         state->prevFramePhase += state->savedFrameStep * deltaTime;
         prevFrameLength = state->prevFrameLength;
-        if (state->prevFrameType != OBJANIM_FRAME_TYPE_CLAMPED)
-        {
-            if (state->prevFramePhase < 0.0f)
-            {
-                while (state->prevFramePhase < 0.0f)
-                {
+        if (state->prevFrameType != OBJANIM_FRAME_TYPE_CLAMPED) {
+            if (state->prevFramePhase < 0.0f) {
+                while (state->prevFramePhase < 0.0f) {
                     state->prevFramePhase += prevFrameLength;
                 }
             }
-            if (state->prevFramePhase >= prevFrameLength)
-            {
-                while (state->prevFramePhase >= prevFrameLength)
-                {
+            if (state->prevFramePhase >= prevFrameLength) {
+                while (state->prevFramePhase >= prevFrameLength) {
                     state->prevFramePhase -= prevFrameLength;
                 }
             }
-        }
-        else
-        {
+        } else {
             state->prevFramePhase =
                 (state->prevFramePhase < 0.0f)
                     ? 0.0f
                     : ((state->prevFramePhase > prevFrameLength) ? prevFrameLength : state->prevFramePhase);
         }
 
-        if ((state->moveControlFlags & OBJANIM_MOVE_CONTROL_HOLD_EVENT_COUNTDOWN) == 0)
-        {
+        if ((state->moveControlFlags & OBJANIM_MOVE_CONTROL_HOLD_EVENT_COUNTDOWN) == 0) {
             countdown = (int)((f32)(s32)state->eventCountdown - ((f32)state->eventStep * deltaTime));
-            value = (countdown < 0)
-                        ? 0.0f
-                        : (((f32)countdown > 16384.0f) ? 16384.0f : (f32)countdown);
+            value = (countdown < 0) ? 0.0f : (((f32)countdown > 16384.0f) ? 16384.0f : (f32)countdown);
             state->eventCountdown = (u16)(int)value;
         }
-        if (state->eventCountdown == 0)
-        {
+        if (state->eventCountdown == 0) {
             state->prevEventState = 0;
         }
     }
@@ -180,98 +147,72 @@ int Object_ObjAnimAdvanceMove(void* objAnimHandle, f32 moveStepScale, f32 deltaT
     previousProgress = objAnim->activeMoveProgress;
     progressDelta = moveStepScale * deltaTime;
     objAnim->activeMoveProgress = previousProgress + progressDelta;
-    if (objAnim->activeMoveProgress >= 1.0f)
-    {
-        if (state->frameType != OBJANIM_FRAME_TYPE_CLAMPED)
-        {
-            while (objAnim->activeMoveProgress >= 1.0f)
-            {
-                objAnim->activeMoveProgress -= 1.0f;
+    if (objAnim->activeMoveProgress >= OBJANIM_PROGRESS_ONE) {
+        if (state->frameType != OBJANIM_FRAME_TYPE_CLAMPED) {
+            while (objAnim->activeMoveProgress >= OBJANIM_PROGRESS_ONE) {
+                objAnim->activeMoveProgress -= OBJANIM_PROGRESS_ONE;
             }
-        }
-        else
-        {
-            objAnim->activeMoveProgress = 1.0f;
+        } else {
+            objAnim->activeMoveProgress = OBJANIM_PROGRESS_ONE;
         }
         wrapped = 1;
-    }
-    else if (objAnim->activeMoveProgress < 0.0f)
-    {
-        if (state->frameType != OBJANIM_FRAME_TYPE_CLAMPED)
-        {
-            while (objAnim->activeMoveProgress < 0.0f)
-            {
-                objAnim->activeMoveProgress += 1.0f;
+    } else if (objAnim->activeMoveProgress < 0.0f) {
+        if (state->frameType != OBJANIM_FRAME_TYPE_CLAMPED) {
+            while (objAnim->activeMoveProgress < 0.0f) {
+                objAnim->activeMoveProgress += OBJANIM_PROGRESS_ONE;
             }
-        }
-        else
-        {
+        } else {
             objAnim->activeMoveProgress = 0.0f;
         }
         wrapped = 1;
     }
 
-    if (events == NULL)
-    {
+    if (events == NULL) {
         return wrapped;
     }
 
     events->rootCurveValid = 0;
     eventTable = objAnim->eventTable;
-    if (eventTable != NULL)
-    {
+    if (eventTable != NULL) {
         events->triggerCount = 0;
         eventCount = objAnim->eventTable->byteCount >> 1;
-        if (eventCount != 0)
-        {
+        if (eventCount != 0) {
             previousFrame = (int)(512.0f * previousProgress);
             currentFrame = (int)(512.0f * objAnim->activeMoveProgress);
             scanMode = OBJANIM_EVENT_SCAN_FORWARD;
-            if (currentFrame < previousFrame)
-            {
+            if (currentFrame < previousFrame) {
                 scanMode |= OBJANIM_EVENT_SCAN_WRAPPED;
             }
-            if (progressDelta < 0.0f)
-            {
+            if (progressDelta < 0.0f) {
                 scanMode |= OBJANIM_EVENT_SCAN_REVERSE;
             }
 
             for (eventIndex = 0; eventIndex < eventCount && events->triggerCount < OBJANIM_EVENT_TRIGGER_CAPACITY;
-                 eventIndex++)
-            {
+                 eventIndex++) {
                 eventEntry = objAnim->eventTable->entries[eventIndex];
                 eventFrame = ObjAnim_GetPackedEventFrame(eventEntry);
                 eventId = ObjAnim_GetPackedEventId(eventEntry);
-                if (eventId == OBJANIM_EVENT_ID_NONE)
-                {
+                if (eventId == OBJANIM_EVENT_ID_NONE) {
                     continue;
                 }
 
-                if (scanMode == OBJANIM_EVENT_SCAN_FORWARD)
-                {
-                    if ((eventFrame >= previousFrame) && (eventFrame < currentFrame))
-                    {
+                if (scanMode == OBJANIM_EVENT_SCAN_FORWARD) {
+                    if ((eventFrame >= previousFrame) && (eventFrame < currentFrame)) {
                         events->triggeredIds[events->triggerCount++] = eventId;
                     }
                 }
-                if (scanMode == OBJANIM_EVENT_SCAN_WRAPPED)
-                {
-                    if ((eventFrame >= previousFrame) || (eventFrame < currentFrame))
-                    {
+                if (scanMode == OBJANIM_EVENT_SCAN_WRAPPED) {
+                    if ((eventFrame >= previousFrame) || (eventFrame < currentFrame)) {
                         events->triggeredIds[events->triggerCount++] = eventId;
                     }
                 }
-                if (scanMode == OBJANIM_EVENT_SCAN_REVERSE_WRAPPED)
-                {
-                    if ((eventFrame > currentFrame) && (eventFrame <= previousFrame))
-                    {
+                if (scanMode == OBJANIM_EVENT_SCAN_REVERSE_WRAPPED) {
+                    if ((eventFrame > currentFrame) && (eventFrame <= previousFrame)) {
                         events->triggeredIds[events->triggerCount++] = eventId;
                     }
                 }
-                if (scanMode == OBJANIM_EVENT_SCAN_REVERSE)
-                {
-                    if ((eventFrame > currentFrame) || (eventFrame <= previousFrame))
-                    {
+                if (scanMode == OBJANIM_EVENT_SCAN_REVERSE) {
+                    if ((eventFrame > currentFrame) || (eventFrame <= previousFrame)) {
                         events->triggeredIds[events->triggerCount++] = eventId;
                     }
                 }
@@ -282,25 +223,21 @@ int Object_ObjAnimAdvanceMove(void* objAnimHandle, f32 moveStepScale, f32 deltaT
     return wrapped;
 }
 
-int Object_ObjAnimSetMoveProgress(ObjAnimComponent* objAnim, f32 moveProgress)
-{
-    if (moveProgress > 0.999f)
-    {
-        moveProgress = 0.999f;
-    }
-    else if (moveProgress < 0.0f)
-    {
+#define OBJANIM_SET_MOVE_PROGRESS_MAX 0.999f
+
+int ObjAnim_SetLayeredMoveProgress(GameObject* obj, f32 moveProgress) {
+    if (moveProgress > OBJANIM_SET_MOVE_PROGRESS_MAX) {
+        moveProgress = OBJANIM_SET_MOVE_PROGRESS_MAX;
+    } else if (moveProgress < 0.0f) {
         moveProgress = 0.0f;
     }
-    objAnim->activeMoveProgress = moveProgress;
+    obj->anim.activeMoveProgress = moveProgress;
     return 0;
 }
 
-int
-Object_ObjAnimSetMove(void* objAnimHandle, int moveId, f32 moveProgress, u8 moveControlFlags)
-{
+int ObjAnim_SetLayeredMove(GameObject* obj, int moveId, f32 moveProgress, u8 moveControlFlags) {
     ObjAnimComponent* objAnim;
-    ObjModel* model;
+    ObjAnimBank* bank;
     ObjAnimDef* animDef;
     ObjAnimState* state;
     short previousMove;
@@ -308,23 +245,19 @@ Object_ObjAnimSetMove(void* objAnimHandle, int moveId, f32 moveProgress, u8 move
     int frameStep;
     ObjAnimMoveData* moveData;
     float eventCountdownStep;
-    objAnim = (ObjAnimComponent*)objAnimHandle;
-    if (moveProgress > 1.0f)
-    {
-        moveProgress = 1.0f;
-    }
-    else if (moveProgress < 0.0f)
-    {
+    objAnim = &obj->anim;
+    if (moveProgress > OBJANIM_PROGRESS_ONE) {
+        moveProgress = OBJANIM_PROGRESS_ONE;
+    } else if (moveProgress < 0.0f) {
         moveProgress = 0.0f;
     }
     objAnim->activeMoveProgress = moveProgress;
-    model = ObjAnim_GetActiveModel(objAnim);
-    animDef = model->file;
-    if (animDef->animationCount == 0)
-    {
+    bank = ObjAnim_GetActiveBank(objAnim);
+    animDef = bank->animDef;
+    if (animDef->moveCount == 0) {
         return 0;
     }
-    state = model->animStateB;
+    state = bank->activeState;
     state->moveControlFlags = moveControlFlags;
     state->prevMoveCacheSlot = state->moveCacheSlot;
     state->prevFramePhase = state->framePhase;
@@ -341,37 +274,30 @@ Object_ObjAnimSetMove(void* objAnimHandle, int moveId, f32 moveProgress, u8 move
     moveChanged = previousMove != moveId;
     objAnim->activeMove = moveId;
     moveId = ObjAnim_ResolveMoveIndex(animDef, moveId);
-    if ((animDef->flags & OBJANIM_DEF_FLAG_CACHED_MOVES) != 0)
-    {
-        if (moveChanged != 0)
-        {
+    if ((animDef->flags & MODEL_FLAG_CACHED_ANIMATIONS) != 0) {
+        if (moveChanged != 0) {
             state->blendToggle = OBJANIM_MOVE_CACHE_SLOT_COUNT - 1 - state->blendToggle;
             state->moveCacheSlot = state->blendToggle;
-            if (animDef->cachedAnimIds[moveId] == OBJANIM_MISSING_MOVE_ID)
-            {
-                OSReport(gObjAnimMissingCachedMoveWarning, animDef->modelId);
+            if (animDef->cachedAnimIds[moveId] == OBJANIM_MISSING_MOVE_ID) {
+                OSReport(gObjAnimMissingCachedMoveWarning, animDef->modNo);
                 moveId = 0;
             }
             ObjAnim_LoadCachedMove((int)animDef->cachedAnimIds[moveId], (int)(s16)moveId,
                                    state->moveCache[state->moveCacheSlot], animDef);
         }
-        moveData = (ObjAnimMoveData*)(state->moveCache[state->moveCacheSlot] + OBJANIM_CACHED_MOVE_DATA_OFFSET);
-    }
-    else
-    {
+        moveData = &state->moveCache[state->moveCacheSlot]->moveData;
+    } else {
         state->moveCacheSlot = moveId;
-        moveData = (ObjAnimMoveData*)animDef->moveData[state->moveCacheSlot];
+        moveData = animDef->moveData[state->moveCacheSlot];
     }
-    state->moveFrameData = (ObjAnimFrameCommand*)moveData->frameCommands;
+    state->moveFrameData = (ObjAnimFrameHeader*)moveData->frameCommands;
     state->frameType = moveData->frameControl & OBJANIM_FRAME_TYPE_MASK;
-    state->frameLength = (float)state->moveFrameData->frameLength;
-    if (state->frameType == OBJANIM_FRAME_TYPE_CLAMPED)
-    {
-        state->frameLength = state->frameLength - 1.0f;
+    state->frameLength = (float)state->moveFrameData->frameCount;
+    if (state->frameType == OBJANIM_FRAME_TYPE_CLAMPED) {
+        state->frameLength -= OBJANIM_PROGRESS_ONE;
     }
     frameStep = moveData->frameControl & OBJANIM_FRAME_STEP_MASK;
-    if (frameStep != 0)
-    {
+    if (frameStep != 0) {
         state->savedFrameStep = state->frameStep;
         eventCountdownStep = 16384.0f / (float)frameStep;
         state->eventStep = eventCountdownStep;
@@ -382,59 +308,48 @@ Object_ObjAnimSetMove(void* objAnimHandle, int moveId, f32 moveProgress, u8 move
     return 0;
 }
 
-int ObjAnim_GetCurrentEventCountdown(ObjAnimComponent* objAnim)
-{
-    return ObjAnim_GetCurrentState(objAnim)->eventCountdown;
+int ObjAnim_GetCurrentEventCountdown(GameObject* obj) {
+    return ObjAnim_GetCurrentState(&obj->anim)->eventCountdown;
 }
 
-void ObjAnim_WriteStateWord(ObjAnimComponent* objAnim, int stateIndex, short wordIndex, int value)
-{
-    ObjModel* model;
+void ObjAnim_WriteStateWord(GameObject* obj, int stateIndex, short wordIndex, int value) {
+    ObjAnimBank* bank;
     ObjAnimState* state;
     u16* stateWords;
     u16 stateWord;
 
-    model = ObjAnim_GetActiveModel(objAnim);
-    if (model == NULL)
-    {
+    bank = ObjAnim_GetActiveBank(&obj->anim);
+    if (bank == NULL) {
         return;
     }
     stateWord = value;
-    if (stateIndex != OBJANIM_STATE_INDEX_CURRENT)
-    {
-        state = model->animStateB;
-    }
-    else
-    {
-        state = model->animStateA;
+    if (stateIndex != OBJANIM_STATE_INDEX_CURRENT) {
+        state = bank->activeState;
+    } else {
+        state = bank->currentState;
     }
     stateWords = &state->eventCountdown;
     stateWords[wordIndex] = stateWord;
 }
 
-void ObjAnim_SetCurrentEventStepFrames(ObjAnimComponent* objAnim, u32 frameCount)
-{
-    ObjModel* model;
+void ObjAnim_SetCurrentEventStepFrames(GameObject* obj, u32 frameCount) {
+    ObjAnimBank* bank;
     float eventCountdownStep;
 
-    model = ObjAnim_GetActiveModel(objAnim);
-    if (model != NULL)
-    {
+    bank = ObjAnim_GetActiveBank(&obj->anim);
+    if (bank != NULL) {
         eventCountdownStep = 16384.0f / (float)(s32)frameCount;
-        model->animStateA->eventStep = eventCountdownStep;
+        bank->currentState->eventStep = eventCountdownStep;
     }
 }
 
-static inline s16* ObjAnim_FindFirstRootTranslationAxis(ObjAnimRootCurve* curve)
-{
+static inline s16* ObjAnim_FindFirstRootTranslationAxis(ObjAnimRootCurve* curve) {
     s16* axis;
     int axisIndex;
 
     axis = ObjAnim_GetRootCurveAxisData(curve);
-    for (axisIndex = 0; axisIndex < OBJANIM_ROOT_CURVE_TRANSLATION_AXIS_COUNT; axisIndex++)
-    {
-        if (ObjAnim_ReadPackedS16(axis) != 0)
-        {
+    for (axisIndex = 0; axisIndex < OBJANIM_ROOT_CURVE_TRANSLATION_AXIS_COUNT; axisIndex++) {
+        if (ObjAnim_ReadPackedS16(&((ObjAnimRootCurveAxis*)axis)->hasSamples) != 0) {
             return axis;
         }
         axis++;
@@ -442,35 +357,31 @@ static inline s16* ObjAnim_FindFirstRootTranslationAxis(ObjAnimRootCurve* curve)
     return NULL;
 }
 
-static inline s16 ObjAnim_ReadRootAxisSample(s16* axis, int sampleIndex)
-{
-    return ObjAnim_ReadPackedS16(&axis[sampleIndex + 1]);
+static inline s16 ObjAnim_ReadRootAxisSample(s16* axis, int sampleIndex) {
+    return ObjAnim_ReadPackedS16(&((ObjAnimRootCurveAxis*)axis)->samples[sampleIndex]);
 }
 
-int ObjAnim_SampleRootCurvePhase(ObjAnimComponent* objAnim, f32 distance, float* phaseOut)
-{
-    s16* at;
-    f32 blendDelta;
-    f32 moveDelta;
-    ObjModel* model;
-    ObjAnimRootCurve* curve;
-    f32 previousDistance;
+int ObjAnim_SampleRootCurvePhase(GameObject* obj, f32 distance, float* phaseOut) {
+    s16* axisSamples;
+    f32 blendDistanceDelta;
+    f32 moveDistanceDelta;
+    ObjAnimBank* bank;
+    f32 segmentStartDistance;
     ObjAnimMoveData* moveData;
-    ObjAnimState* state;
-    ObjAnimRootCurve* blendCurve;
-    ObjModelInstance* modelInstance;
-    s16* axis;
+    ObjAnimDef* animDef;
+    ObjModelInstance* model;
+    s16* moveSamples;
     s16* blendSamples;
-    s16 axisFirstSample;
-    f32 nextDistance;
+    s16 axisMarker;
+    f32 segmentEndDistance;
     int sampleIndex;
-    f32 targetDistance;
-    f32 sampleProgress;
+    f32 targetTravelDistance;
+    f32 curveProgress;
     f32 phase;
     int lastSample;
     f32 phaseStep;
-    f32 sampleFraction;
-    f32 rootScale;
+    f32 curveFraction;
+    f32 moveRootScale;
     int segmentCount;
     int segmentOffset;
     f32 sampleCount;
@@ -479,166 +390,136 @@ int ObjAnim_SampleRootCurvePhase(ObjAnimComponent* objAnim, f32 distance, float*
     f32 moveWeight;
     f32 rootMotionScale;
     int hasFirstAxis;
-    int broke;
-    ObjAnimDef* animDef;
+    int foundPhase;
+    ObjAnimState* state;
 
-    model = ObjAnim_GetActiveModel(objAnim);
-    animDef = model->file;
-    if (animDef->animationCount == 0)
-    {
+    bank = ObjAnim_GetActiveBank(&obj->anim);
+    animDef = bank->animDef;
+    if (animDef->moveCount == 0) {
         return 0;
     }
 
-    state = model->animStateA;
-    rootMotionScale = objAnim->rootMotionScale;
-    modelInstance = objAnim->modelInstance;
-    targetDistance = distance * (rootMotionScale / modelInstance->rootMotionScaleBase);
+    state = bank->currentState;
+    rootMotionScale = obj->anim.rootMotionScale;
+    model = obj->anim.modelInstance;
+    targetTravelDistance = distance * (rootMotionScale / model->rootMotionScaleBase);
     blendSamples = NULL;
 
-    if (state->eventState != 0)
-    {
+    if (state->eventState != 0) {
         blendWeight = state->eventState / 16384.0f;
-        moveWeight = 1.0f - blendWeight;
-        if ((animDef->flags & OBJANIM_DEF_FLAG_CACHED_MOVES) != 0)
-        {
-            moveData =
-                (ObjAnimMoveData*)(state->blendMoveCache[state->blendCacheSlot] + OBJANIM_CACHED_MOVE_DATA_OFFSET);
+        moveWeight = OBJANIM_PROGRESS_ONE - blendWeight;
+        if ((animDef->flags & MODEL_FLAG_CACHED_ANIMATIONS) != 0) {
+            moveData = &state->blendMoveCache[state->blendCacheSlot]->moveData;
+        } else {
+            moveData = animDef->moveData[state->blendCacheSlot];
         }
-        else
-        {
-            moveData = (ObjAnimMoveData*)animDef->moveData[state->blendCacheSlot];
-        }
-        if (ObjAnim_GetMoveDataRootCurveOffset(moveData) != 0)
-        {
-            blendCurve = ObjAnim_GetMoveDataRootCurve(moveData);
-            blendScale = ObjAnim_GetRootCurveScale(blendCurve) * rootMotionScale;
-            blendSamples = ObjAnim_GetRootCurveAxisData(blendCurve);
-            if (ObjAnim_ReadPackedS16(blendSamples) == 0)
-            {
+        if (ObjAnim_GetMoveDataRootCurveOffset(moveData) != 0) {
+            blendSamples = (s16*)ObjAnim_GetMoveDataRootCurve(moveData);
+            blendScale = ObjAnim_GetRootCurveScale((ObjAnimRootCurve*)blendSamples) * rootMotionScale;
+            blendSamples += offsetof(ObjAnimRootCurve, axisData) / sizeof(*blendSamples);
+            if (ObjAnim_ReadPackedS16(&((ObjAnimRootCurveAxis*)blendSamples)->hasSamples) == 0) {
                 blendSamples++;
-                if (ObjAnim_ReadPackedS16(blendSamples) == 0)
-                {
+                if (ObjAnim_ReadPackedS16(&((ObjAnimRootCurveAxis*)blendSamples)->hasSamples) == 0) {
                     blendSamples++;
-                    if (ObjAnim_ReadPackedS16(blendSamples) == 0)
-                    {
+                    if (ObjAnim_ReadPackedS16(&((ObjAnimRootCurveAxis*)blendSamples)->hasSamples) == 0) {
                         blendSamples = NULL;
                     }
                 }
             }
-            if (blendSamples != NULL)
-            {
+            if (blendSamples != NULL) {
                 blendSamples++;
             }
         }
     }
 
-    if ((animDef->flags & OBJANIM_DEF_FLAG_CACHED_MOVES) != 0)
-    {
-        moveData = (ObjAnimMoveData*)(state->moveCache[state->moveCacheSlot] + OBJANIM_CACHED_MOVE_DATA_OFFSET);
+    if ((animDef->flags & MODEL_FLAG_CACHED_ANIMATIONS) != 0) {
+        moveData = &state->moveCache[state->moveCacheSlot]->moveData;
+    } else {
+        moveData = animDef->moveData[state->moveCacheSlot];
     }
-    else
-    {
-        moveData = (ObjAnimMoveData*)animDef->moveData[state->moveCacheSlot];
-    }
-    if (ObjAnim_GetMoveDataRootCurveOffset(moveData) != 0)
-    {
-        curve = ObjAnim_GetMoveDataRootCurve(moveData);
+    if (ObjAnim_GetMoveDataRootCurveOffset(moveData) != 0) {
+        moveSamples = (s16*)ObjAnim_GetMoveDataRootCurve(moveData);
 
-        rootScale = ObjAnim_GetRootCurveScale(curve) * rootMotionScale;
-        segmentCount = ObjAnim_GetRootCurveSampleCount(curve) - 1;
-        axis = ObjAnim_GetRootCurveAxisData(curve);
+        moveRootScale = ObjAnim_GetRootCurveScale((ObjAnimRootCurve*)moveSamples) * rootMotionScale;
+        segmentCount = ObjAnim_GetRootCurveSampleCount((ObjAnimRootCurve*)moveSamples) - 1;
+        moveSamples += offsetof(ObjAnimRootCurve, axisData) / sizeof(*moveSamples);
         hasFirstAxis = 0;
-        axisFirstSample = ObjAnim_ReadPackedS16(axis);
-        if (axisFirstSample != 0)
-        {
+        axisMarker = ObjAnim_ReadPackedS16(&((ObjAnimRootCurveAxis*)moveSamples)->hasSamples);
+        if (axisMarker != 0) {
             hasFirstAxis = 1;
         }
-        if (axisFirstSample == 0)
-        {
-            axis++;
+        if (axisMarker == 0) {
+            moveSamples++;
         }
-        if (hasFirstAxis == 0)
-        {
-            axisFirstSample = ObjAnim_ReadPackedS16(axis);
-            if (axisFirstSample == 0)
-            {
-                axis++;
+        if (hasFirstAxis == 0) {
+            axisMarker = ObjAnim_ReadPackedS16(&((ObjAnimRootCurveAxis*)moveSamples)->hasSamples);
+            if (axisMarker == 0) {
+                moveSamples++;
             }
         }
-        axisFirstSample = ObjAnim_ReadPackedS16(axis);
-        if (axisFirstSample != 0)
-        {
+        axisMarker = ObjAnim_ReadPackedS16(&((ObjAnimRootCurveAxis*)moveSamples)->hasSamples);
+        if (axisMarker != 0) {
+            moveSamples++;
             segmentOffset = segmentCount * 2;
-            lastSample = ObjAnim_ReadPackedS16(&axis[segmentCount + 1]);
-            if (lastSample < 0)
-            {
-                rootScale = -rootScale;
+            lastSample = ObjAnim_ReadPackedS16(&moveSamples[segmentCount]);
+            if (lastSample < 0) {
+                moveRootScale = -moveRootScale;
             }
-            if (lastSample == 0)
-            {
+            if (lastSample == 0) {
                 return 0;
             }
 
             sampleCount = segmentCount;
-            phaseStep = 1.0f / sampleCount;
-            sampleProgress = sampleCount * objAnim->currentMoveProgress;
-            sampleIndex = sampleProgress;
-            sampleFraction = sampleProgress - sampleIndex;
+            phaseStep = OBJANIM_PROGRESS_ONE / sampleCount;
+            curveProgress = sampleCount * obj->anim.currentMoveProgress;
+            sampleIndex = curveProgress;
+            curveFraction = curveProgress - sampleIndex;
 
-            if (blendSamples != NULL)
-            {
-                if (ObjAnim_ReadPackedS16((u8*)blendSamples + segmentOffset) < 0)
-                {
+            if (blendSamples != NULL) {
+                if (ObjAnim_ReadPackedS16((u8*)blendSamples + segmentOffset) < 0) {
                     blendScale = -blendScale;
                 }
-                previousDistance = rootScale * (moveWeight * ObjAnim_ReadPackedS16(&axis[sampleIndex + 1]));
-                previousDistance += blendScale * (blendWeight * ObjAnim_ReadPackedS16(&blendSamples[sampleIndex]));
-                nextDistance = rootScale * (moveWeight * ObjAnim_ReadPackedS16(&axis[sampleIndex + 2]));
-                nextDistance += blendScale * (blendWeight * ObjAnim_ReadPackedS16(&blendSamples[sampleIndex + 1]));
-            }
-            else
-            {
-                previousDistance = rootScale * ObjAnim_ReadPackedS16(&axis[sampleIndex + 1]);
-                nextDistance = rootScale * ObjAnim_ReadPackedS16(&axis[sampleIndex + 2]);
+                segmentStartDistance = moveRootScale * (moveWeight * ObjAnim_ReadPackedS16(&moveSamples[sampleIndex]));
+                segmentStartDistance += blendScale * (blendWeight * ObjAnim_ReadPackedS16(&blendSamples[sampleIndex]));
+                segmentEndDistance = moveRootScale * (moveWeight * ObjAnim_ReadPackedS16(&moveSamples[sampleIndex + 1]));
+                segmentEndDistance +=
+                    blendScale * (blendWeight * ObjAnim_ReadPackedS16(&blendSamples[sampleIndex + 1]));
+            } else {
+                segmentStartDistance = moveRootScale * ObjAnim_ReadPackedS16(&moveSamples[sampleIndex]);
+                segmentEndDistance = moveRootScale * ObjAnim_ReadPackedS16(&moveSamples[sampleIndex + 1]);
             }
 
-            targetDistance += previousDistance + sampleFraction * (nextDistance - previousDistance);
-            phase = phaseStep - (phaseStep * sampleFraction);
-            broke = 0;
-            do
-            {
-                if (nextDistance > targetDistance)
-                {
-                    phase -= (phaseStep * (nextDistance - targetDistance)) / (nextDistance - previousDistance);
-                    broke = 1;
-                }
-                else
-                {
+            targetTravelDistance += segmentStartDistance + curveFraction * (segmentEndDistance - segmentStartDistance);
+            phase = phaseStep - (phaseStep * curveFraction);
+            foundPhase = 0;
+            do {
+                if (segmentEndDistance > targetTravelDistance) {
+                    phase -= (phaseStep * (segmentEndDistance - targetTravelDistance)) /
+                             (segmentEndDistance - segmentStartDistance);
+                    foundPhase = 1;
+                } else {
                     sampleIndex++;
-                    if (sampleIndex >= segmentCount)
-                    {
+                    if (sampleIndex >= segmentCount) {
                         sampleIndex = 0;
                     }
-                    previousDistance = nextDistance;
-                    if (blendSamples != NULL)
-                    {
-                        at = &axis[sampleIndex];
-                        moveDelta = rootScale * ((f32)ObjAnim_ReadPackedS16(&at[2]) - ObjAnim_ReadPackedS16(&at[1]));
-                        at = &blendSamples[sampleIndex];
-                        blendDelta = blendScale * ((f32)ObjAnim_ReadPackedS16(&at[1]) - ObjAnim_ReadPackedS16(&at[0]));
-                        nextDistance += (moveDelta * moveWeight) + (blendDelta * blendWeight);
-                    }
-                    else
-                    {
-                        at = &axis[sampleIndex];
-                        nextDistance += rootScale * ((f32)ObjAnim_ReadPackedS16(&at[2]) - ObjAnim_ReadPackedS16(&at[1]));
+                    segmentStartDistance = segmentEndDistance;
+                    if (blendSamples != NULL) {
+                        axisSamples = &moveSamples[sampleIndex];
+                        moveDistanceDelta = moveRootScale * ((f32)ObjAnim_ReadPackedS16(&axisSamples[1]) -
+                                                             ObjAnim_ReadPackedS16(&axisSamples[0]));
+                        blendDistanceDelta = blendScale * ((f32)ObjAnim_ReadPackedS16(&blendSamples[sampleIndex + 1]) -
+                                                           ObjAnim_ReadPackedS16(&blendSamples[sampleIndex]));
+                        segmentEndDistance += (moveDistanceDelta * moveWeight) + (blendDistanceDelta * blendWeight);
+                    } else {
+                        axisSamples = &moveSamples[sampleIndex];
+                        segmentEndDistance += moveRootScale * ((f32)ObjAnim_ReadPackedS16(&axisSamples[1]) -
+                                                               ObjAnim_ReadPackedS16(&axisSamples[0]));
                     }
                     phase += phaseStep;
                 }
-            } while (!broke);
+            } while (!foundPhase);
 
-            if (phaseOut != NULL)
-            {
+            if (phaseOut != NULL) {
                 *phaseOut = phase;
             }
             return 1;
@@ -647,11 +528,12 @@ int ObjAnim_SampleRootCurvePhase(ObjAnimComponent* objAnim, f32 distance, float*
     return 0;
 }
 
-int ObjAnim_AdvanceCurrentMove(void* objAnimHandle, f32 moveStepScale, f32 deltaTime, ObjAnimEventList* events)
-{
+#define OBJANIM_MOVE_STEP_SCALE_MIN -1.0f
+
+int ObjAnim_AdvanceCurrentMove(GameObject* obj, f32 moveStepScale, f32 deltaTime, ObjAnimEventList* events) {
     int segmentCount;
     ObjAnimComponent* objAnim;
-    ObjModel* model;
+    ObjAnimBank* bank;
     ObjAnimEventTable* eventTable;
     ObjAnimMoveData* moveData;
     ObjAnimRootCurve* blendCurve;
@@ -686,73 +568,59 @@ int ObjAnim_AdvanceCurrentMove(void* objAnimHandle, f32 moveStepScale, f32 delta
     s16* axis;
     s16* blendAxis;
     s16* at;
+    ObjAnimPackedEvent eventEntry;
     int previousSampleIndex;
     int currentSampleIndex;
     int eventFrame;
     int scanMode;
 
-    objAnim = (ObjAnimComponent*)objAnimHandle;
+    objAnim = &obj->anim;
     wrapped = 0;
-    clampedStepScale = (moveStepScale < -1.0f)
-                           ? -1.0f
-                           : ((moveStepScale > 1.0f) ? 1.0f : moveStepScale);
+    clampedStepScale = (moveStepScale < OBJANIM_MOVE_STEP_SCALE_MIN)
+                           ? OBJANIM_MOVE_STEP_SCALE_MIN
+                           : ((moveStepScale > OBJANIM_PROGRESS_ONE) ? OBJANIM_PROGRESS_ONE : moveStepScale);
 
-    model = objAnim->modelBanks[objAnim->bankIndex];
-    if (model->file->animationCount == 0)
-    {
+    bank = objAnim->banks[objAnim->bankIndex];
+    if (bank->animDef->moveCount == 0) {
         return 0;
     }
 
-    state = model->animStateA;
-    if (state == NULL)
-    {
+    state = bank->currentState;
+    if (state == NULL) {
         return 0;
     }
 
     state->frameStep = clampedStepScale * state->frameLength;
-    if (state->eventCountdown != 0)
-    {
-        if ((state->moveControlFlags & OBJANIM_MOVE_CONTROL_REFRESH_SAVED_STEP) != 0)
-        {
+    if (state->eventCountdown != 0) {
+        if ((state->moveControlFlags & OBJANIM_MOVE_CONTROL_REFRESH_SAVED_STEP) != 0) {
             state->savedFrameStep = state->frameStep;
         }
         state->prevFramePhase += state->savedFrameStep * deltaTime;
         prevFrameLength = state->prevFrameLength;
-        if (state->prevFrameType != OBJANIM_FRAME_TYPE_CLAMPED)
-        {
-            if (state->prevFramePhase < 0.0f)
-            {
-                while (state->prevFramePhase < 0.0f)
-                {
+        if (state->prevFrameType != OBJANIM_FRAME_TYPE_CLAMPED) {
+            if (state->prevFramePhase < 0.0f) {
+                while (state->prevFramePhase < 0.0f) {
                     state->prevFramePhase += prevFrameLength;
                 }
             }
-            if (state->prevFramePhase >= prevFrameLength)
-            {
-                while (state->prevFramePhase >= prevFrameLength)
-                {
+            if (state->prevFramePhase >= prevFrameLength) {
+                while (state->prevFramePhase >= prevFrameLength) {
                     state->prevFramePhase -= prevFrameLength;
                 }
             }
-        }
-        else
-        {
+        } else {
             state->prevFramePhase =
                 (state->prevFramePhase < 0.0f)
                     ? 0.0f
                     : ((state->prevFramePhase > prevFrameLength) ? prevFrameLength : state->prevFramePhase);
         }
 
-        if ((state->moveControlFlags & OBJANIM_MOVE_CONTROL_HOLD_EVENT_COUNTDOWN) == 0)
-        {
+        if ((state->moveControlFlags & OBJANIM_MOVE_CONTROL_HOLD_EVENT_COUNTDOWN) == 0) {
             countdown = (int)((f32)(s32)state->eventCountdown - ((f32)state->eventStep * deltaTime));
-            value = (countdown < 0)
-                        ? 0.0f
-                        : (((f32)countdown > 16384.0f) ? 16384.0f : (f32)countdown);
+            value = (countdown < 0) ? 0.0f : (((f32)countdown > 16384.0f) ? 16384.0f : (f32)countdown);
             state->eventCountdown = (u16)(int)value;
         }
-        if (state->eventCountdown == 0)
-        {
+        if (state->eventCountdown == 0) {
             state->prevEventState = 0;
         }
     }
@@ -760,39 +628,27 @@ int ObjAnim_AdvanceCurrentMove(void* objAnimHandle, f32 moveStepScale, f32 delta
     previousProgress = objAnim->currentMoveProgress;
     progressDelta = clampedStepScale * deltaTime;
     objAnim->currentMoveProgress = previousProgress + progressDelta;
-    if (objAnim->currentMoveProgress >= 1.0f)
-    {
-        if (state->frameType != OBJANIM_FRAME_TYPE_CLAMPED)
-        {
-            while (objAnim->currentMoveProgress >= 1.0f)
-            {
-                objAnim->currentMoveProgress -= 1.0f;
+    if (objAnim->currentMoveProgress >= OBJANIM_PROGRESS_ONE) {
+        if (state->frameType != OBJANIM_FRAME_TYPE_CLAMPED) {
+            while (objAnim->currentMoveProgress >= OBJANIM_PROGRESS_ONE) {
+                objAnim->currentMoveProgress -= OBJANIM_PROGRESS_ONE;
             }
-        }
-        else
-        {
-            objAnim->currentMoveProgress = 1.0f;
+        } else {
+            objAnim->currentMoveProgress = OBJANIM_PROGRESS_ONE;
         }
         wrapped = 1;
-    }
-    else if (objAnim->currentMoveProgress < 0.0f)
-    {
-        if (state->frameType != OBJANIM_FRAME_TYPE_CLAMPED)
-        {
-            while (objAnim->currentMoveProgress < 0.0f)
-            {
-                objAnim->currentMoveProgress += 1.0f;
+    } else if (objAnim->currentMoveProgress < 0.0f) {
+        if (state->frameType != OBJANIM_FRAME_TYPE_CLAMPED) {
+            while (objAnim->currentMoveProgress < 0.0f) {
+                objAnim->currentMoveProgress += OBJANIM_PROGRESS_ONE;
             }
-        }
-        else
-        {
+        } else {
             objAnim->currentMoveProgress = 0.0f;
         }
         wrapped = 1;
     }
 
-    if (events == NULL)
-    {
+    if (events == NULL) {
         return wrapped;
     }
 
@@ -801,59 +657,46 @@ int ObjAnim_AdvanceCurrentMove(void* objAnimHandle, f32 moveStepScale, f32 delta
     events->rootDeltaY = 0.0f;
     events->rootDeltaX = 0.0f;
     eventTable = objAnim->eventTable;
-    if (eventTable != NULL)
-    {
+    if (eventTable != NULL) {
         events->triggerCount = 0;
         eventCount = objAnim->eventTable->byteCount >> 1;
-        if (eventCount != 0)
-        {
+        if (eventCount != 0) {
             previousFrame = (int)(512.0f * previousProgress);
             currentFrame = (int)(512.0f * objAnim->currentMoveProgress);
             scanMode = OBJANIM_EVENT_SCAN_FORWARD;
-            if (currentFrame < previousFrame)
-            {
+            if (currentFrame < previousFrame) {
                 scanMode |= OBJANIM_EVENT_SCAN_WRAPPED;
             }
-            if (progressDelta < 0.0f)
-            {
+            if (progressDelta < 0.0f) {
                 scanMode |= OBJANIM_EVENT_SCAN_REVERSE;
             }
 
             for (eventIndex = 0; eventIndex < eventCount && events->triggerCount < OBJANIM_EVENT_TRIGGER_CAPACITY;
-                 eventIndex++)
-            {
-                eventFrame = ObjAnim_GetPackedEventFrame(objAnim->eventTable->entries[eventIndex]);
-                eventId = ObjAnim_GetPackedEventId(objAnim->eventTable->entries[eventIndex]);
-                if (eventId == OBJANIM_EVENT_ID_NONE)
-                {
+                 eventIndex++) {
+                eventEntry = objAnim->eventTable->entries[eventIndex];
+                eventFrame = ObjAnim_GetPackedEventFrame(eventEntry);
+                eventId = ObjAnim_GetPackedEventId(eventEntry);
+                if (eventId == OBJANIM_EVENT_ID_NONE) {
                     continue;
                 }
 
-                if (scanMode == OBJANIM_EVENT_SCAN_FORWARD)
-                {
-                    if ((eventFrame >= previousFrame) && (eventFrame < currentFrame))
-                    {
+                if (scanMode == OBJANIM_EVENT_SCAN_FORWARD) {
+                    if ((eventFrame >= previousFrame) && (eventFrame < currentFrame)) {
                         events->triggeredIds[events->triggerCount++] = eventId;
                     }
                 }
-                if (scanMode == OBJANIM_EVENT_SCAN_WRAPPED)
-                {
-                    if ((eventFrame >= previousFrame) || (eventFrame < currentFrame))
-                    {
+                if (scanMode == OBJANIM_EVENT_SCAN_WRAPPED) {
+                    if ((eventFrame >= previousFrame) || (eventFrame < currentFrame)) {
                         events->triggeredIds[events->triggerCount++] = eventId;
                     }
                 }
-                if (scanMode == OBJANIM_EVENT_SCAN_REVERSE_WRAPPED)
-                {
-                    if ((eventFrame > currentFrame) && (eventFrame <= previousFrame))
-                    {
+                if (scanMode == OBJANIM_EVENT_SCAN_REVERSE_WRAPPED) {
+                    if ((eventFrame > currentFrame) && (eventFrame <= previousFrame)) {
                         events->triggeredIds[events->triggerCount++] = eventId;
                     }
                 }
-                if (scanMode == OBJANIM_EVENT_SCAN_REVERSE)
-                {
-                    if ((eventFrame > currentFrame) || (eventFrame <= previousFrame))
-                    {
+                if (scanMode == OBJANIM_EVENT_SCAN_REVERSE) {
+                    if ((eventFrame > currentFrame) || (eventFrame <= previousFrame)) {
                         events->triggeredIds[events->triggerCount++] = eventId;
                     }
                 }
@@ -861,21 +704,17 @@ int ObjAnim_AdvanceCurrentMove(void* objAnimHandle, f32 moveStepScale, f32 delta
         }
     }
 
-    if ((model->file->flags & OBJANIM_DEF_FLAG_CACHED_MOVES) != 0)
-    {
-        moveData = (ObjAnimMoveData*)(state->moveCache[state->moveCacheSlot] + OBJANIM_CACHED_MOVE_DATA_OFFSET);
+    if ((bank->animDef->flags & MODEL_FLAG_CACHED_ANIMATIONS) != 0) {
+        moveData = &state->moveCache[state->moveCacheSlot]->moveData;
+    } else {
+        moveData = bank->animDef->moveData[state->moveCacheSlot];
     }
-    else
-    {
-        moveData = (ObjAnimMoveData*)model->file->moveData[state->moveCacheSlot];
-    }
-    if (ObjAnim_GetMoveDataRootCurveOffset(moveData) != 0)
-    {
+    if (ObjAnim_GetMoveDataRootCurveOffset(moveData) != 0) {
         events->rootCurveValid = 1;
         axis = (s16*)ObjAnim_GetMoveDataRootCurve(moveData);
         rootScale = ObjAnim_GetRootCurveScale((ObjAnimRootCurve*)axis) * objAnim->rootMotionScale;
         segmentCount = ObjAnim_GetRootCurveSampleCount((ObjAnimRootCurve*)axis) - 1;
-        axis += OBJANIM_ROOT_CURVE_AXIS_DATA_OFFSET / sizeof(*axis);
+        axis += offsetof(ObjAnimRootCurve, axisData) / sizeof(*axis);
         sampleSpan = segmentCount;
         previousScaledSample = sampleSpan * previousProgress;
         previousSampleIndex = previousScaledSample;
@@ -885,149 +724,111 @@ int ObjAnim_AdvanceCurrentMove(void* objAnimHandle, f32 moveStepScale, f32 delta
         currentFraction = currentScaledSample - currentSampleIndex;
 
         blendAxis = NULL;
-        if (state->eventState != 0)
-        {
+        if (state->eventState != 0) {
             blendWeight = state->eventState / 16384.0f;
-            moveWeight = 1.0f - blendWeight;
-            if ((model->file->flags & OBJANIM_DEF_FLAG_CACHED_MOVES) != 0)
-            {
-                moveData =
-                    (ObjAnimMoveData*)(state->blendMoveCache[state->blendCacheSlot] + OBJANIM_CACHED_MOVE_DATA_OFFSET);
-            }
-            else
-            {
-                moveData = (ObjAnimMoveData*)model->file->moveData[state->blendCacheSlot];
+            moveWeight = OBJANIM_PROGRESS_ONE - blendWeight;
+            if ((bank->animDef->flags & MODEL_FLAG_CACHED_ANIMATIONS) != 0) {
+                moveData = &state->blendMoveCache[state->blendCacheSlot]->moveData;
+            } else {
+                moveData = bank->animDef->moveData[state->blendCacheSlot];
             }
             blendCurve = ObjAnim_GetMoveDataRootCurve(moveData);
             blendAxis = (s16*)blendCurve;
-            blendAxis += 3;
-        }
-        else
-        {
+            blendAxis += offsetof(ObjAnimRootCurve, axisData) / sizeof(*blendAxis);
+        } else {
             blendWeight = 0.0f;
-            moveWeight = 1.0f;
+            moveWeight = OBJANIM_PROGRESS_ONE;
         }
 
         axisIndex = 0;
-        do
-        {
-            if (ObjAnim_ReadPackedS16(axis) != 0)
-            {
+        do {
+            if (ObjAnim_ReadPackedS16(&((ObjAnimRootCurveAxis*)axis)->hasSamples) != 0) {
                 axis++;
-                if (blendAxis != NULL)
-                {
+                if (blendAxis != NULL) {
                     blendAxis++;
                 }
                 at = (s16*)((previousSampleIndex << 1) + (uintptr_t)axis);
                 previousAxisValue = moveWeight * ObjAnim_ReadPackedS16(&at[0]);
-                if (blendAxis != NULL)
-                {
+                if (blendAxis != NULL) {
                     previousAxisValue += blendWeight * ObjAnim_ReadPackedS16(&blendAxis[previousSampleIndex]);
                 }
                 previousAxisNextValue = moveWeight * ObjAnim_ReadPackedS16(&at[1]);
-                if (blendAxis != NULL)
-                {
+                if (blendAxis != NULL) {
                     previousAxisNextValue += blendWeight * ObjAnim_ReadPackedS16(&blendAxis[previousSampleIndex + 1]);
                 }
                 previousInterp = previousAxisValue + previousFraction * (previousAxisNextValue - previousAxisValue);
 
                 at = (s16*)((currentSampleIndex << 1) + (uintptr_t)axis);
                 currentAxisValue = moveWeight * ObjAnim_ReadPackedS16(&at[0]);
-                if (blendAxis != NULL)
-                {
+                if (blendAxis != NULL) {
                     currentAxisValue += blendWeight * ObjAnim_ReadPackedS16(&blendAxis[currentSampleIndex]);
                 }
                 currentAxisNextValue = moveWeight * ObjAnim_ReadPackedS16(&at[1]);
-                if (blendAxis != NULL)
-                {
+                if (blendAxis != NULL) {
                     currentAxisNextValue += blendWeight * ObjAnim_ReadPackedS16(&blendAxis[currentSampleIndex + 1]);
                 }
                 currentInterp = currentAxisValue + currentFraction * (currentAxisNextValue - currentAxisValue);
 
-                if (progressDelta > 0.0f)
-                {
-                    if (objAnim->currentMoveProgress < previousProgress)
-                    {
+                if (progressDelta > 0.0f) {
+                    if (objAnim->currentMoveProgress < previousProgress) {
                         currentInterp += moveWeight * ObjAnim_ReadPackedS16(&axis[segmentCount]);
-                        if (blendAxis != NULL)
-                        {
+                        if (blendAxis != NULL) {
                             currentInterp += blendWeight * ObjAnim_ReadPackedS16(&blendAxis[segmentCount]);
                         }
                     }
                     value = currentInterp - previousInterp;
-                }
-                else
-                {
-                    if (objAnim->currentMoveProgress > previousProgress)
-                    {
+                } else {
+                    if (objAnim->currentMoveProgress > previousProgress) {
                         currentInterp -= moveWeight * ObjAnim_ReadPackedS16(&axis[segmentCount]);
-                        if (blendAxis != NULL)
-                        {
+                        if (blendAxis != NULL) {
                             currentInterp += blendWeight * ObjAnim_ReadPackedS16(&blendAxis[segmentCount]);
                         }
                     }
                     value = currentInterp - previousInterp;
                 }
 
-                if (axisIndex < OBJANIM_ROOT_CURVE_TRANSLATION_AXIS_COUNT)
-                {
+                if (axisIndex < OBJANIM_ROOT_CURVE_TRANSLATION_AXIS_COUNT) {
                     (&events->rootDeltaX)[axisIndex] = value * rootScale;
-                }
-                else
-                {
-                    (&events->rootYaw)[axisIndex - OBJANIM_ROOT_CURVE_TRANSLATION_AXIS_COUNT] = value;
+                } else {
+                    events->rootRotation[axisIndex - OBJANIM_ROOT_CURVE_TRANSLATION_AXIS_COUNT] = value;
                 }
 
                 axis += segmentCount + 1;
-                if (blendAxis != NULL)
-                {
+                if (blendAxis != NULL) {
                     blendAxis += segmentCount + 1;
                 }
-            }
-            else
-            {
+            } else {
                 axis++;
-                if (blendAxis != NULL)
-                {
+                if (blendAxis != NULL) {
                     blendAxis++;
                 }
-                if (axisIndex < OBJANIM_ROOT_CURVE_TRANSLATION_AXIS_COUNT)
-                {
+                if (axisIndex < OBJANIM_ROOT_CURVE_TRANSLATION_AXIS_COUNT) {
                     (&events->rootDeltaX)[axisIndex] = 0.0f;
-                }
-                else
-                {
-                    (&events->rootYaw)[axisIndex - OBJANIM_ROOT_CURVE_TRANSLATION_AXIS_COUNT] = 0;
+                } else {
+                    events->rootRotation[axisIndex - OBJANIM_ROOT_CURVE_TRANSLATION_AXIS_COUNT] = 0;
                 }
             }
             axisIndex++;
         } while (axisIndex < OBJANIM_ROOT_CURVE_AXIS_COUNT);
-    }
-    else
-    {
+    } else {
         events->rootCurveValid = 0;
     }
     return wrapped;
 }
 
-int ObjAnim_SetMoveProgress(ObjAnimComponent* objAnim, f32 moveProgress)
-{
-    if (moveProgress > 0.999f)
-    {
-        moveProgress = 0.999f;
-    }
-    else if (moveProgress < 0.0f)
-    {
+int ObjAnim_SetMoveProgress(GameObject* obj, f32 moveProgress) {
+    if (moveProgress > OBJANIM_SET_MOVE_PROGRESS_MAX) {
+        moveProgress = OBJANIM_SET_MOVE_PROGRESS_MAX;
+    } else if (moveProgress < 0.0f) {
         moveProgress = 0.0f;
     }
-    objAnim->currentMoveProgress = moveProgress;
+    obj->anim.currentMoveProgress = moveProgress;
     return 0;
 }
 
-int ObjAnim_SetCurrentMove(void* objAnimHandle, int moveId, f32 moveProgress, u8 moveControlFlags)
-{
+int ObjAnim_SetCurrentMove(GameObject* obj, int moveId, f32 moveProgress, u8 moveControlFlags) {
     ObjAnimComponent* objAnim;
-    ObjModel* model;
+    ObjAnimBank* bank;
     ObjAnimDef* animDef;
     ObjAnimState* state;
     s16 previousMove;
@@ -1038,28 +839,23 @@ int ObjAnim_SetCurrentMove(void* objAnimHandle, int moveId, f32 moveProgress, u8
     float eventCountdownStep;
     ObjHitReactState* hitState;
 
-    objAnim = (ObjAnimComponent*)objAnimHandle;
+    objAnim = &obj->anim;
     requestedMoveId = moveId;
-    if (moveProgress > 1.0f)
-    {
-        moveProgress = 1.0f;
-    }
-    else if (moveProgress < 0.0f)
-    {
+    if (moveProgress > OBJANIM_PROGRESS_ONE) {
+        moveProgress = OBJANIM_PROGRESS_ONE;
+    } else if (moveProgress < 0.0f) {
         moveProgress = 0.0f;
     }
     objAnim->currentMoveProgress = moveProgress;
-    model = ObjAnim_GetActiveModel(objAnim);
-    if (model == NULL)
-    {
+    bank = ObjAnim_GetActiveBank(objAnim);
+    if (bank == NULL) {
         return 0;
     }
-    animDef = model->file;
-    if (animDef->animationCount == 0)
-    {
+    animDef = bank->animDef;
+    if (animDef->moveCount == 0) {
         return 0;
     }
-    state = model->animStateA;
+    state = bank->currentState;
     state->moveControlFlags = moveControlFlags;
     state->prevMoveCacheSlot = state->moveCacheSlot;
     state->prevFramePhase = state->framePhase;
@@ -1073,66 +869,52 @@ int ObjAnim_SetCurrentMove(void* objAnimHandle, int moveId, f32 moveProgress, u8
     state->eventState = 0;
     state->lastBlendMoveIndex = OBJANIM_BLEND_MOVE_INDEX_INVALID;
     hitState = objAnim->hitReactState;
-    if ((hitState != NULL) && (ObjHitReact_GetEntries(hitState) != NULL))
-    {
-        ObjHitReact_LoadMoveEntries((ObjAnimComponent*)objAnimHandle, model, objAnim->romDefNo, hitState, requestedMoveId,
-                                    0);
+    if ((hitState != NULL) && (ObjHitReact_GetEntries(hitState) != NULL)) {
+        ObjHitReact_LoadMoveEntries(objAnim, bank, objAnim->romDefNo, hitState, requestedMoveId, 0);
     }
-    if (objAnim->eventTable != NULL)
-    {
-        ObjAnim_LoadMoveEvents((u8*)objAnimHandle, objAnim->romDefNo, objAnim->eventTable, requestedMoveId, 0);
+    if (objAnim->eventTable != NULL) {
+        ObjAnim_LoadMoveEvents(obj, objAnim->romDefNo, objAnim->eventTable, requestedMoveId, 0);
     }
     previousMove = objAnim->currentMove;
     moveChanged = previousMove != requestedMoveId;
     objAnim->currentMove = requestedMoveId;
-    moveId = animDef->animGroupBaseIndices[requestedMoveId >> OBJANIM_MOVE_GROUP_SHIFT] +
+    moveId = animDef->moveGroupBaseIndices[requestedMoveId >> OBJANIM_MOVE_GROUP_SHIFT] +
              (requestedMoveId & OBJANIM_MOVE_INDEX_MASK);
-    if (moveId >= animDef->animationCount)
-    {
-        moveId = animDef->animationCount - 1;
+    if (moveId >= animDef->moveCount) {
+        moveId = animDef->moveCount - 1;
     }
-    if (moveId < 0)
-    {
+    if (moveId < 0) {
         moveId = 0;
     }
-    if ((animDef->flags & OBJANIM_DEF_FLAG_CACHED_MOVES) != 0)
-    {
-        if (moveChanged != 0)
-        {
+    if ((animDef->flags & MODEL_FLAG_CACHED_ANIMATIONS) != 0) {
+        if (moveChanged != 0) {
             state->blendToggle = OBJANIM_MOVE_CACHE_SLOT_COUNT - 1 - state->blendToggle;
             state->moveCacheSlot = state->blendToggle;
-            if (animDef->cachedAnimIds[moveId] == OBJANIM_MISSING_MOVE_ID)
-            {
-                OSReport(gObjAnimMissingCachedMoveWarning, animDef->modelId);
+            if (animDef->cachedAnimIds[moveId] == OBJANIM_MISSING_MOVE_ID) {
+                OSReport(gObjAnimMissingCachedMoveWarning, animDef->modNo);
                 moveId = 0;
             }
             ObjAnim_LoadCachedMove((int)animDef->cachedAnimIds[moveId], (int)(s16)moveId,
                                    state->moveCache[state->moveCacheSlot], animDef);
         }
-        moveData = (ObjAnimMoveData*)(state->moveCache[state->moveCacheSlot] + OBJANIM_CACHED_MOVE_DATA_OFFSET);
-    }
-    else
-    {
+        moveData = &state->moveCache[state->moveCacheSlot]->moveData;
+    } else {
         state->moveCacheSlot = moveId;
-        moveData = (ObjAnimMoveData*)animDef->moveData[state->moveCacheSlot];
+        moveData = animDef->moveData[state->moveCacheSlot];
     }
-    state->moveFrameData = (ObjAnimFrameCommand*)moveData->frameCommands;
+    state->moveFrameData = (ObjAnimFrameHeader*)moveData->frameCommands;
     state->frameType = moveData->frameControl & OBJANIM_FRAME_TYPE_MASK;
-    state->frameLength = (float)state->moveFrameData->frameLength;
-    if (state->frameType == OBJANIM_FRAME_TYPE_CLAMPED)
-    {
-        state->frameLength = state->frameLength - 1.0f;
+    state->frameLength = (float)state->moveFrameData->frameCount;
+    if (state->frameType == OBJANIM_FRAME_TYPE_CLAMPED) {
+        state->frameLength -= OBJANIM_PROGRESS_ONE;
     }
     frameStep = moveData->frameControl & OBJANIM_FRAME_STEP_MASK;
-    if ((frameStep != 0) && ((moveControlFlags & OBJANIM_MOVE_CONTROL_SKIP_EVENT_COUNTDOWN) == 0))
-    {
+    if ((frameStep != 0) && ((moveControlFlags & OBJANIM_MOVE_CONTROL_SKIP_EVENT_COUNTDOWN) == 0)) {
         state->savedFrameStep = state->frameStep;
         eventCountdownStep = 16384.0f / (float)frameStep;
         state->eventStep = eventCountdownStep;
         state->eventCountdown = OBJANIM_EVENT_COUNTDOWN_RESET;
-    }
-    else
-    {
+    } else {
         state->eventCountdown = 0;
     }
     state->frameStep = 0.0f;

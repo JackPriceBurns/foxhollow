@@ -1,4 +1,8 @@
-/* CloudRunner Fortress main-crystal controller and position source. */
+/*
+ * CFMainCryst (DLL 331). The beam controller in the CloudRunner Fortress
+ * generator room requests the central crystal's position from the second
+ * instance and the red, green and blue pylon positions from CFPowerBase.
+ */
 
 #include "dlls/objects/331_CFMainCryst.h"
 #include "dolphin/mtx/vec.h"
@@ -76,35 +80,35 @@ void cfMainCrystal_updateBeams(GameObject* obj) {
     int activePylonCount;
     PartFxSpawnParams effectParams;
     f32 beamDirection[3];
-    uintptr_t messageSender;
+    GameObject* messageSender;
     u32 message;
-    u32 unusedMessageArgument = 0;
+    void* unusedMessageArgument = 0;
     Obj_GetPlayerObject();
     CameraShake_Enable();
     while (ObjMsg_Pop(obj, &message, &messageSender, &unusedMessageArgument) != 0) {
         switch (message) {
-        case CFPOWERBASE_PYLON_MESSAGE_1:
-            state->pylonX[CFMAINCRYSTAL_PYLON_RED] = ((GameObject*)messageSender)->anim.localPosX;
+        case CFPOWERBASE_PYLON_MESSAGE_RED:
+            state->pylonX[CFMAINCRYSTAL_PYLON_RED] = messageSender->anim.localPosX;
             state->pylonY[CFMAINCRYSTAL_PYLON_RED] = CFMAINCRYSTAL_PYLON_BEAM_Y;
-            state->pylonZ[CFMAINCRYSTAL_PYLON_RED] = ((GameObject*)messageSender)->anim.localPosZ;
+            state->pylonZ[CFMAINCRYSTAL_PYLON_RED] = messageSender->anim.localPosZ;
             state->pylonTimers[CFMAINCRYSTAL_PYLON_RED] = 1;
             break;
-        case CFPOWERBASE_PYLON_MESSAGE_2:
-            state->pylonX[CFMAINCRYSTAL_PYLON_GREEN] = ((GameObject*)messageSender)->anim.localPosX;
+        case CFPOWERBASE_PYLON_MESSAGE_GREEN:
+            state->pylonX[CFMAINCRYSTAL_PYLON_GREEN] = messageSender->anim.localPosX;
             state->pylonY[CFMAINCRYSTAL_PYLON_GREEN] = CFMAINCRYSTAL_PYLON_BEAM_Y;
-            state->pylonZ[CFMAINCRYSTAL_PYLON_GREEN] = ((GameObject*)messageSender)->anim.localPosZ;
+            state->pylonZ[CFMAINCRYSTAL_PYLON_GREEN] = messageSender->anim.localPosZ;
             state->pylonTimers[CFMAINCRYSTAL_PYLON_GREEN] = 1;
             break;
-        case CFPOWERBASE_PYLON_MESSAGE_3:
-            state->pylonX[CFMAINCRYSTAL_PYLON_BLUE] = ((GameObject*)messageSender)->anim.localPosX;
+        case CFPOWERBASE_PYLON_MESSAGE_BLUE:
+            state->pylonX[CFMAINCRYSTAL_PYLON_BLUE] = messageSender->anim.localPosX;
             state->pylonY[CFMAINCRYSTAL_PYLON_BLUE] = CFMAINCRYSTAL_PYLON_BEAM_Y;
-            state->pylonZ[CFMAINCRYSTAL_PYLON_BLUE] = ((GameObject*)messageSender)->anim.localPosZ;
+            state->pylonZ[CFMAINCRYSTAL_PYLON_BLUE] = messageSender->anim.localPosZ;
             state->pylonTimers[CFMAINCRYSTAL_PYLON_BLUE] = 1;
             break;
         case CFMAINCRYSTAL_MESSAGE_POSITION:
-            state->crystalX = ((GameObject*)messageSender)->anim.localPosX;
-            state->crystalY = ((GameObject*)messageSender)->anim.localPosY;
-            state->crystalZ = ((GameObject*)messageSender)->anim.localPosZ;
+            state->crystalX = messageSender->anim.localPosX;
+            state->crystalY = messageSender->anim.localPosY;
+            state->crystalZ = messageSender->anim.localPosZ;
             state->hasCrystalPosition = 1;
             break;
         }
@@ -114,16 +118,16 @@ void cfMainCrystal_updateBeams(GameObject* obj) {
                              CFMAINCRYSTAL_MESSAGE_POSITION, 0);
     }
     if (mainGetBit(GAMEBIT_CF_RedPowerBasePowered) != 0 && state->pylonTimers[CFMAINCRYSTAL_PYLON_RED] == 0) {
-        ObjMsg_SendToObjects(CFPOWERBASE_OBJECT_ID, CFMAINCRYSTAL_PYLON_REQUEST_FLAGS, obj, CFPOWERBASE_PYLON_MESSAGE_1,
-                             0);
+        ObjMsg_SendToObjects(CFPOWERBASE_OBJECT_ID, CFMAINCRYSTAL_PYLON_REQUEST_FLAGS, obj,
+                             CFPOWERBASE_PYLON_MESSAGE_RED, 0);
     }
     if (mainGetBit(GAMEBIT_CF_GreenPowerBasePowered) != 0 && state->pylonTimers[CFMAINCRYSTAL_PYLON_GREEN] == 0) {
-        ObjMsg_SendToObjects(CFPOWERBASE_OBJECT_ID, CFMAINCRYSTAL_PYLON_REQUEST_FLAGS, obj, CFPOWERBASE_PYLON_MESSAGE_2,
-                             0);
+        ObjMsg_SendToObjects(CFPOWERBASE_OBJECT_ID, CFMAINCRYSTAL_PYLON_REQUEST_FLAGS, obj,
+                             CFPOWERBASE_PYLON_MESSAGE_GREEN, 0);
     }
     if (mainGetBit(GAMEBIT_CF_BluePowerBasePowered) != 0 && state->pylonTimers[CFMAINCRYSTAL_PYLON_BLUE] == 0) {
-        ObjMsg_SendToObjects(CFPOWERBASE_OBJECT_ID, CFMAINCRYSTAL_PYLON_REQUEST_FLAGS, obj, CFPOWERBASE_PYLON_MESSAGE_3,
-                             0);
+        ObjMsg_SendToObjects(CFPOWERBASE_OBJECT_ID, CFMAINCRYSTAL_PYLON_REQUEST_FLAGS, obj,
+                             CFPOWERBASE_PYLON_MESSAGE_BLUE, 0);
     }
     state->beams[0].active = 0;
     state->beams[1].active = 0;
@@ -172,7 +176,7 @@ void cfMainCrystal_updateBeams(GameObject* obj) {
                 beamDirection[1] = -beamDirection[1];
                 beamDirection[2] = -beamDirection[2];
                 effectParams.arg3 = pylonIndex;
-                (*gPartfxInterface)->spawnObject(obj, CFMAINCRYSTAL_PARTFX_BEAM, &effectParams, 2, -1, beamDirection);
+                (*gPartfxInterface)->spawnEffect(obj, CFMAINCRYSTAL_PARTFX_BEAM, &effectParams, 2, -1, beamDirection);
                 beamDirection[0] = state->pylonX[pylonIndex] - gCfMainCrystalPositionObject->anim.localPosX;
                 beamDirection[1] = CFMAINCRYSTAL_DOWNWARD_BEAM_Y;
                 beamDirection[2] = state->pylonZ[pylonIndex] - gCfMainCrystalPositionObject->anim.localPosZ;
@@ -182,7 +186,7 @@ void cfMainCrystal_updateBeams(GameObject* obj) {
                 effectParams.posZ = 0.0f;
                 effectParams.arg3 = pylonIndex + CFMAINCRYSTAL_PYLON_COUNT;
                 (*gPartfxInterface)
-                    ->spawnObject(gCfMainCrystalPositionObject, CFMAINCRYSTAL_PARTFX_BEAM, &effectParams, 2, -1,
+                    ->spawnEffect(gCfMainCrystalPositionObject, CFMAINCRYSTAL_PARTFX_BEAM, &effectParams, 2, -1,
                                   beamDirection);
                 effectParams.posX = state->pylonX[pylonIndex];
                 effectParams.posY = state->pylonY[pylonIndex];
@@ -207,7 +211,7 @@ void cfMainCrystal_updateBeams(GameObject* obj) {
                     state->pylonTimers[CFMAINCRYSTAL_PYLON_BLUE] <
                 CFMAINCRYSTAL_PARTIAL_CHARGE_TOTAL &&
             randomGetRange(0, CFMAINCRYSTAL_PYLON_COUNT) == 0) {
-            (*gPartfxInterface)->spawnObject(obj, CFMAINCRYSTAL_PARTFX_CHARGE_SPARK, NULL, 0, -1, NULL);
+            (*gPartfxInterface)->spawnEffect(obj, CFMAINCRYSTAL_PARTFX_CHARGE_SPARK, NULL, 0, -1, NULL);
         }
         if (state->pylonTimers[CFMAINCRYSTAL_PYLON_RED] != 0 || state->pylonTimers[CFMAINCRYSTAL_PYLON_GREEN] != 0 ||
             state->pylonTimers[CFMAINCRYSTAL_PYLON_BLUE] != 0) {
@@ -238,7 +242,7 @@ void cfMainCrystal_updateBeams(GameObject* obj) {
         if (state->chargeTimer >= CFMAINCRYSTAL_CHARGE_FIRE_FRAMES) {
             f32 chargeProgress = (f32)(state->chargeTimer - CFMAINCRYSTAL_CHARGE_FIRE_FRAMES);
             CfMainCrystalBeam* beam;
-            chargeProgress = chargeProgress / CFMAINCRYSTAL_CHARGE_BEAM_FRAME_DIVISOR;
+            chargeProgress /= CFMAINCRYSTAL_CHARGE_BEAM_FRAME_DIVISOR;
             beam = &state->beams[index];
             beam->active = 1;
             beam->colorR = 0;
@@ -297,7 +301,7 @@ int cfMainCrystal_getObjectTypeId(void) {
 }
 
 void cfMainCrystal_free(GameObject* obj) {
-    (*gExpgfxInterface)->freeSource((uintptr_t)obj);
+    (*gExpgfxInterface)->freeSource(obj);
 }
 
 void cfMainCrystal_render(GameObject* obj, int renderArg2, int renderArg3, int renderArg4, int renderArg5, s8 visible) {
@@ -311,9 +315,9 @@ void cfMainCrystal_hitDetect(void) {
 }
 
 void cfMainCrystal_update(GameObject* obj) {
-    u32 unusedMessageArgument;
+    void* unusedMessageArgument;
     u32 message;
-    uintptr_t messageSender;
+    GameObject* messageSender;
     s8 variant;
     variant = ((CfMainCrystalPlacement*)obj->anim.placement)->variant;
     switch (variant) {

@@ -18,7 +18,7 @@ f32 gEffect9PhaseD = 0.3f;
 
 PartFxSpawnParams gEffect9DefaultSpawnParams;
 
-EFFECT_RESOURCE_ADAPTERS(gEffect9Resource, Effect9_initialise, Effect9_spawnObject, Effect9_updateFrameState)
+EFFECT_RESOURCE_ADAPTERS(gEffect9Resource, Effect9_initialise, Effect9_spawnEffect, Effect9_updateFrameState)
 
 EffectResourceDescriptor Effect9_funcs = {
     {
@@ -35,36 +35,37 @@ EffectResourceDescriptor Effect9_funcs = {
 };
 
 #define FILL9()                                                                                                        \
-    do                                                                                                                 \
-    {                                                                                                                  \
-        gEffect9DefaultSpawnParams.posX = 0.0f;                                                                                      \
-        gEffect9DefaultSpawnParams.posY = 0.0f;                                                                                      \
-        gEffect9DefaultSpawnParams.posZ = 0.0f;                                                                                      \
-        gEffect9DefaultSpawnParams.scale = 1.0f;                                                                                     \
-        gEffect9DefaultSpawnParams.unk0 = 0;                                                                                         \
-        gEffect9DefaultSpawnParams.unk2 = 0;                                                                                         \
-        gEffect9DefaultSpawnParams.unk4 = 0;                                                                                         \
-        spawnParams = &gEffect9DefaultSpawnParams;                                                               \
+    do {                                                                                                               \
+        gEffect9DefaultSpawnParams.posX = 0.0f;                                                                        \
+        gEffect9DefaultSpawnParams.posY = 0.0f;                                                                        \
+        gEffect9DefaultSpawnParams.posZ = 0.0f;                                                                        \
+        gEffect9DefaultSpawnParams.scale = 1.0f;                                                                       \
+        gEffect9DefaultSpawnParams.unk0 = 0;                                                                           \
+        gEffect9DefaultSpawnParams.unk2 = 0;                                                                           \
+        gEffect9DefaultSpawnParams.unk4 = 0;                                                                           \
+        spawnParams = &gEffect9DefaultSpawnParams;                                                                     \
     } while (0)
 
-int Effect9_spawnObject(void* sourceObj, int effectId, PartFxSpawnParams* spawnParams, u32 spawnFlags, u8 modelId,
-                   s16* extraArgs)
-{
+int Effect9_spawnEffect(GameObject* sourceObj, int effectId, PartFxSpawnParams* spawnParams, u32 spawnFlags,
+                        s8 sourceParam, s16* extraArgs) {
     int spawnResult;
     PartFxSpawn cfg;
 
     gEffect9PhaseA += 0.001f;
-    if (gEffect9PhaseA > 1.0f)
+    if (gEffect9PhaseA > 1.0f) {
         gEffect9PhaseA = 0.1f;
+    }
     gEffect9PhaseB += 0.0003f;
-    if (gEffect9PhaseB > 1.0f)
+    if (gEffect9PhaseB > 1.0f) {
         gEffect9PhaseB = 0.3f;
-    if (sourceObj == 0)
+    }
+    if (sourceObj == 0) {
         return -1;
-    if ((spawnFlags & 0x200000) != 0)
-    {
-        if (spawnParams == 0)
+    }
+    if ((spawnFlags & 0x200000) != 0) {
+        if (spawnParams == 0) {
             return -1;
+        }
         cfg.sourcePosX = spawnParams->posX;
         cfg.sourcePosY = spawnParams->posY;
         cfg.sourcePosZ = spawnParams->posZ;
@@ -72,7 +73,7 @@ int Effect9_spawnObject(void* sourceObj, int effectId, PartFxSpawnParams* spawnP
         cfg.sourceVecZ = spawnParams->rotZ;
         cfg.sourceVecY = spawnParams->rotY;
         cfg.sourceVecX = spawnParams->rotX;
-        cfg.modelIdByte = modelId;
+        cfg.sourceParam = sourceParam;
     }
     cfg.behaviorFlags = 0;
     cfg.renderFlags = 0;
@@ -86,7 +87,7 @@ int Effect9_spawnObject(void* sourceObj, int effectId, PartFxSpawnParams* spawnP
     cfg.velocityZ = 0.0f;
     cfg.scale = 0.0f;
     cfg.lifetimeFrames = 0;
-    cfg.quadVertex3Pad06 = -1;
+    cfg.impactEffectId = -1;
     cfg.initialAlpha = 0xff;
     cfg.linkGroup = 0;
     cfg.textureId = 0;
@@ -97,18 +98,15 @@ int Effect9_spawnObject(void* sourceObj, int effectId, PartFxSpawnParams* spawnP
     cfg.overrideColor1 = 0xffff;
     cfg.overrideColor2 = 0xffff;
     cfg.textureSetupFlags = 0;
-    switch ((u32)effectId)
-    {
+    switch ((u32)effectId) {
     case 950:
-        if (spawnParams == 0)
+        if (spawnParams == 0) {
             FILL9();
-        if (spawnParams != 0)
-        {
+        }
+        if (spawnParams != 0) {
             cfg.startPosX = spawnParams->posX;
             cfg.startPosZ = spawnParams->posZ;
-        }
-        else
-        {
+        } else {
             cfg.startPosX = 0.0f;
             cfg.startPosZ = 0.0f;
         }
@@ -138,14 +136,14 @@ int Effect9_spawnObject(void* sourceObj, int effectId, PartFxSpawnParams* spawnP
         cfg.lifetimeFrames = randomGetRange(0, 0x118) + 0xb4;
         cfg.initialAlpha = 0xfe;
         cfg.behaviorFlags = 0x81008000;
-        cfg.quadVertex3Pad06 = 0x284;
+        cfg.impactEffectId = 0x284;
         cfg.textureId = 0x208;
         break;
     case 955:
-        if (spawnParams == 0)
+        if (spawnParams == 0) {
             FILL9();
-        if (spawnParams != 0)
-        {
+        }
+        if (spawnParams != 0) {
             cfg.startPosX = spawnParams->posX;
             cfg.startPosY = spawnParams->posY;
             cfg.startPosZ = spawnParams->posZ;
@@ -157,8 +155,9 @@ int Effect9_spawnObject(void* sourceObj, int effectId, PartFxSpawnParams* spawnP
         cfg.textureId = 0x62;
         break;
     case 954:
-        if (spawnParams == 0)
+        if (spawnParams == 0) {
             FILL9();
+        }
         cfg.startPosX = spawnParams->posX;
         cfg.startPosY = spawnParams->posY;
         cfg.startPosZ = spawnParams->posZ;
@@ -201,8 +200,9 @@ int Effect9_spawnObject(void* sourceObj, int effectId, PartFxSpawnParams* spawnP
         cfg.textureId = 0x2b;
         break;
     case 967:
-        if (spawnParams != 0)
+        if (spawnParams != 0) {
             cfg.startPosY = spawnParams->posY;
+        }
         cfg.scale = spawnParams != 0 ? 0.03f * spawnParams->scale : 0.11f;
         cfg.lifetimeFrames = 0xf;
         cfg.initialAlpha = 0x7f;
@@ -218,13 +218,10 @@ int Effect9_spawnObject(void* sourceObj, int effectId, PartFxSpawnParams* spawnP
         cfg.renderFlags = 0x2000020;
         break;
     case 962:
-        if (spawnParams != 0)
-        {
+        if (spawnParams != 0) {
             cfg.startPosX = spawnParams->posX;
             cfg.startPosZ = spawnParams->posZ;
-        }
-        else
-        {
+        } else {
             cfg.startPosX = 0.0f;
             cfg.startPosZ = 0.0f;
         }
@@ -244,13 +241,10 @@ int Effect9_spawnObject(void* sourceObj, int effectId, PartFxSpawnParams* spawnP
         break;
     case 960:
     case 961:
-        if (spawnParams != 0)
-        {
+        if (spawnParams != 0) {
             cfg.startPosX = spawnParams->posX;
             cfg.startPosZ = spawnParams->posZ;
-        }
-        else
-        {
+        } else {
             cfg.startPosX = 0.0f;
             cfg.startPosZ = 0.0f;
         }
@@ -263,26 +257,23 @@ int Effect9_spawnObject(void* sourceObj, int effectId, PartFxSpawnParams* spawnP
         cfg.behaviorFlags = 0x81000000;
         cfg.renderFlags = 0x200000;
         cfg.textureId = 0x26d;
-        if (randomGetRange(0, 3) == 3)
-        {
+        if (randomGetRange(0, 3) == 3) {
             cfg.scale = 0.013f * (f32)(s32)randomGetRange(1, 4);
-            cfg.behaviorFlags |= 0x100100LL;
+            cfg.behaviorFlags |= 0x100100;
             cfg.textureId = 0x2b;
             cfg.initialAlpha = 0x9b;
             effectId = 0x3c1;
         }
         break;
     case 966:
-        if (spawnParams == 0)
+        if (spawnParams == 0) {
             FILL9();
-        if (spawnParams != 0)
-        {
+        }
+        if (spawnParams != 0) {
             cfg.velocityX = spawnParams->posX;
             cfg.velocityY = spawnParams->posY;
             cfg.velocityZ = spawnParams->posZ;
-        }
-        else
-        {
+        } else {
             cfg.velocityX = 0.001f * (f32)(s32)randomGetRange(-0xa, 0xa);
             cfg.velocityY = 0.01f * (f32)(s32)randomGetRange(5, 0x64);
             cfg.velocityZ = 0.001f * (f32)(s32)randomGetRange(-0xa, 0xa);
@@ -298,10 +289,10 @@ int Effect9_spawnObject(void* sourceObj, int effectId, PartFxSpawnParams* spawnP
         cfg.initialAlpha = 0xa0;
         break;
     case 965:
-        if (spawnParams == 0)
+        if (spawnParams == 0) {
             FILL9();
-        if (spawnParams != 0)
-        {
+        }
+        if (spawnParams != 0) {
             cfg.startPosX = spawnParams->posX;
             cfg.startPosY = spawnParams->posY;
             cfg.startPosZ = spawnParams->posZ;
@@ -313,8 +304,9 @@ int Effect9_spawnObject(void* sourceObj, int effectId, PartFxSpawnParams* spawnP
         cfg.textureId = 0x60;
         break;
     case 964:
-        if (spawnParams == 0)
+        if (spawnParams == 0) {
             FILL9();
+        }
         cfg.lifetimeFrames = (s32)(50.0f * spawnParams->scale + 20.0f);
         cfg.scale = 0.0008f * (f32)(s32)cfg.lifetimeFrames;
         cfg.behaviorFlags = 0xe100200;
@@ -330,10 +322,10 @@ int Effect9_spawnObject(void* sourceObj, int effectId, PartFxSpawnParams* spawnP
         cfg.sourceVecZ = 0;
         break;
     case 963:
-        if (spawnParams == 0)
+        if (spawnParams == 0) {
             FILL9();
-        if (spawnParams != 0)
-        {
+        }
+        if (spawnParams != 0) {
             cfg.velocityX = spawnParams->posX;
             cfg.velocityY = spawnParams->posY;
             cfg.velocityZ = spawnParams->posZ;
@@ -348,8 +340,9 @@ int Effect9_spawnObject(void* sourceObj, int effectId, PartFxSpawnParams* spawnP
         cfg.initialAlpha = 0xa0;
         break;
     case 969:
-        if (spawnParams == 0)
+        if (spawnParams == 0) {
             FILL9();
+        }
         cfg.velocityX = 0.03f * (f32)(s32)randomGetRange(-0xa, 0xa);
         cfg.velocityY = 0.05f * (f32)(s32)randomGetRange(0x14, 0x1e);
         cfg.velocityZ = 0.03f * (f32)(s32)randomGetRange(-0xa, 0xa);
@@ -374,8 +367,9 @@ int Effect9_spawnObject(void* sourceObj, int effectId, PartFxSpawnParams* spawnP
         cfg.textureId = 0x63;
         break;
     case 957:
-        if (spawnParams == 0)
+        if (spawnParams == 0) {
             FILL9();
+        }
         cfg.velocityX = 0.01f * (f32)(s32)randomGetRange(-0xa, 0xa);
         cfg.velocityY = 0.02f * (f32)(s32)randomGetRange(0x14, 0x1e);
         cfg.velocityZ = 0.01f * (f32)(s32)randomGetRange(-0xa, 0xa);
@@ -390,8 +384,9 @@ int Effect9_spawnObject(void* sourceObj, int effectId, PartFxSpawnParams* spawnP
         cfg.initialAlpha = 0xbe;
         break;
     case 956:
-        if (spawnParams == 0)
+        if (spawnParams == 0) {
             FILL9();
+        }
         cfg.velocityX = 0.005f * (f32)(s32)randomGetRange(-0x14, 0x14);
         cfg.velocityY = 0.005f * (f32)(s32)randomGetRange(0xa, 0x14);
         cfg.velocityZ = 0.001f * (f32)(s32)randomGetRange(0, 0x12c);
@@ -407,24 +402,20 @@ int Effect9_spawnObject(void* sourceObj, int effectId, PartFxSpawnParams* spawnP
     default:
         return -1;
     }
-    cfg.behaviorFlags = cfg.behaviorFlags | spawnFlags;
-    if (((cfg.behaviorFlags & 1) != 0) && ((cfg.behaviorFlags & 2) != 0))
-        cfg.behaviorFlags ^= 2LL;
-    if ((cfg.behaviorFlags & 1) != 0)
-    {
-        if ((spawnFlags & 0x200000) != 0)
-        {
-            cfg.startPosX = cfg.startPosX + cfg.sourcePosX;
-            cfg.startPosY = cfg.startPosY + cfg.sourcePosY;
-            cfg.startPosZ = cfg.startPosZ + cfg.sourcePosZ;
-        }
-        else
-        {
-            if (cfg.attachedSource != 0)
-            {
-                cfg.startPosX = cfg.startPosX + ((GameObject*)cfg.attachedSource)->anim.worldPosX;
-                cfg.startPosY = cfg.startPosY + ((GameObject*)cfg.attachedSource)->anim.worldPosY;
-                cfg.startPosZ = cfg.startPosZ + ((GameObject*)cfg.attachedSource)->anim.worldPosZ;
+    cfg.behaviorFlags |= spawnFlags;
+    if (((cfg.behaviorFlags & 1) != 0) && ((cfg.behaviorFlags & 2) != 0)) {
+        cfg.behaviorFlags ^= 2;
+    }
+    if ((cfg.behaviorFlags & 1) != 0) {
+        if ((spawnFlags & 0x200000) != 0) {
+            cfg.startPosX += cfg.sourcePosX;
+            cfg.startPosY += cfg.sourcePosY;
+            cfg.startPosZ += cfg.sourcePosZ;
+        } else {
+            if (cfg.attachedSource != 0) {
+                cfg.startPosX = cfg.startPosX + cfg.attachedSource->anim.worldPosX;
+                cfg.startPosY = cfg.startPosY + cfg.attachedSource->anim.worldPosY;
+                cfg.startPosZ = cfg.startPosZ + cfg.attachedSource->anim.worldPosZ;
             }
         }
     }
@@ -433,44 +424,36 @@ int Effect9_spawnObject(void* sourceObj, int effectId, PartFxSpawnParams* spawnP
 }
 #undef FILL9
 
-void Effect9_updateFrameState(void)
-{
+void Effect9_updateFrameState(void) {
     f32 sum;
     f32 step;
     sum = gEffect9PhaseC + (step = 0.001f * timeDelta);
     gEffect9PhaseC = sum;
-    if (sum > 1.0f)
-    {
+    if (sum > 1.0f) {
         gEffect9PhaseC = 0.1f;
     }
     sum = gEffect9PhaseD + step;
     gEffect9PhaseD = sum;
-    if (sum > 1.0f)
-    {
+    if (sum > 1.0f) {
         gEffect9PhaseD = 0.3f;
     }
     gEffect9SineAngleFast = gEffect9SineAngleFast + framesThisStep * 0x64;
-    if (gEffect9SineAngleFast > 0x7fff)
-    {
+    if (gEffect9SineAngleFast > 0x7fff) {
         gEffect9SineAngleFast = 0;
     }
     gEffect9SineFast = mathSinf(3.1415927f * (f32)(s16)gEffect9SineAngleFast / 32768.0f);
     gEffect9SineAngleSlow = gEffect9SineAngleSlow + framesThisStep * 0x32;
-    if (gEffect9SineAngleSlow > 0x7fff)
-    {
+    if (gEffect9SineAngleSlow > 0x7fff) {
         gEffect9SineAngleSlow = 0;
     }
     gEffect9SineSlow = mathSinf(3.1415927f * (f32)(s16)gEffect9SineAngleSlow / 32768.0f);
 }
 
-void Effect9_func03_nop(void)
-{
+void Effect9_func03_nop(void) {
 }
 
-void Effect9_release(void)
-{
+void Effect9_release(void) {
 }
 
-void Effect9_initialise(void)
-{
+void Effect9_initialise(void) {
 }

@@ -12,7 +12,7 @@
  * health the hand explodes (DIMexplosionFn) and goes to state 9. The
  * damage texture index is written into the model's texture slot.
  */
-#include "dolphin/math.h"
+#include "MSL_C/PPCEABI/bare/H/math_api.h"
 #include "main/frame_timing.h"
 #include "main/objtexture.h"
 #include "main/pad.h"
@@ -50,7 +50,7 @@ void androsshand_spawnShot(GameObject* obj, AndrossHandState* state, int p3) {
     int yaw;
     AndrossHandShotSetup* setup;
 
-    if (Obj_IsLoadingLocked()) {
+    if ((u8)Obj_CanSetupObject()) {
         ObjPath_GetPointWorldPosition(obj, 0, &pt[0], &pt[1], &pt[2], 0);
         dx = pt[0] - state->arwingObj->anim.localPosX;
         dz = pt[2] - state->arwingObj->anim.localPosZ;
@@ -100,7 +100,7 @@ void androsshand_handleDamage(GameObject* obj, AndrossHandState* state) {
                 andross_setPartSignal(state->androssObj, 1);
                 Sfx_PlayFromObject(obj, SFXTRIG_en_barrelblow11);
                 ObjPath_GetPointWorldPosition(obj, 0, &x, &y, &z, 0);
-                spawnDimExplosion((u8*)obj, x, y, z, 120.0f, 1, 1, 1, 1, 0, 1, 0);
+                spawnDimExplosion(obj, x, y, z, 120.0f, 1, 1, 1, 1, 0, 1, 0);
             }
             break;
         }
@@ -116,8 +116,15 @@ void androsshand_handleDamage(GameObject* obj, AndrossHandState* state) {
     }
     {
         ObjTextureRuntimeSlot* texture = objFindTexture(obj, 0, 0);
-        texture->textureId = state->damageTextureState << 8;
+        texture->frameFixed = state->damageTextureState << 8;
     }
+}
+
+static void androsshand_setMove(GameObject* obj, int move) {
+    AndrossHandState* state = obj->extra;
+
+    ObjAnim_SetCurrentMove(obj, move, 0.0f, 0);
+    state->animSpeed = gAndrossHandMoveAnimSpeeds[move];
 }
 
 void androsshand_setState(GameObject* obj, AndrossHandStateId newState, u8 force) {
@@ -126,7 +133,7 @@ void androsshand_setState(GameObject* obj, AndrossHandStateId newState, u8 force
     if ((void*)obj == NULL) {
         return;
     }
-    state = (obj)->extra;
+    state = obj->extra;
     if (state->handState != ANDROSSHAND_STATE_DEAD || force != 0) {
         state->handState = newState;
         if (force != 0) {
@@ -199,7 +206,7 @@ void AndrossHand_update(GameObject* o) {
         prevVel = state->zSpringVelocity;
         state->zSpringVelocity =
             prevVel + ((-state->zSpringOffset / gAndrossHandSpringOffsetDivisor - prevVel) / gAndrossHandSpringDivisor);
-        state->zSpringOffset = state->zSpringOffset + state->zSpringVelocity;
+        state->zSpringOffset += state->zSpringVelocity;
 
         angle = 3.1415927f * (f32)(s16)(int)((f32)state->androssObj->anim.rotX + fScale) / 32768.0f;
         fScale = mathSinf(angle);
@@ -221,16 +228,12 @@ void AndrossHand_update(GameObject* o) {
     switch (state->handState) {
     case ANDROSSHAND_STATE_IDLE:
         if (changed) {
-            AndrossHandState* hand = o->extra;
-            ObjAnim_SetCurrentMove(o, 0, 0.0f, 0);
-            hand->animSpeed = gAndrossHandMoveAnimSpeeds[0];
+            androsshand_setMove(o, 0);
         }
         break;
     case ANDROSSHAND_STATE_EXIT:
         if (changed) {
-            AndrossHandState* hand = o->extra;
-            ObjAnim_SetCurrentMove(o, 4, 0.0f, 0);
-            hand->animSpeed = gAndrossHandMoveAnimSpeeds[4];
+            androsshand_setMove(o, 4);
         }
         if (o->anim.currentMoveProgress >= 1.0f) {
             state->handState = ANDROSSHAND_STATE_IDLE2;
@@ -239,9 +242,7 @@ void AndrossHand_update(GameObject* o) {
         break;
     case ANDROSSHAND_STATE_ENTER:
         if (changed) {
-            AndrossHandState* hand = o->extra;
-            ObjAnim_SetCurrentMove(o, 5, 0.0f, 0);
-            hand->animSpeed = gAndrossHandMoveAnimSpeeds[5];
+            androsshand_setMove(o, 5);
         }
         if (o->anim.currentMoveProgress >= 1.0f) {
             state->handState = ANDROSSHAND_STATE_IDLE2;
@@ -249,11 +250,8 @@ void AndrossHand_update(GameObject* o) {
         break;
     case ANDROSSHAND_STATE_SWIPE:
         if (changed) {
-            AndrossHandState* hand;
             state->soundGate = 0;
-            hand = o->extra;
-            ObjAnim_SetCurrentMove(o, 1, 0.0f, 0);
-            hand->animSpeed = gAndrossHandMoveAnimSpeeds[1];
+            androsshand_setMove(o, 1);
         }
         {
             ObjHitsPriorityState* hitState = (ObjHitsPriorityState*)o->anim.hitReactState;
@@ -284,11 +282,8 @@ void AndrossHand_update(GameObject* o) {
         break;
     case ANDROSSHAND_STATE_GRAB:
         if (changed) {
-            AndrossHandState* hand;
             state->soundGate = 0;
-            hand = o->extra;
-            ObjAnim_SetCurrentMove(o, 2, 0.0f, 0);
-            hand->animSpeed = gAndrossHandMoveAnimSpeeds[2];
+            androsshand_setMove(o, 2);
         }
         if (state->sideFlag != 0 && o->anim.currentMoveProgress >= 1.0f) {
             andross_setPartSignal(state->androssObj, 1);
@@ -329,9 +324,7 @@ void AndrossHand_update(GameObject* o) {
         break;
     case ANDROSSHAND_STATE_SHOOT:
         if (changed) {
-            AndrossHandState* hand = o->extra;
-            ObjAnim_SetCurrentMove(o, 3, 0.0f, 0);
-            hand->animSpeed = gAndrossHandMoveAnimSpeeds[3];
+            androsshand_setMove(o, 3);
             state->shotTimer = -1;
         }
         state->shotTimer -= framesThisStep;
@@ -353,9 +346,7 @@ void AndrossHand_update(GameObject* o) {
         break;
     case ANDROSSHAND_STATE_IDLE2:
         if (changed) {
-            AndrossHandState* hand = o->extra;
-            ObjAnim_SetCurrentMove(o, 0, 0.0f, 0);
-            hand->animSpeed = gAndrossHandMoveAnimSpeeds[0];
+            androsshand_setMove(o, 0);
         }
         break;
     case ANDROSSHAND_STATE_DEAD:
@@ -380,9 +371,7 @@ void AndrossHand_init(GameObject* gobj, AndrossHandSetup* setup) {
     state->startupDelay = 5;
     state->handState = ANDROSSHAND_STATE_IDLE2;
     state->prevState = ANDROSSHAND_STATE_IDLE2;
-    state = gobj->extra;
-    ObjAnim_SetCurrentMove(gobj, 4, 0.0f, 0);
-    state->animSpeed = gAndrossHandMoveAnimSpeeds[4];
+    androsshand_setMove(gobj, 4);
     gobj->anim.currentMoveProgress = 1.0f;
     ObjHits_SetTargetMask(gobj, 4);
 }

@@ -1,6 +1,12 @@
+/*
+ * flameblast (DLL 0xF3) - Tricky's fire-breath projectiles.
+ *
+ * Seven staggered blasts fly along Tricky's rotated heading. Each projectile
+ * periodically refreshes its launch origin, arms its hit volume after a short
+ * delay, and retires when Tricky requests cleanup or is no longer present.
+ */
 #include "dlls/objects/243_flameblast.h"
-
-#include "main/dll/dll_80136a40.h"
+#include "dlls/objects/196_Tricky.h"
 #include "main/frame_timing.h"
 #include "main/objfx.h"
 #include "main/objhits.h"
@@ -40,14 +46,14 @@ static int flameblast_resetFlight(GameObject* obj, FlameblastState* state) {
     obj->anim.velocityY = 0.0f;
     obj->anim.velocityZ = -1.5f;
     rotation = (MatrixTransform){
-        .rotX = tricky->anim.rotX + trickyGetAimPitchOffset(tricky),
+        .rotX = tricky->anim.rotX + trickyGetMouthYawOffset(tricky),
         .rotY = tricky->anim.rotY,
         .rotZ = tricky->anim.rotZ,
         .scale = 1.0f,
     };
     vecRotateZXY(&rotation.rotX, &obj->anim.velocityX);
     if ((tricky->objectFlags & OBJECT_OBJFLAG_RENDERED) != 0) {
-        origin = trickyGetQueuedPathParticlePos(tricky);
+        origin = (const Vec3f*)trickyGetMouthPosition(tricky);
     } else {
         origin = (Vec3f*)&tricky->anim.localPosX;
     }
@@ -71,7 +77,7 @@ static void flameblast_render(GameObject* obj) {
     Vec3f offset = {0.0f, 1.0f, 0.0f};
     f32 scale = 0.033333335f * state->cycleTimer + 0.2f;
 
-    objfx_spawnPulseBurst(obj, scale, 2, 0, 0, &offset);
+    objfx_spawnPulseBurst(obj, scale, 2, 0, 0, &offset.x);
 }
 
 static void flameblast_update(GameObject* obj) {

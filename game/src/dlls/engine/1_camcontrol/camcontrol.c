@@ -6,9 +6,10 @@
 #include "dolphin/pad.h"
 #include "main/dll/dll_0044_cameramodeviewfinder.h"
 #include "main/dll/dll_0048_cameramodestatic.h"
+#include "main/dll/dll_0049_cameramodecombat.h"
 #include "main/dll/dll_02C0_front.h"
 #include "main/dll/savegame.h"
-#include "main/dll/dll_00C9_enemy.h"
+#include "dlls/objects/201_Baddie.h"
 #include "main/mm.h"
 #include "main/object_transform.h"
 #include "main/obj_query.h"
@@ -69,18 +70,6 @@ enum CamcontrolActionConstants {
     CAMCONTROL_SAVED_ACTION_NONE = -1
 };
 
-typedef struct CamcontrolHandlerVTable {
-    void (*func00)(void);
-    void (*activate)(CamcontrolCameraState* camera, int startFlags, void* actionData);
-    void (*update)(CamcontrolCameraState* camera);
-    void (*release)(CamcontrolCameraState* camera);
-    void (*actionCallback)(void* actionData, int dataSize);
-} CamcontrolHandlerVTable;
-
-typedef struct CamcontrolHandler {
-    CamcontrolHandlerVTable* vtable;
-} CamcontrolHandler;
-
 typedef struct CamcontrolHandlerEntry {
     u16 actionId;
     u8 pad02[2];
@@ -102,7 +91,7 @@ enum CamcontrolHandlerConstants {
 };
 
 typedef struct CamcontrolStateStorage {
-    CamcontrolCameraState state;
+    CameraObject state;
 } CamcontrolStateStorage;
 
 STATIC_ASSERT(offsetof(CamcontrolStateStorage, state) == 0x00);
@@ -119,7 +108,6 @@ enum CamcontrolReticleState {
 };
 
 enum CamcontrolTargetConstants {
-    CAMCONTROL_CAMERA_TARGET_FLAG_PROMPT_SUPPRESSED = 0x20,
     CAMCONTROL_HELP_TEXT_NONE = -1
 };
 
@@ -130,13 +118,30 @@ enum CamcontrolReticleConstants {
     CAMCONTROL_RETICLE_OBJECT_ID = 0x1FE
 };
 
+enum CamcontrolTargetScanFlags {
+    CAMCONTROL_INTERACT_FLAG_TARGET_EXCLUDED = 0x20,
+    CAMCONTROL_TARGET_FLAG_IGNORE_VERTICAL_DELTA = 0x80,
+    CAMCONTROL_HIT_VOLUME_FLAG_TRACE_LOS = 0x20
+};
+
+enum CamcontrolTargetScanConstants {
+    CAMCONTROL_TARGET_CANDIDATE_COUNT = 8,
+    CAMCONTROL_TARGET_RANGE_SHIFT = 2,
+    CAMCONTROL_VOX_OCCUPANCY_CLEAR = 1
+};
+
+#define CAMCONTROL_TARGET_SCAN_BLOCKED_FLAGS (INTERACT_FLAG_DISABLED | CAMCONTROL_INTERACT_FLAG_TARGET_EXCLUDED)
+#define CAMCONTROL_TARGET_MIN_Y_DELTA        -100.0f
+#define CAMCONTROL_TARGET_MAX_Y_DELTA        20.0f
+#define CAMCONTROL_TARGET_TRACE_HEIGHT       20.0f
+
 extern char sCamcontrolTriggeredCamActionLoadWarning[];
 
 s16 gCamcontrolTargetHelpTextId = -1;
 u16 gCamcontrolTargetClassMask = 0xFFFF;
 char sCamcontrolBlendDebugFormat[] = "t=%f\n";
 
-CamcontrolCameraState* gCamcontrolCamera;
+CameraObject* gCamcontrolCamera;
 u8 gCamcontrolHandlerCount;
 CamcontrolHandlerEntry* gCamcontrolCurrentHandler;
 s32 gCamcontrolActiveActionId;
@@ -326,7 +331,7 @@ int camcontrol_aButtonIconTextureCallback(GameObject* obj, ObjModel* model, u32 
     if (gCamcontrolCamera->targetKind == CAMCONTROL_TARGET_KIND_SUPPRESSED) {
         color.a = 0;
     }
-    addTexLayerStageKAlpha(textureIdxToPtr((uintptr_t)renderOp->layers[0].texture), NULL, 0, &color);
+    addTexLayerStageKAlpha(textureIdxToPtr(renderOp->layers[0].textureReference), NULL, 0, &color);
     Rcp_ApplyTextureStageCounts();
     if (color.a < 0xff) {
         GXSetBlendMode(GX_BM_BLEND, GX_BL_SRCALPHA, GX_BL_INVSRCALPHA, GX_LO_NOOP);
@@ -368,13 +373,13 @@ int camcontrol_lockIconTextureCallback(GameObject* obj, ObjModel* model, int ren
         color.b = 0;
         alphaVal = ((obj->anim.alpha + 1) * CAMCONTROL_RETICLE_DIM_ALPHA_SCALE) >> 8;
         color.a = alphaVal;
-        addTexLayerStageKAlpha(textureIdxToPtr((uintptr_t)renderOp->layers[0].texture), NULL, 0, &color);
+        addTexLayerStageKAlpha(textureIdxToPtr(renderOp->layers[0].textureReference), NULL, 0, &color);
     } else {
         color.r = 0xff;
         color.g = 0xff;
         color.b = 0xff;
         color.a = obj->anim.alpha;
-        addTexLayerStageKAlpha(textureIdxToPtr((uintptr_t)renderOp->layers[0].texture), NULL, 0, &color);
+        addTexLayerStageKAlpha(textureIdxToPtr(renderOp->layers[0].textureReference), NULL, 0, &color);
     }
     Rcp_ApplyTextureStageCounts();
     if (obj->anim.alpha < 0xff || renderOp->layers[0].materialId <= tier) {
@@ -416,17 +421,18 @@ void camcontrol_initialiseTargetReticle(void) {
 
 static inline int camcontrol_isTargetCandidate(GameObject* obj, ObjHitVolumeRuntimeBounds* bounds) {
     int accept;
-    if (bounds != NULL && obj->anim.alpha == 0xff && !(obj->anim.resetHitboxFlags & 0x28) &&
-        (obj->objectFlags & OBJECT_OBJFLAG_RENDERED || obj->anim.modelInstance->flags & OBJDEF_FLAG_HAS_MODELS) &&
+    if (bounds != NULL && obj->anim.alpha == 0xff &&
+        !(obj->anim.resetHitboxFlags & CAMCONTROL_TARGET_SCAN_BLOCKED_FLAGS) &&
+        ((obj->objectFlags & OBJECT_OBJFLAG_RENDERED) || (obj->anim.modelInstance->flags & OBJDEF_FLAG_HAS_MODELS)) &&
         !(obj->anim.flags & OBJANIM_FLAG_HIDDEN) && !(obj->objectFlags & OBJECT_OBJFLAG_FREED) &&
-        gCamcontrolTargetClassMask &
-            ((accept = 1) << (bounds[obj->hitVolumeIndex].flags & CAMCONTROL_TARGET_KIND_MASK))) {
+        (gCamcontrolTargetClassMask &
+         ((accept = 1) << (bounds[obj->hitVolumeIndex].flags & CAMCONTROL_TARGET_KIND_MASK)))) {
         return accept;
     }
     return 0;
 }
 
-GameObject* camcontrol_findBestTarget(CamcontrolCameraState* cameraState, ObjAnimComponent* focus) {
+GameObject* camcontrol_findBestTarget(CameraObject* cameraState, ObjAnimComponent* focus) {
     int objIndex;
     int objCount;
     u8 occOut[4];
@@ -435,8 +441,8 @@ GameObject* camcontrol_findBestTarget(CamcontrolCameraState* cameraState, ObjAni
     int gridFromStorage[3];
     int gridToStorage[3];
     int traceOutStorage[3];
-    GameObject* targets[8];
-    f32 dist[8];
+    GameObject* targets[CAMCONTROL_TARGET_CANDIDATE_COUNT];
+    f32 dist[CAMCONTROL_TARGET_CANDIDATE_COUNT];
     GameObject** ptr;
     int bestPri;
     GameObject* obj;
@@ -471,25 +477,26 @@ GameObject* camcontrol_findBestTarget(CamcontrolCameraState* cameraState, ObjAni
         if (accept == 0) {
             continue;
         }
-        if (obj->anim.modelInstance->hitVolumes[obj->hitVolumeIndex].priority < bestPri) {
+        if ((int)obj->anim.modelInstance->hitVolumes[obj->hitVolumeIndex].priorityUnsigned < bestPri) {
             continue;
         }
-        if ((obj->anim.resetHitboxFlags & 0x80) || (bounds[obj->hitVolumeIndex].flags & 0x80)) {
+        if ((obj->anim.resetHitboxFlags & CAMCONTROL_TARGET_FLAG_IGNORE_VERTICAL_DELTA) ||
+            (bounds[obj->hitVolumeIndex].flags & CAMCONTROL_TARGET_FLAG_IGNORE_VERTICAL_DELTA)) {
             dy = 0.0f;
         } else {
             dy = focus->worldPosY - obj->anim.hitVolumeTransforms[obj->hitVolumeIndex].centerY;
         }
-        if (!(dy > -100.0f)) {
+        if (!(dy > CAMCONTROL_TARGET_MIN_Y_DELTA)) {
             continue;
         }
-        if (!(dy < 20.0f)) {
+        if (!(dy < CAMCONTROL_TARGET_MAX_Y_DELTA)) {
             continue;
         }
         dx = focus->worldPosX - obj->anim.hitVolumeTransforms[obj->hitVolumeIndex].centerX;
         dz = focus->worldPosZ - obj->anim.hitVolumeTransforms[obj->hitVolumeIndex].centerZ;
         distsq = dx * dx + dz * dz;
         entry = &bounds[obj->hitVolumeIndex];
-        range = (f32)(int)(entry->bounds[2] << 2);
+        range = (f32)(int)(entry->bounds[2] << CAMCONTROL_TARGET_RANGE_SHIFT);
         if (!(distsq < range * range)) {
             continue;
         }
@@ -501,15 +508,15 @@ GameObject* camcontrol_findBestTarget(CamcontrolCameraState* cameraState, ObjAni
         if (canTarget == 0) {
             continue;
         }
-        bestPri = obj->anim.modelInstance->hitVolumes[obj->hitVolumeIndex].priority;
+        bestPri = obj->anim.modelInstance->hitVolumes[obj->hitVolumeIndex].priorityUnsigned;
         i = 0;
         while (i < count &&
-               targets[i]->anim.modelInstance->hitVolumes[targets[i]->hitVolumeIndex].priority > bestPri) {
+               (int)targets[i]->anim.modelInstance->hitVolumes[targets[i]->hitVolumeIndex].priorityUnsigned > bestPri) {
             i++;
         }
         while (i < count && dist[i] < distsq &&
                bestPri ==
-                   targets[i]->anim.modelInstance->hitVolumes[targets[i]->hitVolumeIndex].priority) {
+                   (int)targets[i]->anim.modelInstance->hitVolumes[targets[i]->hitVolumeIndex].priorityUnsigned) {
             i++;
         }
         for (k = count; k > i; k--) {
@@ -519,7 +526,7 @@ GameObject* camcontrol_findBestTarget(CamcontrolCameraState* cameraState, ObjAni
         dist[i] = distsq;
         targets[i] = obj;
         count++;
-        if (count == 8) {
+        if (count == CAMCONTROL_TARGET_CANDIDATE_COUNT) {
             break;
         }
     }
@@ -527,9 +534,9 @@ GameObject* camcontrol_findBestTarget(CamcontrolCameraState* cameraState, ObjAni
         best = targets[0];
         row = best->anim.modelInstance->hitVolumes;
         row += best->hitVolumeIndex;
-        if (row->flags & 0x20) {
+        if (row->flags & CAMCONTROL_HIT_VOLUME_FLAG_TRACE_LOS) {
             worldFrom[0] = focus->worldPosX;
-            worldFrom[1] = 20.0f + focus->worldPosY;
+            worldFrom[1] = CAMCONTROL_TARGET_TRACE_HEIGHT + focus->worldPosY;
             worldFrom[2] = focus->worldPosZ;
             worldTo[0] = best->anim.hitVolumeTransforms[best->hitVolumeIndex].jointX;
             worldTo[1] = best->anim.hitVolumeTransforms[best->hitVolumeIndex].jointY;
@@ -539,7 +546,7 @@ GameObject* camcontrol_findBestTarget(CamcontrolCameraState* cameraState, ObjAni
             voxmaps_worldToGrid(worldTo, (s16*)gridToStorage);
             if ((u8)voxmaps_traceLine((VoxPos*)gridFromStorage, (VoxPos*)gridToStorage, (VoxPos*)traceOutStorage,
                                       occOut, 0) == 0 &&
-                occOut[0] != 1) {
+                occOut[0] != CAMCONTROL_VOX_OCCUPANCY_CLEAR) {
                 return NULL;
             }
         }
@@ -548,7 +555,7 @@ GameObject* camcontrol_findBestTarget(CamcontrolCameraState* cameraState, ObjAni
     return NULL;
 }
 
-void camcontrol_updateMoveAverage(CamcontrolCameraState* cameraState, ObjAnimComponent* focus) {
+void camcontrol_updateMoveAverage(CameraObject* cameraState, ObjAnimComponent* focus) {
     Vec3f* velocity;
     f32 mag;
     f32 root;
@@ -568,7 +575,7 @@ void camcontrol_updateMoveAverage(CamcontrolCameraState* cameraState, ObjAnimCom
     cameraState->focusMoveHistory[2] = move3;
     move4 = cameraState->focusMoveHistory[4];
     cameraState->focusMoveHistory[3] = move4;
-    velocity = (Vec3f*)&focus->velocityX;
+    velocity = &focus->velocity;
     mag = PSVECMag(velocity);
     if (mag > 0.0f) {
         root = sqrtf(mag);
@@ -689,12 +696,12 @@ void Camera_setBlendCurveMode(u8 mode) {
     gCamcontrolCamera->blendCurveMode = mode;
 }
 
-void camcontrol_applyState(CamcontrolCameraState* camera) {
+void camcontrol_applyState(CameraObject* camera) {
     Camera* view;
-    int itmp;
+    int blendedAngleDelta;
     f32 mag;
     f32 blendFactor;
-    f32 delta[3];
+    f32 worldDelta[3];
 
     Camera_SetCurrentViewIndex(0);
     view = Camera_GetCurrent();
@@ -702,28 +709,26 @@ void camcontrol_applyState(CamcontrolCameraState* camera) {
     view->pitch = camera->pitch;
     view->roll = camera->roll;
     if (camera->smoothingFlags.b0 != 0u) {
-        PSVECSubtract((Vec*)&camera->worldX, (Vec*)&view->x, (Vec*)delta);
-        mag = PSVECMag((Vec*)delta);
+        PSVECSubtract((Vec*)&camera->worldX, (Vec*)&view->x, (Vec*)worldDelta);
+        mag = PSVECMag((Vec*)worldDelta);
         if (mag > 0.0f) {
-            PSVECNormalize((Vec*)delta, (Vec*)delta);
+            PSVECNormalize((Vec*)worldDelta, (Vec*)worldDelta);
         }
         blendFactor = interpolate(mag, 0.22f, timeDelta);
         mag = (blendFactor < 0.0f) ? 0.0f : ((blendFactor > 3.0f * timeDelta) ? 3.0f * timeDelta : blendFactor);
-        view->x = mag * delta[0] + view->x;
-        view->y = mag * delta[1] + view->y;
-        view->z = mag * delta[2] + view->z;
+        view->x = mag * worldDelta[0] + view->x;
+        view->y = mag * worldDelta[1] + view->y;
+        view->z = mag * worldDelta[2] + view->z;
     } else {
         view->x = camera->worldX;
         view->y = camera->worldY;
         view->z = camera->worldZ;
     }
-    gCamcontrolFovY = camera->fov;
+    gCamcontrolFovY = camera->fovY;
     if (camera->blendProgress > 0.0f) {
-        f32 prog;
-
-        camera->blendProgress = -(camera->blendStep * timeDelta - camera->blendProgress);
-        prog = camera->blendProgress;
-        camera->blendProgress = (prog < 0.0f) ? 0.0f : ((prog > 1.0f) ? 1.0f : prog);
+        camera->blendProgress -= camera->blendStep * timeDelta;
+        camera->blendProgress =
+            (camera->blendProgress < 0.0f) ? 0.0f : ((camera->blendProgress > 1.0f) ? 1.0f : camera->blendProgress);
         if (gCamcontrolCamera->blendCurveMode == 2) {
             mag = 1.0f - camera->blendProgress * camera->blendProgress * camera->blendProgress;
         } else if (gCamcontrolCamera->blendCurveMode == 1) {
@@ -744,36 +749,36 @@ void camcontrol_applyState(CamcontrolCameraState* camera) {
         OSReport(sCamcontrolBlendDebugFormat, blendFactor);
         if ((camera->queuedBlendFlags & CAMCONTROL_BLEND_YAW) != 0) {
             camera->blendDeltaYaw = camera->blendStartYaw - (u16)view->yaw;
-            if (0x8000 < camera->blendDeltaYaw) {
+            if (camera->blendDeltaYaw > 0x8000) {
                 camera->blendDeltaYaw = (camera->blendDeltaYaw - 0x10000) + 1;
             }
             if (camera->blendDeltaYaw < -0x8000) {
                 camera->blendDeltaYaw = (camera->blendDeltaYaw + 0x10000) - 1;
             }
-            itmp = (int)((f32)camera->blendDeltaYaw * blendFactor);
-            view->yaw = camera->blendStartYaw - itmp;
+            blendedAngleDelta = (int)((f32)camera->blendDeltaYaw * blendFactor);
+            view->yaw = camera->blendStartYaw - blendedAngleDelta;
         }
         if ((camera->queuedBlendFlags & CAMCONTROL_BLEND_PITCH) != 0) {
             camera->blendDeltaPitch = camera->blendStartPitch - (u16)view->pitch;
-            if (0x8000 < camera->blendDeltaPitch) {
+            if (camera->blendDeltaPitch > 0x8000) {
                 camera->blendDeltaPitch = (camera->blendDeltaPitch - 0x10000) + 1;
             }
             if (camera->blendDeltaPitch < -0x8000) {
                 camera->blendDeltaPitch = (camera->blendDeltaPitch + 0x10000) - 1;
             }
-            itmp = (int)((f32)camera->blendDeltaPitch * blendFactor);
-            view->pitch = camera->blendStartPitch - itmp;
+            blendedAngleDelta = (int)((f32)camera->blendDeltaPitch * blendFactor);
+            view->pitch = camera->blendStartPitch - blendedAngleDelta;
         }
         if ((camera->queuedBlendFlags & CAMCONTROL_BLEND_ROLL) != 0) {
             camera->blendDeltaRoll = camera->blendStartRoll - (u16)view->roll;
-            if (0x8000 < camera->blendDeltaRoll) {
+            if (camera->blendDeltaRoll > 0x8000) {
                 camera->blendDeltaRoll = (camera->blendDeltaRoll - 0x10000) + 1;
             }
             if (camera->blendDeltaRoll < -0x8000) {
                 camera->blendDeltaRoll = (camera->blendDeltaRoll + 0x10000) - 1;
             }
-            itmp = (int)((f32)camera->blendDeltaRoll * blendFactor);
-            view->roll = camera->blendStartRoll - itmp;
+            blendedAngleDelta = (int)((f32)camera->blendDeltaRoll * blendFactor);
+            view->roll = camera->blendStartRoll - blendedAngleDelta;
         }
     }
     Camera_SetFovY(gCamcontrolFovY);
@@ -828,7 +833,7 @@ void camcontrol_applyQueuedAction(void) {
             gCamcontrolCamera->yaw = view->yaw;
             gCamcontrolCamera->pitch = view->pitch;
             gCamcontrolCamera->roll = view->roll;
-            gCamcontrolCamera->fov = Camera_GetFovY();
+            gCamcontrolCamera->fovY = Camera_GetFovY();
         }
         gCamcontrolSavedActionId = gCamcontrolActiveActionId;
         gCamcontrolSavedActionPriority = gCamcontrolActiveActionPriority;
@@ -843,14 +848,17 @@ void camcontrol_applyQueuedAction(void) {
 }
 
 void Camera_applyTargetFlags(int targetFlagMode) {
-    gCamcontrolCamera->targetFlags = (u8)(gCamcontrolCamera->targetFlags | ((targetFlagMode << 3) & 0x18));
+    gCamcontrolCamera->targetFlags =
+        (u8)(gCamcontrolCamera->targetFlags | ((targetFlagMode << 3) & CAMCONTROL_CAMERA_TARGET_FLAG_APPLY_MODE_MASK));
 }
 
 void Camera_setTargetFlag2(int enable) {
     if (enable != 0) {
-        gCamcontrolCamera->targetFlags = (u8)(gCamcontrolCamera->targetFlags | 2);
+        gCamcontrolCamera->targetFlags =
+            (u8)(gCamcontrolCamera->targetFlags | CAMCONTROL_CAMERA_TARGET_FLAG_FORCE_COMBAT);
     } else {
-        gCamcontrolCamera->targetFlags = (u8)(gCamcontrolCamera->targetFlags & ~2);
+        gCamcontrolCamera->targetFlags =
+            (u8)(gCamcontrolCamera->targetFlags & ~CAMCONTROL_CAMERA_TARGET_FLAG_FORCE_COMBAT);
     }
 }
 
@@ -871,8 +879,9 @@ void Camera_setLetterbox(int yOffset, int applyNow) {
 void Camera_minimapShowHelpTextForTarget(int renderArg2, int renderArg3, int renderArg4, int renderArg5) {
     if (isFrontEndUiActive() == 0) {
         gCamcontrolTargetHelpTextId = CAMCONTROL_HELP_TEXT_NONE;
-        camcontrol_updateTargetReticle(gCamcontrolCamera->targetReticleFocus, gCamcontrolActiveActionId == 0x49,
-                                       renderArg2, renderArg3, renderArg4, renderArg5);
+        camcontrol_updateTargetReticle(gCamcontrolCamera->targetReticleFocus,
+                                       gCamcontrolActiveActionId == CAMERA_MODE_COMBAT_RESOURCE_ID, renderArg2,
+                                       renderArg3, renderArg4, renderArg5);
         gCamcontrolCamera->targetReticleOverride = NULL;
     }
 }
@@ -911,7 +920,7 @@ void camcontrol_updateTargetFeedback(void) {
     s16 objType;
     f32 alphaScale;
     GameObject* target;
-    ObjAnimComponent* reticle;
+    GameObject* reticle;
     u8 buttonPressed;
     int result;
     u32 buttons;
@@ -919,7 +928,7 @@ void camcontrol_updateTargetFeedback(void) {
     f32 targetDistance;
 
     target = gCamcontrolCamera->currentTarget;
-    reticle = &gCamcontrolTargetReticle->anim;
+    reticle = gCamcontrolTargetReticle;
     buttonPressed = false;
     if (reticle == NULL) {
         return;
@@ -942,7 +951,7 @@ void camcontrol_updateTargetFeedback(void) {
             }
         }
         if (target != NULL) {
-            target->anim.resetHitboxFlags = target->anim.resetHitboxFlags | INTERACT_FLAG_IN_RANGE;
+            target->anim.resetHitboxFlags |= INTERACT_FLAG_IN_RANGE;
             buttons = getButtonsJustPressed(0);
             buttonMask = PAD_BUTTON_A;
             targetKind = camcontrol_getTargetKind(target);
@@ -954,14 +963,14 @@ void camcontrol_updateTargetFeedback(void) {
             }
             if ((target->anim.resetHitboxFlags & INTERACT_FLAG_PROMPT_SUPPRESSED) == 0) {
                 if (buttonPressed) {
-                    target->anim.resetHitboxFlags = target->anim.resetHitboxFlags | INTERACT_FLAG_ACTIVATED;
+                    target->anim.resetHitboxFlags |= INTERACT_FLAG_ACTIVATED;
                 }
             } else if ((buttonPressed) && (result = isTalkingToNpc(), result == 0)) {
                 Sfx_PlayFromObject(0, SFXTRIG_sc_clock_timesup);
             }
         }
         if (gCamcontrolTargetState == '\0') {
-            if (reticle->currentMoveProgress <= 0.0f) {
+            if (reticle->anim.currentMoveProgress <= 0.0f) {
                 if (target != NULL) {
                     gCamcontrolCamera->targetReticleFocus = target;
                     gCamcontrolCamera->targetKind = camcontrol_getTargetKind(target);
@@ -973,8 +982,7 @@ void camcontrol_updateTargetFeedback(void) {
             } else {
                 ObjAnim_AdvanceCurrentMove(reticle, -0.04f, timeDelta, NULL);
             }
-        } else if ((gCamcontrolCamera->targetReticleFocus != target) &&
-                   (reticle->currentMoveProgress >= 1.0f)) {
+        } else if ((gCamcontrolCamera->targetReticleFocus != target) && (reticle->anim.currentMoveProgress >= 1.0f)) {
             gCamcontrolTargetState = CAMCONTROL_TARGET_RETICLE_STATE_INACTIVE;
             if (target != NULL) {
                 ObjAnim_SetMoveProgress(reticle, 0.0f);
@@ -1066,11 +1074,11 @@ void camcontrol_updateTargetFeedback(void) {
             }
             gCamcontrolCamera->targetDistance = targetDistance;
         }
-        alphaScale = 255.0f * reticle->currentMoveProgress;
+        alphaScale = 255.0f * reticle->anim.currentMoveProgress;
         alphaScale = (alphaScale < 0.0f) ? 0.0f : ((alphaScale > 255.0f) ? 255.0f : alphaScale);
-        reticle->alpha = alphaScale;
+        reticle->anim.alpha = alphaScale;
         gCamcontrolReticleSpin = CAMCONTROL_RETICLE_SPIN_STEP;
-        reticle->rotX = (s16)(1024.0f * timeDelta + (float)reticle->rotX);
+        reticle->anim.rotX = (s16)(1024.0f * timeDelta + (float)reticle->anim.rotX);
         break;
     }
 }
@@ -1084,7 +1092,7 @@ void Camera_setTargetReticleOverride(GameObject* target) {
 }
 
 void Camera_setTarget(GameObject* target) {
-    gCamcontrolCamera->targetObj = target;
+    gCamcontrolCamera->overrideTarget = target;
     gCamcontrolCamera->currentTarget = target;
 }
 
@@ -1093,7 +1101,7 @@ GameObject* Camera_getTarget(void) {
 }
 
 GameObject* Camera_getOverrideTarget(void) {
-    return gCamcontrolCamera->targetObj;
+    return gCamcontrolCamera->overrideTarget;
 }
 
 void camcontrol_getRelativePosition(void* targetObj, f32* outX, f32* outY, f32* outZ, f32* outDistanceXZ,
@@ -1145,9 +1153,9 @@ void Camera_moveBy(f32 x, f32 y, f32 z) {
 
 void Camera_overridePos(f32 x, f32 y, f32 z) {
     gCamcontrolCamera->overrideWorldPosPending = 1;
-    gCamcontrolCamera->overrideWorldPos.x = x;
-    gCamcontrolCamera->overrideWorldPos.y = y;
-    gCamcontrolCamera->overrideWorldPos.z = z;
+    gCamcontrolCamera->overrideWorldX = x;
+    gCamcontrolCamera->overrideWorldY = y;
+    gCamcontrolCamera->overrideWorldZ = z;
 }
 
 void Camera_setFocus(void* target, int flags) {
@@ -1382,7 +1390,7 @@ void Camera_update(u8 framesThisStep) {
     focus = gCamcontrolCamera->focusObj;
     if (focus == NULL) {
         gCamcontrolCamera->currentTarget = NULL;
-        gCamcontrolCamera->targetObj = NULL;
+        gCamcontrolCamera->overrideTarget = NULL;
     } else {
         gCamcontrolSavedFocusLocalX = focus->localPosX;
         gCamcontrolSavedFocusLocalY = focus->localPosY;
@@ -1392,9 +1400,9 @@ void Camera_update(u8 framesThisStep) {
         gCamcontrolSavedFocusWorldZ = focus->worldPosZ;
         camcontrol_updateMoveAverage(gCamcontrolCamera, focus);
         if (gCamcontrolCamera->overrideWorldPosPending != 0) {
-            focus->worldPosX = gCamcontrolCamera->overrideWorldPos.x;
-            focus->worldPosY = gCamcontrolCamera->overrideWorldPos.y;
-            focus->worldPosZ = gCamcontrolCamera->overrideWorldPos.z;
+            focus->worldPosX = gCamcontrolCamera->overrideWorldX;
+            focus->worldPosY = gCamcontrolCamera->overrideWorldY;
+            focus->worldPosZ = gCamcontrolCamera->overrideWorldZ;
             Obj_TransformWorldPointToLocal(focus->worldPosX, focus->worldPosY, focus->worldPosZ, &focus->localPosX,
                                            &focus->localPosY, &focus->localPosZ, (GameObject*)focus->parent);
             gCamcontrolCamera->overrideWorldPosPending = 0;
@@ -1404,17 +1412,17 @@ void Camera_update(u8 framesThisStep) {
                                            gCamcontrolCamera->localZ, &gCamcontrolCamera->worldX,
                                            &gCamcontrolCamera->worldY, &gCamcontrolCamera->worldZ,
                                            gCamcontrolCamera->localFrameObj);
-            Obj_TransformLocalPointToWorld(gCamcontrolCamera->savedLocalPos.x, gCamcontrolCamera->savedLocalPos.y,
-                                           gCamcontrolCamera->savedLocalPos.z, &gCamcontrolCamera->probePos.x,
-                                           &gCamcontrolCamera->probePos.y, &gCamcontrolCamera->probePos.z,
+            Obj_TransformLocalPointToWorld(gCamcontrolCamera->prevLocalX, gCamcontrolCamera->prevLocalY,
+                                           gCamcontrolCamera->prevLocalZ, &gCamcontrolCamera->prevWorldX,
+                                           &gCamcontrolCamera->prevWorldY, &gCamcontrolCamera->prevWorldZ,
                                            gCamcontrolCamera->localFrameObj);
             Obj_TransformWorldPointToLocal(gCamcontrolCamera->worldX, gCamcontrolCamera->worldY,
                                            gCamcontrolCamera->worldZ, &gCamcontrolCamera->localX,
                                            &gCamcontrolCamera->localY, &gCamcontrolCamera->localZ,
                                            (GameObject*)focus->parent);
-            Obj_TransformWorldPointToLocal(gCamcontrolCamera->probePos.x, gCamcontrolCamera->probePos.y,
-                                           gCamcontrolCamera->probePos.z, &gCamcontrolCamera->savedLocalPos.x,
-                                           &gCamcontrolCamera->savedLocalPos.y, &gCamcontrolCamera->savedLocalPos.z,
+            Obj_TransformWorldPointToLocal(gCamcontrolCamera->prevWorldX, gCamcontrolCamera->prevWorldY,
+                                           gCamcontrolCamera->prevWorldZ, &gCamcontrolCamera->prevLocalX,
+                                           &gCamcontrolCamera->prevLocalY, &gCamcontrolCamera->prevLocalZ,
                                            (GameObject*)focus->parent);
             gCamcontrolCamera->localFrameObj = focus->parent;
         }
@@ -1432,19 +1440,19 @@ void Camera_update(u8 framesThisStep) {
         }
         camcontrol_applyQueuedAction();
         if (textActive == 0) {
-            if (gCamcontrolCamera->targetObj == NULL) {
+            if (gCamcontrolCamera->overrideTarget == NULL) {
                 target = camcontrol_findBestTarget(gCamcontrolCamera, focus);
                 gCamcontrolCamera->currentTarget = target;
             } else {
-                gCamcontrolCamera->currentTarget = gCamcontrolCamera->targetObj;
+                gCamcontrolCamera->currentTarget = gCamcontrolCamera->overrideTarget;
             }
         }
-        gCamcontrolCamera->savedLocalPos.x = gCamcontrolCamera->localX;
-        gCamcontrolCamera->savedLocalPos.y = gCamcontrolCamera->localY;
-        gCamcontrolCamera->savedLocalPos.z = gCamcontrolCamera->localZ;
-        gCamcontrolCamera->probePos.x = gCamcontrolCamera->worldX;
-        gCamcontrolCamera->probePos.y = gCamcontrolCamera->worldY;
-        gCamcontrolCamera->probePos.z = gCamcontrolCamera->worldZ;
+        gCamcontrolCamera->prevLocalX = gCamcontrolCamera->localX;
+        gCamcontrolCamera->prevLocalY = gCamcontrolCamera->localY;
+        gCamcontrolCamera->prevLocalZ = gCamcontrolCamera->localZ;
+        gCamcontrolCamera->prevWorldX = gCamcontrolCamera->worldX;
+        gCamcontrolCamera->prevWorldY = gCamcontrolCamera->worldY;
+        gCamcontrolCamera->prevWorldZ = gCamcontrolCamera->worldZ;
         gCamcontrolCamera->frameFlags = 0;
         focus->localPosX = gCamcontrolSavedFocusLocalX;
         focus->localPosY = gCamcontrolSavedFocusLocalY;
@@ -1460,21 +1468,21 @@ void Camera_update(u8 framesThisStep) {
 }
 
 void Camera_init(void* focus, f32 x, f32 y, f32 z) {
-    memset(gCamcontrolCamera, 0, sizeof(CamcontrolCameraState));
+    memset(gCamcontrolCamera, 0, sizeof(CameraObject));
     gCamcontrolCamera->localX = x;
     gCamcontrolCamera->localY = y;
     gCamcontrolCamera->localZ = z;
     gCamcontrolCamera->worldX = x;
     gCamcontrolCamera->worldY = y;
     gCamcontrolCamera->worldZ = z;
-    gCamcontrolCamera->savedLocalPos.x = x;
-    gCamcontrolCamera->savedLocalPos.y = y;
-    gCamcontrolCamera->savedLocalPos.z = z;
-    gCamcontrolCamera->probePos.x = x;
-    gCamcontrolCamera->probePos.y = y;
-    gCamcontrolCamera->probePos.z = z;
+    gCamcontrolCamera->prevLocalX = x;
+    gCamcontrolCamera->prevLocalY = y;
+    gCamcontrolCamera->prevLocalZ = z;
+    gCamcontrolCamera->prevWorldX = x;
+    gCamcontrolCamera->prevWorldY = y;
+    gCamcontrolCamera->prevWorldZ = z;
     gCamcontrolCamera->focusObj = focus;
-    gCamcontrolCamera->fov = 60.0f;
+    gCamcontrolCamera->fovY = 60.0f;
     gCamcontrolTargetState = CAMCONTROL_TARGET_RETICLE_STATE_INACTIVE;
 }
 
@@ -1485,7 +1493,7 @@ void Camera_release(void) {
 
 void Camera_initialise(void) {
     gCamcontrolCamera = &gCamcontrolStateStorage.state;
-    memset(gCamcontrolCamera, 0, sizeof(CamcontrolCameraState));
+    memset(gCamcontrolCamera, 0, sizeof(CameraObject));
     voxmaps_initialise();
     gCamcontrolActiveActionId = -1;
     gCamcontrolCurrentHandlerIndex = -1;

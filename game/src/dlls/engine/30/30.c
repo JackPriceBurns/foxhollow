@@ -17,7 +17,7 @@ f32 gEffect5AnimProgressB = 0.3f;
 f32 gEffect5AnimProgressC = 0.1f;
 f32 gEffect5AnimProgressD = 0.3f;
 
-EFFECT_RESOURCE_ADAPTERS(gEffect5Resource, Effect5_initialise, Effect5_spawnObject, Effect5_updateFrameState)
+EFFECT_RESOURCE_ADAPTERS(gEffect5Resource, Effect5_initialise, Effect5_spawnEffect, Effect5_updateFrameState)
 
 EffectResourceDescriptor Effect5_funcs = {
     {
@@ -33,25 +33,27 @@ EffectResourceDescriptor Effect5_funcs = {
     },
 };
 
-int Effect5_spawnObject(void* sourceObj, int effectId, PartFxSpawnParams* spawnParams, u32 spawnFlags, u8 modelId,
-                   s16* extraArgs)
-{
+int Effect5_spawnEffect(GameObject* sourceObj, int effectId, PartFxSpawnParams* spawnParams, u32 spawnFlags,
+                        s8 sourceParam, s16* extraArgs) {
     int spawnResult;
     MatrixTransform es;
     PartFxSpawn cfg;
 
     gEffect5AnimProgressA += 0.001f;
-    if (gEffect5AnimProgressA > 1.0f)
+    if (gEffect5AnimProgressA > 1.0f) {
         gEffect5AnimProgressA = 0.1f;
+    }
     gEffect5AnimProgressB += 0.0003f;
-    if (gEffect5AnimProgressB > 1.0f)
+    if (gEffect5AnimProgressB > 1.0f) {
         gEffect5AnimProgressB = 0.3f;
-    if (sourceObj == 0)
+    }
+    if (sourceObj == 0) {
         return -1;
-    if ((spawnFlags & PROJGFX_SPAWN_FLAG_USE_ATTACHED_SOURCE) != 0)
-    {
-        if (spawnParams == 0)
+    }
+    if ((spawnFlags & PROJGFX_SPAWN_FLAG_USE_ATTACHED_SOURCE) != 0) {
+        if (spawnParams == 0) {
             return -1;
+        }
         cfg.sourcePosX = spawnParams->posX;
         cfg.sourcePosY = spawnParams->posY;
         cfg.sourcePosZ = spawnParams->posZ;
@@ -59,7 +61,7 @@ int Effect5_spawnObject(void* sourceObj, int effectId, PartFxSpawnParams* spawnP
         cfg.sourceVecZ = spawnParams->rotZ;
         cfg.sourceVecY = spawnParams->rotY;
         cfg.sourceVecX = spawnParams->rotX;
-        cfg.modelIdByte = modelId;
+        cfg.sourceParam = sourceParam;
     }
     cfg.behaviorFlags = 0;
     cfg.renderFlags = 0;
@@ -73,7 +75,7 @@ int Effect5_spawnObject(void* sourceObj, int effectId, PartFxSpawnParams* spawnP
     cfg.velocityZ = 0.0f;
     cfg.scale = 0.0f;
     cfg.lifetimeFrames = 0;
-    cfg.quadVertex3Pad06 = -1;
+    cfg.impactEffectId = -1;
     cfg.initialAlpha = 0xff;
     cfg.linkGroup = 0;
     cfg.textureId = 0;
@@ -84,8 +86,7 @@ int Effect5_spawnObject(void* sourceObj, int effectId, PartFxSpawnParams* spawnP
     cfg.overrideColor1 = 0xffff;
     cfg.overrideColor2 = 0xffff;
     cfg.textureSetupFlags = 0;
-    switch (effectId)
-    {
+    switch (effectId) {
     case 0xc8:
         cfg.startPosX = (f32)(s32)randomGetRange(-6, 6);
         cfg.startPosY = (f32)(s32)randomGetRange(-6, 6);
@@ -96,9 +97,10 @@ int Effect5_spawnObject(void* sourceObj, int effectId, PartFxSpawnParams* spawnP
         cfg.behaviorFlags = 0x100111;
         cfg.textureId = 0xc10;
         break;
-    case 0xca:
-        if (spawnParams == 0)
+    case PARTFX_DIG_DEBRIS:
+        if (spawnParams == 0) {
             return 0;
+        }
         cfg.velocityX = 0.01f * (f32)(s32)randomGetRange(-0x14, 0x14);
         cfg.velocityY = 0.01f * (f32)(s32)randomGetRange(0xa, 0x14);
         cfg.velocityZ = 0.02f * (f32)(s32)randomGetRange(0x14, 0x1e);
@@ -108,7 +110,7 @@ int Effect5_spawnObject(void* sourceObj, int effectId, PartFxSpawnParams* spawnP
         es.scale = 1.0f;
         es.rotZ = 0;
         es.rotY = 0;
-        es.rotX = spawnParams->rotX;
+        es.rotX = spawnParams->dig.yaw;
         vecRotateZXY(&es.rotX, &cfg.velocityX);
         cfg.scale = 0.002f * (f32)(s32)randomGetRange(4, 8);
         cfg.lifetimeFrames = 0x46;
@@ -116,27 +118,21 @@ int Effect5_spawnObject(void* sourceObj, int effectId, PartFxSpawnParams* spawnP
         cfg.linkGroup = 0;
         cfg.behaviorFlags = 0x180108;
         cfg.renderFlags = 0x5000000;
-        if (spawnParams->unk4 == 0)
-        {
+        if (spawnParams->dig.variant == 0) {
             cfg.textureId = 0x2b;
-        }
-        else if (spawnParams->unk4 == 1)
-        {
+        } else if (spawnParams->dig.variant == 1) {
             cfg.textureId = 0x1a1;
-        }
-        else if (spawnParams->unk4 == 2)
-        {
+        } else if (spawnParams->dig.variant == 2) {
             cfg.textureId = 0xc10;
-            cfg.renderFlags = cfg.renderFlags | 0x800;
-        }
-        else
-        {
+            cfg.renderFlags |= 0x800;
+        } else {
             cfg.textureId = 0x2b;
         }
         break;
-    case 0xcb:
-        if (spawnParams == 0)
+    case PARTFX_DIG_DUST:
+        if (spawnParams == 0) {
             return 0;
+        }
         cfg.velocityX = 0.025f * (f32)(s32)randomGetRange(-0x14, 0x14);
         cfg.velocityY = 0.045f * (f32)(s32)randomGetRange(0xa, 0x14);
         cfg.velocityZ = 0.025f * (f32)(s32)randomGetRange(0x14, 0x1e);
@@ -146,7 +142,7 @@ int Effect5_spawnObject(void* sourceObj, int effectId, PartFxSpawnParams* spawnP
         es.scale = 1.0f;
         es.rotZ = 0;
         es.rotY = 0;
-        es.rotX = spawnParams->rotX;
+        es.rotX = spawnParams->dig.yaw;
         vecRotateZXY(&es.rotX, &cfg.velocityX);
         cfg.scale = 0.0001f * (f32)(s32)randomGetRange(4, 8);
         cfg.lifetimeFrames = 0x46;
@@ -154,21 +150,14 @@ int Effect5_spawnObject(void* sourceObj, int effectId, PartFxSpawnParams* spawnP
         cfg.linkGroup = 0;
         cfg.behaviorFlags = 0x1080100;
         cfg.renderFlags = 0x5000000;
-        if (spawnParams->unk4 == 0)
-        {
+        if (spawnParams->dig.variant == 0) {
             cfg.textureId = 0x2b;
-        }
-        else if (spawnParams->unk4 == 1)
-        {
+        } else if (spawnParams->dig.variant == 1) {
             cfg.textureId = 0x1a1;
-        }
-        else if (spawnParams->unk4 == 2)
-        {
+        } else if (spawnParams->dig.variant == 2) {
             cfg.textureId = 0xc10;
-            cfg.renderFlags = cfg.renderFlags | 0x800;
-        }
-        else
-        {
+            cfg.renderFlags |= 0x800;
+        } else {
             cfg.textureId = 0x2b;
         }
         break;
@@ -272,7 +261,7 @@ int Effect5_spawnObject(void* sourceObj, int effectId, PartFxSpawnParams* spawnP
         break;
     case 0xd5:
         cfg.scale = 0.004f;
-        cfg.quadVertex3Pad06 = 0xd6;
+        cfg.impactEffectId = 0xd6;
         cfg.lifetimeFrames = 0x64;
         cfg.initialAlpha = 0xff;
         cfg.behaviorFlags = 0x80000;
@@ -299,24 +288,20 @@ int Effect5_spawnObject(void* sourceObj, int effectId, PartFxSpawnParams* spawnP
     default:
         return -1;
     }
-    cfg.behaviorFlags = cfg.behaviorFlags | spawnFlags;
-    if (((cfg.behaviorFlags & 1) != 0) && ((cfg.behaviorFlags & 2) != 0))
-        cfg.behaviorFlags ^= 2LL;
-    if ((cfg.behaviorFlags & 1) != 0)
-    {
-        if ((spawnFlags & PROJGFX_SPAWN_FLAG_USE_ATTACHED_SOURCE) != 0)
-        {
-            cfg.startPosX = cfg.startPosX + cfg.sourcePosX;
-            cfg.startPosY = cfg.startPosY + cfg.sourcePosY;
-            cfg.startPosZ = cfg.startPosZ + cfg.sourcePosZ;
-        }
-        else
-        {
-            if (cfg.attachedSource != 0)
-            {
-                cfg.startPosX = cfg.startPosX + ((GameObject*)cfg.attachedSource)->anim.worldPosX;
-                cfg.startPosY = cfg.startPosY + ((GameObject*)cfg.attachedSource)->anim.worldPosY;
-                cfg.startPosZ = cfg.startPosZ + ((GameObject*)cfg.attachedSource)->anim.worldPosZ;
+    cfg.behaviorFlags |= spawnFlags;
+    if (((cfg.behaviorFlags & 1) != 0) && ((cfg.behaviorFlags & 2) != 0)) {
+        cfg.behaviorFlags ^= 2;
+    }
+    if ((cfg.behaviorFlags & 1) != 0) {
+        if ((spawnFlags & PROJGFX_SPAWN_FLAG_USE_ATTACHED_SOURCE) != 0) {
+            cfg.startPosX += cfg.sourcePosX;
+            cfg.startPosY += cfg.sourcePosY;
+            cfg.startPosZ += cfg.sourcePosZ;
+        } else {
+            if (cfg.attachedSource != 0) {
+                cfg.startPosX = cfg.startPosX + cfg.attachedSource->anim.worldPosX;
+                cfg.startPosY = cfg.startPosY + cfg.attachedSource->anim.worldPosY;
+                cfg.startPosZ = cfg.startPosZ + cfg.attachedSource->anim.worldPosZ;
             }
         }
     }
@@ -324,44 +309,36 @@ int Effect5_spawnObject(void* sourceObj, int effectId, PartFxSpawnParams* spawnP
     return spawnResult;
 }
 
-void Effect5_updateFrameState(void)
-{
+void Effect5_updateFrameState(void) {
     f32 sum;
     f32 step;
     sum = gEffect5AnimProgressC + (step = 0.001f * timeDelta);
     gEffect5AnimProgressC = sum;
-    if (sum > 1.0f)
-    {
+    if (sum > 1.0f) {
         gEffect5AnimProgressC = 0.1f;
     }
     sum = gEffect5AnimProgressD + step;
     gEffect5AnimProgressD = sum;
-    if (sum > 1.0f)
-    {
+    if (sum > 1.0f) {
         gEffect5AnimProgressD = 0.3f;
     }
     gEffect5SinPhaseA = gEffect5SinPhaseA + framesThisStep * 0x64;
-    if (gEffect5SinPhaseA > 0x7fff)
-    {
+    if (gEffect5SinPhaseA > 0x7fff) {
         gEffect5SinPhaseA = 0;
     }
     gEffect5SinValueA = mathSinf(3.14159274f * (f32)(s16)gEffect5SinPhaseA / 32768.0f);
     gEffect5SinPhaseB = gEffect5SinPhaseB + framesThisStep * 0x32;
-    if (gEffect5SinPhaseB > 0x7fff)
-    {
+    if (gEffect5SinPhaseB > 0x7fff) {
         gEffect5SinPhaseB = 0;
     }
     gEffect5SinValueB = mathSinf(3.14159274f * (f32)(s16)gEffect5SinPhaseB / 32768.0f);
 }
 
-void Effect5_func03_nop(void)
-{
+void Effect5_func03_nop(void) {
 }
 
-void Effect5_release(void)
-{
+void Effect5_release(void) {
 }
 
-void Effect5_initialise(void)
-{
+void Effect5_initialise(void) {
 }

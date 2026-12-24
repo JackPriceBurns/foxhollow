@@ -4,6 +4,7 @@
 #include "main/dll/modgfx_interface.h"
 #include "main/dll/partfx_interface.h"
 #include "main/frame_timing.h"
+#include "main/gamebit_ids.h"
 #include "main/gamebits.h"
 #include "main/objhits.h"
 #include "main/resource.h"
@@ -56,8 +57,8 @@ int VFPDragHead_getObjectTypeId(void)
 
 void VFPDragHead_free(GameObject* obj)
 {
-    (*gExpgfxInterface)->freeSource2((uintptr_t)obj);
-    (*gModgfxInterface)->freeSourceEffects((void*)obj);
+    (*gExpgfxInterface)->freeSource2(obj);
+    (*gModgfxInterface)->freeSourceEffects(obj);
     if (gVfpDragHeadResource != NULL)
     {
         Resource_Release(gVfpDragHeadResource);
@@ -90,7 +91,7 @@ void VFPDragHead_update(GameObject* obj)
             return;
         if (randomGetRange(0, 2) != 0)
             return;
-        (*gPartfxInterface)->spawnObject(obj, VFPDRAGHEAD_PARTFX_IDLE, NULL, 4, -1, NULL);
+        (*gPartfxInterface)->spawnEffect(obj, VFPDRAGHEAD_PARTFX_IDLE, NULL, 4, -1, NULL);
     }
     else if (obj->anim.romDefNo == 0x3c5)
     {
@@ -110,7 +111,7 @@ void VFPDragHead_update(GameObject* obj)
     {
         self2 = obj->extra;
         gVfpDragHeadSpawnTimer -= (s16)timeDelta;
-        if (mainGetBit(0x522) != 0)
+        if (mainGetBit(GAMEBIT_VFP_DragHeadSpawnBlocked) != 0)
             return;
         if (gVfpDragHeadSpawnTimer > 0xc8)
             return;
@@ -118,18 +119,18 @@ void VFPDragHead_update(GameObject* obj)
             return;
         if (randomGetRange(0, 2) != 0)
             return;
-        (*gPartfxInterface)->spawnObject(obj, VFPDRAGHEAD_PARTFX_IDLE, NULL, 4, -1, NULL);
+        (*gPartfxInterface)->spawnEffect(obj, VFPDRAGHEAD_PARTFX_IDLE, NULL, 4, -1, NULL);
     }
     else if (state == 1)
     {
         self2 = obj->extra;
         if (mainGetBit(self2->gameBitA) != 0)
         {
-            (*gPartfxInterface)->spawnObject(obj, VFPDRAGHEAD_PARTFX_BREATH, NULL, 4, -1, NULL);
-            (*gPartfxInterface)->spawnObject(obj, VFPDRAGHEAD_PARTFX_BREATH, NULL, 4, -1, NULL);
+            (*gPartfxInterface)->spawnEffect(obj, VFPDRAGHEAD_PARTFX_BREATH, NULL, 4, -1, NULL);
+            (*gPartfxInterface)->spawnEffect(obj, VFPDRAGHEAD_PARTFX_BREATH, NULL, 4, -1, NULL);
             if (randomGetRange(0, 1) != 0)
             {
-                (*gPartfxInterface)->spawnObject(obj, VFPDRAGHEAD_PARTFX_IDLE, NULL, 4, -1, NULL);
+                (*gPartfxInterface)->spawnEffect(obj, VFPDRAGHEAD_PARTFX_IDLE, NULL, 4, -1, NULL);
             }
         }
         if ((s16)ObjHits_GetPriorityHit(obj, 0, 0, 0) != 0)
@@ -142,16 +143,13 @@ void VFPDragHead_update(GameObject* obj)
 void VFPDragHead_init(GameObject* obj, VfpDragHeadPlacement* data)
 {
     VfpDragHeadPlacement* def = data;
-    VfpDragHeadState* state = (obj)->extra;
-    if ((obj)->anim.romDefNo == 0x3c5)
-    {
+    VfpDragHeadState* state = obj->extra;
+    if (obj->anim.romDefNo == 0x3c5) {
         state->despawnTimer = 0x78;
-        (obj)->anim.rootMotionScale = (obj)->anim.modelInstance->rootMotionScaleBase / 2.0f;
+        obj->anim.rootMotionScale = obj->anim.modelInstance->rootMotionScaleBase / 2.0f;
         ObjHits_SetHitVolumeSlot(&obj->anim, VFPDRAGHEAD_HIT_VOLUME_SLOT, 1, 0);
-    }
-    else
-    {
-        (obj)->anim.rotX = (((s32)def->rotXByte) << 8);
+    } else {
+        obj->anim.rotX = (((s32)def->rotXByte) << 8);
     }
     state->gameBitA = ObjAnim_ReadPlacementS16(&obj->anim, &(def->gameBitA));
     state->gameBitB = ObjAnim_ReadPlacementS16(&obj->anim, &(def->gameBitB));
@@ -159,9 +157,9 @@ void VFPDragHead_init(GameObject* obj, VfpDragHeadPlacement* data)
     state->headIndex = ObjAnim_ReadPlacementS16(&obj->anim, &(def->headIndex));
     if (def->variant == 1)
     {
-        (obj)->anim.rootMotionScale = (obj)->anim.modelInstance->rootMotionScaleBase / 2.0f;
+        obj->anim.rootMotionScale = obj->anim.modelInstance->rootMotionScaleBase / 2.0f;
     }
-    (obj)->objectFlags |= (OBJECT_OBJFLAG_HIDDEN | OBJECT_OBJFLAG_HITDETECT_DISABLED);
+    obj->objectFlags |= (OBJECT_OBJFLAG_HIDDEN | OBJECT_OBJFLAG_HITDETECT_DISABLED);
     gVfpDragHeadResource = Resource_Acquire(VFPDRAGHEAD_RESOURCE_ID, 1);
 }
 

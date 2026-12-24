@@ -1,4 +1,6 @@
+#include "main/track_line.h"
 #include "main/map_block.h"
+#include "main/track_dolphin_map.h"
 #include "main/texture.h"
 #include "track/intersect_depth_state.h"
 #include "track/intersect_depth_read.h"
@@ -49,21 +51,17 @@
 #include "main/newshadows.h"
 #include "main/sky.h"
 #include "main/newshadows_texture.h"
-#include "main/acosf.h"
+#include "MSL_C/PPCEABI/bare/H/inverse_trig.h"
 #include "main/tex_dolphin.h"
 #include "string.h"
 
 typedef struct MapDynamicSlot MapDynamicSlot;
-typedef struct TrackTriangle TrackTriangle;
-typedef struct IntersectLine IntersectLine;
 
 TrackTriangle* gTrackTriangleBufferEnd;
 s16 gTrackTriangleCount;
 u8 gActiveTrackBlockCount;
 TrackGroundHit* gTrackGroundHitWriteCursor;
 TrackGroundHit** gTrackGroundHitPtrs;
-TrackGroundHit gTrackGroundHits[0x23];
-TrackGroundHit* gTrackGroundHitPointerStorage[0x23];
 s8 gTrackGroundHitCount;
 s16 gIntersectLineCount;
 s16 gIntersectPointCount;
@@ -75,35 +73,14 @@ u8 mapBlockFlag;
 u8 gIntersectRebuildCooldown;
 u8 gTrackSweepHitCount;
 MapDynamicSlot* gMapDynamicSlots;
-u8 lbl_803DCF44;
-s16* lbl_803DCF40;
+u8 gIntersectLineTableReady;
+s16* gIntersectLineSortOrderBuffer;
 s16* gIntersectLineIndexTable;
 f32* gIntersectPoints;
 IntersectLine* gIntersectLinePool;
 TrackTriangle* gTrackTriangleBuffer;
 
-f32 lbl_803DB660 = 0.01f;
-
-/* TrackTriangle -- the 0x4c-byte collision triangle record packed into
- * gTrackTriangleBuffer.  Plane and edge-plane normals are prebaked f32;
- * vertex coordinates are stored as s16 triplets grouped by axis
- * (x0 x1 x2 / y0 y1 y2 / z0 z1 z2), which the hit-detect code reads both
- * by field and as an s16 index off the record base. */
-struct TrackTriangle {
-    f32 planeD;     /* 0x00 plane equation constant */
-    f32 planeN[3];  /* 0x04 plane normal xyz */
-    s16 vx[3];      /* 0x10 vertex x coords */
-    s16 vy[3];      /* 0x16 vertex y coords */
-    s16 vz[3];      /* 0x1c vertex z coords */
-    u8 pad22[2];    /* 0x22 */
-    f32 edgeN0[3];  /* 0x24 edge 0 outward normal */
-    f32 edgeN1[3];  /* 0x30 edge 1 outward normal */
-    f32 edgeN2[3];  /* 0x3c edge 2 outward normal */
-    u8 surfaceType; /* 0x48 copied into intersect-line records */
-    s8 flags;       /* 0x49 0x10 = disabled, 0x4 = force */
-    u8 minMaxY;     /* 0x4a lo/hi nibble: s16 index (base 0xb) of min/max height */
-    u8 edgeOutBits; /* 0x4b per-edge outside bits from last query */
-};
+f32 gTrackCollisionEpsilon = 0.01f;
 
 struct MapDynamicSlot {
     GameObject* owner;
@@ -119,21 +96,6 @@ STATIC_ASSERT(offsetof(MapDynamicSlot, cachedLocalEnd) == 0x08);
 STATIC_ASSERT(offsetof(MapDynamicSlot, cooldown) == 0x14);
 STATIC_ASSERT(offsetof(MapDynamicSlot, querySlot) == 0x15);
 
-/* IntersectLine -- 0x10-byte water/track intersection line record built into
- * the scratch pool at gIntersectLinePool (cap 0x5dc) and later compacted into the
- * owning object's sorted table.  kind's low 6 bits are the sort/group key;
- * a kind of 0x14 marks a consumed scratch entry. */
-typedef struct IntersectLine {
-    u8 end0;     /* 0x0 per-endpoint byte from the source segment */
-    u8 end1;     /* 0x1 */
-    u8 flags;    /* 0x2 bit 0x10 is toggled on import */
-    s8 kind;     /* 0x3 low 6 bits group key; 0x14 = consumed */
-    s16 pt[2];   /* 0x4 indices into the shared point pool */
-    s16 adj[2];  /* 0x8 neighbour line ids sharing pt[0]/pt[1] */
-    s16 param;   /* 0xc s16 payload from the source segment */
-    u8 pad0E[2]; /* 0xe */
-} IntersectLine;
-
 /* When flag 0x80 is set, the two endpoint bytes are one signed big-endian
  * height. The original PowerPC code could read them through an s16 pointer;
  * native little-endian builds must assemble the value explicitly. */
@@ -141,28 +103,32 @@ static inline s16 trackReadSharedLineHeight(const void* record) {
     return fhReadBES16(record);
 }
 
-#define MAP_DYNAMIC_SLOT_COUNT 64
+#define MAP_DYNAMIC_SLOT_COUNT    64
+#define TRACK_TRIANGLE_CAPACITY   1200
+#define INTERSECT_LINE_CAPACITY   1500
+#define INTERSECT_POINT_CAPACITY  1700
+#define TRACK_GROUND_HIT_CAPACITY 35
 
-TrackTriangle* trackBuildBlockTriangles(TrackTriangle* cur, int x0, int y0, int z0, int x1, int y1, int z1, int flags,
-                                        u8 doEdges);
+TrackTriangle* trackBuildBlockTriangles(TrackTriangle* base, int x0, int y0, int z0, int x1, int y1, int z1, int a,
+                                        int b);
 TrackTriangle* trackBuildModelTriangles(TrackTriangle* cur, TrackBlockDescriptor* desc, ModelFileHeader** model,
                                         f32 scale, f32 x0, f32 y0, f32 z0, f32 x1, f32 y1, f32 z1, u8 flags);
-int trackGetIntersect2(int mode, void* tri1, void* tri2, f32* startPos, f32* endPos, int count, void* slots,
-                       int flagsArg);
-int trackSweepCircleAgainstLines(f32* startPos, f32* endPos, f32 radius, int flags, TrackBBoxHit* hit,
+int trackGetIntersect2(int mode, void* tri1, void* tri2, Vec* startPos, Vec* endPos, int count,
+                       TrackHitResults* results, int flagsArg);
+int trackSweepCircleAgainstLines(f32* startPos, f32* endPos, f32 radius, int flags, TrackLineIntersectResult* hit,
                                  GameObject* target, s8 lineMask, s8 segment, s8 yTolerance, GameObject* sourceObj);
 
 extern u8 gTrackGridOrigin[0x104];
 
 TrackBlockDescriptor gTrackBlockDescriptors[20];
 
-u32 trackGetPackedSurfaceType(int* obj);
-
 int insertPoint(int val, s16* arr, f32 x, f32 y, f32 z);
 
 char sTrackNoFreeLastLineError[] = "NO FREE LAST LINE\n";
 
-u16 gIntersectSegmentTypeTable[0x212];
+u16 gIntersectSegmentTypeTable[40];
+TrackGroundHit* gTrackGroundHitOrder[TRACK_GROUND_HIT_CAPACITY];
+TrackGroundHit gTrackGroundHits[TRACK_GROUND_HIT_CAPACITY];
 
 char sTrackIntersectFuncOverflowFormat[] = "trackIntersect: FUNC OVERFLOW %d\n";
 
@@ -213,7 +179,7 @@ void Obj_SetParent(GameObject* obj, GameObject* newParent, int updateLocalTransf
         Obj_BuildTransformMatrices(newParent);
     }
 
-    if (obj->anim.classId == 1) {
+    if (obj->anim.classId == OBJECT_CLASS_PLAYER) {
         playerReparentPreservingWorldTransform(obj, newParent);
         return;
     }
@@ -246,7 +212,7 @@ void Obj_SetParent(GameObject* obj, GameObject* newParent, int updateLocalTransf
                                            obj->anim.parent);
             Obj_TransformWorldVectorToLocal(dirX, 0.0f, dirZ, &obj->anim.velocityX, (f32*)dirBuf, &obj->anim.velocityZ,
                                             obj->anim.parent);
-            yawSum = yawSum - ((GameObject*)obj->anim.parent)->anim.rotX;
+            yawSum -= ((GameObject*)obj->anim.parent)->anim.rotX;
             if (yawSum > 0x8000) {
                 yawSum -= 0xffff;
             }
@@ -278,14 +244,11 @@ void Obj_SetParent(GameObject* obj, GameObject* newParent, int updateLocalTransf
 }
 
 int trackSweepCircleAgainstPoint(f32* x, f32* z, f32 centerX, f32 centerZ, f32 radius, s8 resolveCollision);
-int trackResolveSurfacePenetration(f32* a, f32* b, f32* c, f32* p, f32 f1p, f32 y, u8 type);
-int trackSweepSphereAgainstEdge(const f32* edgeStart, const f32* edgeDirection, f32 edgeLength, f32 radius,
-                                f32 radiusSq, f32* rayOrig, f32* rayDir, f32 maxd, f32* out29, f32* outNrm, f32 maxStep,
-                                f32* outDist, f32 epsArg);
-void* trackGetBlockDescriptors(u32* outVal);
+int trackResolveSurfacePenetration(const f32* startPosition, f32* position, const f32* contactPosition,
+                                   const f32* plane, f32 radiusDistance, f32 clearance, u8 responseMode);
 
 int trackSweepCircleAgainstPoint(f32* x, f32* z, f32 centerX, f32 centerZ, f32 radius, s8 resolveCollision) {
-    f32 startDeltaZ, startDeltaX, timeA, startDistanceSq, startX, startZ, moveX, moveZ, quadraticB, negB;
+    f32 startDeltaZ, startDeltaX, timeA, startDeltaXSq, startX, startZ, moveX, moveZ, quadraticB, negB;
     f32 separation, sqrtDiscriminant, denominator, separationX, timeB, hitTime, hitX, hitZ;
     f32 separationZ, planeOffset, normalX, penetration, discriminant, quadraticC, normalZ;
     f32 motionLengthSq, fourMotionLengthSq;
@@ -296,14 +259,14 @@ int trackSweepCircleAgainstPoint(f32* x, f32* z, f32 centerX, f32 centerZ, f32 r
 
     startX = x[0];
     startDeltaX = startX - centerX;
-    startDistanceSq = startDeltaX * startDeltaX;
+    startDeltaXSq = startDeltaX;
+    startDeltaXSq *= startDeltaXSq;
     startZ = z[0];
     startDeltaZ = startZ - centerZ;
     {
         f32 deltaZSq = startDeltaZ * startDeltaZ;
-        startDistanceSq = startDistanceSq + deltaZSq;
+        quadraticC = (startDeltaXSq + deltaZSq) - radius * radius;
     }
-    quadraticC = startDistanceSq - radius * radius;
     if (quadraticC < 0.0f) {
         if (resolveCollision != 0) {
             x[1] = startX + gTrackResolvePushX;
@@ -324,7 +287,7 @@ int trackSweepCircleAgainstPoint(f32* x, f32* z, f32 centerX, f32 centerZ, f32 r
             negB = -quadraticB;
             timeA = negB + sqrtDiscriminant;
             denominator = 2.0f * motionLengthSq;
-            timeA = timeA / denominator;
+            timeA /= denominator;
             timeB = (negB - sqrtDiscriminant) / denominator;
             if (timeA < 0.0f) {
                 timeA = 10.0f;
@@ -335,8 +298,8 @@ int trackSweepCircleAgainstPoint(f32* x, f32* z, f32 centerX, f32 centerZ, f32 r
             if (timeB < timeA) {
                 timeA = timeB;
             }
-            hitTime = timeA;
-            if (hitTime >= 0.0f && hitTime <= 1.0f) {
+            if (timeA >= 0.0f && timeA <= 1.0f) {
+                hitTime = timeA;
                 gIntersectSweepHitTime = hitTime;
                 if (resolveCollision != 0) {
                     hitX = hitTime * moveX + x[0];
@@ -347,10 +310,9 @@ int trackSweepCircleAgainstPoint(f32* x, f32* z, f32 centerX, f32 centerZ, f32 r
                     penetration = planeOffset + (normalX * x[1] + normalZ * z[1]);
                     x[1] = x[1] - penetration * normalX;
                     z[1] = z[1] - penetration * normalZ;
-                    separation = 0.1f;
-                    separationX = separation * normalX;
-                    separationZ = separation * normalZ;
-                    while (planeOffset + (x[1] * normalX + z[1] * normalZ) < separation) {
+                    separationX = 0.1f * normalX;
+                    separationZ = 0.1f * normalZ;
+                    while (planeOffset + (x[1] * normalX + z[1] * normalZ) < 0.1f) {
                         x[1] += separationX;
                         z[1] += separationZ;
                     }
@@ -376,9 +338,8 @@ void trackInvalidateDynamicSlotsForObject(GameObject* target) {
  * a refresh has been requested. */
 /* trackSweepCircleAgainstLines -- sweep a 2D segment (with radius) against the intersection
  * line table, sliding/clipping the end point; fills *hit with the last hit. */
-int trackSweepCircleAgainstLines(f32* startPos, f32* endPos, f32 radius, int flags, TrackBBoxHit* hit,
+int trackSweepCircleAgainstLines(f32* startPos, f32* endPos, f32 radius, int flags, TrackLineIntersectResult* hit,
                                  GameObject* target, s8 lineMask, s8 segment, s8 yTolerance, GameObject* sourceObj) {
-    f32 margin = 200.0f;
     f32 fracs[5];
     f32 dists[5];
     f32 lb[4], la[4], ld[4];
@@ -393,8 +354,8 @@ int trackSweepCircleAgainstLines(f32* startPos, f32* endPos, f32 radius, int fla
     int count;
     int end;
     s16* lineIdx;
-    u8* vt;
-    u8* vp;
+    IntersectLine* lines;
+    Vec* points;
     s8 lineType;
     s8 flag1;
     s8 flag2;
@@ -404,17 +365,17 @@ int trackSweepCircleAgainstLines(f32* startPos, f32* endPos, f32 radius, int fla
 
     if (target != NULL) {
         if (segment != -1) {
-            u8* tbl = target->anim.modelInstance->intersectionSegmentRanges;
-            start = tbl[segment * 2];
-            end = tbl[segment * 2 + 1];
+            TrackModelLineRange* ranges = target->anim.modelInstance->intersectionSegmentRanges;
+            start = ranges[segment].first;
+            end = ranges[segment].end;
         } else {
             start = 0;
             end = target->anim.modelInstance->modLineCount;
         }
         lineIdx = NULL;
-        vt = target->anim.modelInstance->intersectionLines;
-        vp = (u8*)target->anim.modelInstance->intersectionPoints;
-        if (target->objectFlags & 0x100) {
+        lines = (IntersectLine*)target->anim.modelInstance->intersectionLines;
+        points = (Vec*)target->anim.modelInstance->intersectionPoints;
+        if (target->objectFlags & OBJECT_OBJFLAG_INTERSECTION_LINES_DISABLED) {
             end = 0;
         }
     } else {
@@ -427,8 +388,8 @@ int trackSweepCircleAgainstLines(f32* startPos, f32* endPos, f32 radius, int fla
             end = gIntersectLineCount;
         }
         lineIdx = gIntersectLineIndexTable;
-        vt = (u8*)gIntersectLinePool;
-        vp = (u8*)gIntersectPoints;
+        lines = gIntersectLinePool;
+        points = (Vec*)gIntersectPoints;
     }
 
     flag1 = !(flags & 1);
@@ -458,14 +419,14 @@ int trackSweepCircleAgainstLines(f32* startPos, f32* endPos, f32 radius, int fla
         minZ = posZ[1];
         maxZ = posZ[0];
     }
-    minX = minX - radius;
-    maxX = maxX + radius;
-    minZ = minZ - radius;
-    maxZ = maxZ + radius;
-    minX = minX - margin;
-    maxX = maxX + margin;
-    minZ = minZ - margin;
-    maxZ = maxZ + margin;
+    minX -= radius;
+    maxX += radius;
+    minZ -= radius;
+    maxZ += radius;
+    minX -= 200.0f;
+    maxX += 200.0f;
+    minZ -= 200.0f;
+    maxZ += 200.0f;
 
     count = 0;
     found = 1;
@@ -473,28 +434,28 @@ int trackSweepCircleAgainstLines(f32* startPos, f32* endPos, f32 radius, int fla
     while (found) {
         found = 0;
         for (i = start; i < end; i++) {
-            u8* rec;
+            IntersectLine* rec;
             int i0, i1;
             s8 lineFlags, kind;
-            f32 *va, *vb;
+            Vec *va, *vb;
             f32 ha, ylo, hb, yhi;
 
             dist = -1.0f;
-            if (lineIdx != 0) {
-                rec = vt + lineIdx[i] * 0x10;
+            if (lineIdx != NULL) {
+                rec = &lines[lineIdx[i]];
             } else {
-                rec = vt + i * 0x10;
+                rec = &lines[i];
             }
-            lineFlags = *(s8*)&((IntersectLine*)rec)->flags;
+            lineFlags = *(s8*)&rec->flags;
             if ((lineMask & ~lineFlags) == 0) {
                 continue;
             }
-            kind = ((IntersectLine*)rec)->kind;
+            kind = rec->kind;
             if (kind & 0x40) {
                 continue;
             }
-            i0 = ((IntersectLine*)rec)->pt[0];
-            i1 = ((IntersectLine*)rec)->pt[1];
+            i0 = rec->pt[0];
+            i1 = rec->pt[1];
             if (kind & 0x80) {
                 if (flag4 != 0) {
                     continue;
@@ -506,14 +467,14 @@ int trackSweepCircleAgainstLines(f32* startPos, f32* endPos, f32 radius, int fla
             if (flag2 != 0) {
                 lineType = 1;
             }
-            va = (f32*)(vp + i0 * 0xc);
-            ax2 = va[0];
-            ay2 = va[1];
-            az2 = va[2];
-            vb = (f32*)(vp + i1 * 0xc);
-            bx2 = vb[0];
-            by2 = vb[1];
-            bz2 = vb[2];
+            va = &points[i0];
+            ax2 = va->x;
+            ay2 = va->y;
+            az2 = va->z;
+            vb = &points[i1];
+            bx2 = vb->x;
+            by2 = vb->y;
+            bz2 = vb->z;
             if (ax2 < minX && bx2 < minX) {
                 continue;
             }
@@ -531,22 +492,19 @@ int trackSweepCircleAgainstLines(f32* startPos, f32* endPos, f32 radius, int fla
             if (by2 < ay2) {
                 ylo = by2;
             }
-            ylo = ylo - (f32)yTolerance;
+            ylo -= (f32)yTolerance;
             if (lineFlags & 0x80) {
-                ha = (f32)trackReadSharedLineHeight(rec);
+                ha = trackReadSharedLineHeight(&rec->end0);
                 hb = ha;
             } else {
-                ha = (f32)(s8)rec[0];
-                hb = (f32)(s8)rec[1];
+                ha = (s8)rec->end0;
+                hb = (s8)rec->end1;
             }
-            {
-                f32 ta = ay2 + ha;
-                yhi = ta;
-                if (by2 + hb > ta) {
-                    yhi = by2 + hb;
-                }
+            yhi = ay2 + ha;
+            if (by2 + hb > yhi) {
+                yhi = by2 + hb;
             }
-            yhi = yhi + (f32)yTolerance;
+            yhi += (f32)yTolerance;
             if (startPos[1] < ylo) {
                 continue;
             }
@@ -563,8 +521,8 @@ int trackSweepCircleAgainstLines(f32* startPos, f32* endPos, f32 radius, int fla
                 }
                 len = sqrtf(dd);
             }
-            dx = dx / len;
-            dz = dz / len;
+            dx /= len;
+            dz /= len;
             lb[0] = dx;
             la[0] = dz;
             ld[0] = -(dx * ax2 + dz * az2);
@@ -639,8 +597,8 @@ int trackSweepCircleAgainstLines(f32* startPos, f32* endPos, f32 radius, int fla
                         found = trackSweepCircleAgainstPoint(posX, posZ, bx2, bz2, radius, lineType);
                         dist = 1.0f;
                     } else if (lineType != 0) {
-                        posX[1] = posX[1] + gTrackResolvePushX;
-                        posZ[1] = posZ[1] + gTrackResolvePushZ;
+                        posX[1] += gTrackResolvePushX;
+                        posZ[1] += gTrackResolvePushZ;
                     }
                 } else if (mx & 0xc) {
                     if (ma & 1) {
@@ -684,9 +642,9 @@ int trackSweepCircleAgainstLines(f32* startPos, f32* endPos, f32 radius, int fla
                                     posX[1] -= t1 * lb[3];
                                     posZ[1] -= t1 * la[3];
                                     j = 0;
-                                    while (ld[3] + (posX[1] * lb[3] + posZ[1] * la[3]) < lbl_803DB660) {
-                                        posX[1] += lbl_803DB660 * lb[3];
-                                        posZ[1] += lbl_803DB660 * la[3];
+                                    while (ld[3] + (posX[1] * lb[3] + posZ[1] * la[3]) < gTrackCollisionEpsilon) {
+                                        posX[1] += gTrackCollisionEpsilon * lb[3];
+                                        posZ[1] += gTrackCollisionEpsilon * la[3];
                                         j++;
                                         if (j > 0xa) {
                                             posX[1] = posX[0];
@@ -698,9 +656,9 @@ int trackSweepCircleAgainstLines(f32* startPos, f32* endPos, f32 radius, int fla
                                     posX[1] = cx;
                                     posZ[1] = cz;
                                     j = 0;
-                                    while (ld[3] + (posX[1] * lb[3] + posZ[1] * la[3]) < lbl_803DB660) {
-                                        posX[1] += lbl_803DB660 * lb[3];
-                                        posZ[1] += lbl_803DB660 * la[3];
+                                    while (ld[3] + (posX[1] * lb[3] + posZ[1] * la[3]) < gTrackCollisionEpsilon) {
+                                        posX[1] += gTrackCollisionEpsilon * lb[3];
+                                        posZ[1] += gTrackCollisionEpsilon * la[3];
                                         j++;
                                         if (j > 0xa) {
                                             posX[1] = posX[0];
@@ -741,9 +699,9 @@ int trackSweepCircleAgainstLines(f32* startPos, f32* endPos, f32 radius, int fla
     if (count != 0 && hit != NULL) {
         int pick = count - 1;
         int hi;
-        s16* rec2;
+        IntersectLine* rec2;
         f32 fa, fb;
-        f32 *lineStart, *lineEnd;
+        Vec *lineStart, *lineEnd;
         f32 dx, dz;
         if (flag1 == 0) {
             pick = 0;
@@ -755,37 +713,37 @@ int trackSweepCircleAgainstLines(f32* startPos, f32* endPos, f32 radius, int fla
         hit->distance = fracs[0] * sqrtf(dx * dx + dz * dz);
         hit->interpolation = dists[pick];
         hi = hits[pick];
-        if (lineIdx != 0) {
-            rec2 = (s16*)(vt + lineIdx[hi] * 0x10);
+        if (lineIdx != NULL) {
+            rec2 = &lines[lineIdx[hi]];
         } else {
-            rec2 = (s16*)(vt + hi * 0x10);
+            rec2 = &lines[hi];
         }
         {
-            int j0 = rec2[2];
-            int j1 = rec2[3];
-            if ((s8) * (u8*)((u8*)rec2 + 2) & 0x80) {
-                fa = trackReadSharedLineHeight(rec2);
+            int j0 = rec2->pt[0];
+            int j1 = rec2->pt[1];
+            if ((s8)rec2->flags & 0x80) {
+                fa = trackReadSharedLineHeight(&rec2->end0);
                 fb = fa;
             } else {
-                fa = (f32)(s8) * (u8*)rec2;
-                fb = (f32)(s8) * ((u8*)rec2 + 1);
+                fa = (s8)rec2->end0;
+                fb = (s8)rec2->end1;
             }
-            hit->lineStartX = ((f32*)vp)[j0 * 3];
-            lineStart = (f32*)(vp + j0 * 0xc);
-            hit->lineStartY = lineStart[1];
+            hit->lineStartX = ((f32*)points)[j0 * 3];
+            lineStart = &points[j0];
+            hit->lineStartY = lineStart->y;
             hit->upperY0 = hit->lineStartY + fa;
-            hit->lineStartZ = lineStart[2];
-            hit->lineEndX = ((f32*)vp)[j1 * 3];
-            lineEnd = (f32*)(vp + j1 * 0xc);
-            hit->lineEndY = lineEnd[1];
+            hit->lineStartZ = lineStart->z;
+            hit->lineEndX = ((f32*)points)[j1 * 3];
+            lineEnd = &points[j1];
+            hit->lineEndY = lineEnd->y;
             hit->upperY1 = hit->lineEndY + fb;
-            hit->lineEndZ = lineEnd[2];
-            hit->surfaceType = (s8)(*((u8*)rec2 + 3) & 0x3f);
-            hit->flags = *((u8*)rec2 + 2);
-            hit->kind = rec2[6];
+            hit->lineEndZ = lineEnd->z;
+            hit->surfaceType = (s8)(rec2->kind & 0x3f);
+            hit->flags = rec2->flags;
+            hit->kind = rec2->param;
             hit->object = target;
-            hit->adjacentLine0 = rec2[4];
-            hit->adjacentLine1 = rec2[5];
+            hit->adjacentLine0 = rec2->adj[0];
+            hit->adjacentLine1 = rec2->adj[1];
         }
     }
     if (count != 0) {
@@ -823,15 +781,14 @@ int insertPoint(int val, s16* arr, f32 x, f32 y, f32 z) {
     return gIntersectPointCount - 1;
 }
 
-static inline MapDynamicSlot* trackFindDynamicSlot(GameObject* self, GameObject* target, int querySlot) {
+static inline MapDynamicSlot* trackFindDynamicSlot(GameObject* self, GameObject* target, u8 querySlot) {
     s16 k;
     MapDynamicSlot* entry;
 
     k = 0;
     do {
         entry = &gMapDynamicSlots[k];
-        if (entry->cooldown != 0 && entry->owner == self && entry->target == target &&
-            entry->querySlot == (u8)querySlot) {
+        if (entry->cooldown != 0 && entry->owner == self && entry->target == target && entry->querySlot == querySlot) {
             entry->cooldown = 0;
             return entry;
         }
@@ -840,15 +797,7 @@ static inline MapDynamicSlot* trackFindDynamicSlot(GameObject* self, GameObject*
     return NULL;
 }
 
-static inline int trackDynamicSlotEnabled(int querySlot) {
-    return (u8)querySlot != 0xff;
-}
-
-static inline MapDynamicSlot* trackAllocDynamicSlot(self, target, querySlot)
-GameObject* self;
-GameObject* target;
-u8 querySlot;
-{
+static inline MapDynamicSlot* trackAllocDynamicSlot(GameObject* self, GameObject* target, u8 querySlot) {
     s16 k;
     MapDynamicSlot* entry;
 
@@ -868,35 +817,35 @@ u8 querySlot;
     return NULL;
 }
 
-int trackGetLineIntersect(f32* startPos, f32* endPos, f32 radius, int flags, TrackBBoxHit* out, GameObject* self,
-                          s8 lineMask, s8 segment, int slot, s8 yTolerance) {
+int trackGetLineIntersect(f32* startPos, f32* endPos, f32 radius, int flags, TrackLineIntersectResult* out,
+                          GameObject* self, s8 lineMask, s8 segment, int slot, s8 yTolerance) {
     f32 worldStart[3];
     f32 worldEnd[3];
     f32 localStart[3];
     f32 localEnd[3];
     GameObject** objects;
     int count;
+    GameObject* parent;
     int i;
-    GameObject* parentAddress;
 
     gTrackSweepHitCount = 0;
     if (out != NULL) {
         out->surfaceType = -1;
         out->kind = -1;
     }
-    parentAddress = (self != NULL) ? self->anim.parent : NULL;
-    if (parentAddress != NULL) {
+    parent = (self != NULL) ? self->anim.parent : NULL;
+    if (parent != NULL) {
         Obj_TransformLocalPointToWorld(startPos[0], startPos[1], startPos[2], &worldStart[0], &worldStart[1],
-                                       &worldStart[2], parentAddress);
+                                       &worldStart[2], parent);
         Obj_TransformLocalPointToWorld(endPos[0], endPos[1], endPos[2], &worldEnd[0], &worldEnd[1], &worldEnd[2],
-                                       parentAddress);
+                                       parent);
     } else {
         memcpy(worldStart, startPos, 0xc);
         memcpy(worldEnd, endPos, 0xc);
     }
     objects = objGetAllOfType(6, &count);
     for (i = 0; i < count; i++) {
-        GameObject* target = objects[i];
+        GameObject* target = (GameObject*)objects[i];
         ObjHitsPriorityState* priorityState;
         ModelFileHeader* modelHeader;
         f32 cullRadiusSq;
@@ -922,7 +871,7 @@ int trackGetLineIntersect(f32* startPos, f32* endPos, f32 radius, int flags, Tra
         dz = target->anim.localPosZ - worldStart[2];
         modelHeader = target->anim.modelBanks[priorityState->stateIndex]->file;
         cullRadiusSq = (f32)(modelFileHeaderGetCullDistance(modelHeader) + 0x32);
-        cullRadiusSq = cullRadiusSq * cullRadiusSq;
+        cullRadiusSq *= cullRadiusSq;
         hit = 0;
         {
             f32 ddy = dy * dy;
@@ -944,7 +893,7 @@ int trackGetLineIntersect(f32* startPos, f32* endPos, f32 radius, int flags, Tra
         if (hit == 0) {
             continue;
         }
-        if (trackDynamicSlotEnabled(slot) && (entry = trackFindDynamicSlot(self, target, slot)) != NULL) {
+        if ((u8)slot != 0xff && (entry = trackFindDynamicSlot(self, target, slot)) != NULL) {
             localStart[0] = entry->cachedLocalEnd.x;
             localStart[1] = entry->cachedLocalEnd.y;
             localStart[2] = entry->cachedLocalEnd.z;
@@ -959,7 +908,7 @@ int trackGetLineIntersect(f32* startPos, f32* endPos, f32 radius, int flags, Tra
             Obj_TransformLocalPointToWorld(localEnd[0], localEnd[1], localEnd[2], &worldEnd[0], &worldEnd[1],
                                            &worldEnd[2], target);
         }
-        if (trackDynamicSlotEnabled(slot)) {
+        if ((u8)slot != 0xff) {
             entry = trackAllocDynamicSlot(self, target, slot);
             if (entry != NULL) {
                 entry->cachedLocalEnd.x = localEnd[0];
@@ -981,8 +930,8 @@ int trackGetLineIntersect(f32* startPos, f32* endPos, f32 radius, int flags, Tra
             f32 sqB = out->sourceNormalZ * out->sourceNormalZ;
             len = 1.0f / sqrtf(sqA + sqB);
         }
-        out->sourceNormalX = out->sourceNormalX * len;
-        out->sourceNormalZ = out->sourceNormalZ * len;
+        out->sourceNormalX *= len;
+        out->sourceNormalZ *= len;
         out->sourceNormalW = -(out->sourceNormalX * out->lineStartX + out->sourceNormalZ * out->lineStartZ);
         if (out->object != NULL) {
             Obj_TransformLocalPointToWorld(out->lineStartX, out->lineStartY, out->lineStartZ, &out->lineStartX,
@@ -990,11 +939,11 @@ int trackGetLineIntersect(f32* startPos, f32* endPos, f32 radius, int flags, Tra
             Obj_TransformLocalPointToWorld(out->lineEndX, out->lineEndY, out->lineEndZ, &out->lineEndX, &out->lineEndY,
                                            &out->lineEndZ, out->object);
         }
-        if (parentAddress != NULL) {
+        if (parent != NULL) {
             Obj_TransformWorldPointToLocal(out->lineStartX, out->lineStartY, out->lineStartZ, &out->lineStartX,
-                                           &out->lineStartY, &out->lineStartZ, parentAddress);
+                                           &out->lineStartY, &out->lineStartZ, parent);
             Obj_TransformWorldPointToLocal(out->lineEndX, out->lineEndY, out->lineEndZ, &out->lineEndX, &out->lineEndY,
-                                           &out->lineEndZ, parentAddress);
+                                           &out->lineEndZ, parent);
         }
         out->normalX = out->lineEndZ - out->lineStartZ;
         out->normalY = 0.0f;
@@ -1004,16 +953,16 @@ int trackGetLineIntersect(f32* startPos, f32* endPos, f32 radius, int flags, Tra
             f32 sqB = out->normalZ * out->normalZ;
             len = 1.0f / sqrtf(sqA + sqB);
         }
-        out->normalX = out->normalX * len;
-        out->normalZ = out->normalZ * len;
+        out->normalX *= len;
+        out->normalZ *= len;
         out->upperY0 = out->lineStartY + upperDeltaStart;
         out->upperY1 = out->lineEndY + upperDeltaEnd;
         out->normalW = -(out->normalX * out->lineStartX + out->normalZ * out->lineStartZ);
     }
     if (gTrackSweepHitCount != 0) {
-        if (parentAddress != NULL) {
+        if (parent != NULL) {
             Obj_TransformWorldPointToLocal(worldEnd[0], worldEnd[1], worldEnd[2], &endPos[0], &endPos[1], &endPos[2],
-                                           parentAddress);
+                                           parent);
         } else {
             memcpy(endPos, worldEnd, 0xc);
         }
@@ -1021,24 +970,26 @@ int trackGetLineIntersect(f32* startPos, f32* endPos, f32 radius, int flags, Tra
     return gTrackSweepHitCount;
 }
 
-void intersectModLineBuild(ObjDef* obj) {
+static inline IntersectLine* trackGetPooledLine(int index) {
+    return &gIntersectLinePool[index];
+}
+
+void intersectModLineBuild(ObjDef* definition) {
     s16 pointLinks[0xd48];
     IntersectLine* line;
     int lineIndex;
     int sourceLineCount;
     MapHitLine* sourceLine;
-    int lineByteOffset;
-    int outputLineIndex;
+    int index;
     s16 previousGroup;
 
     mapBlockFlag = 1;
     gIntersectLineCount = 0;
     gIntersectPointCount = 0;
-    sourceLineCount = obj->modLineCount;
-    for (lineIndex = 0, sourceLine = obj->modLines; lineIndex < sourceLineCount; sourceLine++, lineIndex++) {
-        int i;
-        if (gIntersectLineCount < 0x5dc) {
-            line = (IntersectLine*)((u8*)gIntersectLinePool + gIntersectLineCount * 0x10);
+    sourceLineCount = definition->modLineCount;
+    for (lineIndex = 0, sourceLine = definition->modLines; lineIndex < sourceLineCount; sourceLine++, lineIndex++) {
+        if (gIntersectLineCount < INTERSECT_LINE_CAPACITY) {
+            line = &gIntersectLinePool[gIntersectLineCount];
             line->end0 = sourceLine->endpointData[0];
             line->end1 = sourceLine->endpointData[1];
             line->kind = sourceLine->kind;
@@ -1049,30 +1000,29 @@ void intersectModLineBuild(ObjDef* obj) {
             line->flags = sourceLine->flags;
             *(s8*)&line->flags ^= 0x10;
             line->param = sourceLine->param;
-            for (i = 0; i < 2; i++) {
-                f32 x = sourceLine->x[i];
-                f32 y = sourceLine->y[i];
-                f32 z = sourceLine->z[i];
-                if (gIntersectPointCount < 0x6a4) {
-                    line->pt[i] = insertPoint(gIntersectLineCount, pointLinks, x, y, z);
+            for (index = 0; index < 2; index++) {
+                f32 x = sourceLine->x[index];
+                f32 y = sourceLine->y[index];
+                f32 z = sourceLine->z[index];
+                if (gIntersectPointCount < INTERSECT_POINT_CAPACITY) {
+                    line->pt[index] = insertPoint(gIntersectLineCount, pointLinks, x, y, z);
                 }
             }
             gIntersectLineCount++;
         }
     }
     {
-        outputLineIndex = 0;
-        lineByteOffset = outputLineIndex;
-        for (; outputLineIndex < gIntersectLineCount; lineByteOffset += sizeof(IntersectLine), outputLineIndex++) {
+        index = 0;
+        for (; index < gIntersectLineCount; index++) {
             int pointLinkIndex;
             s16* firstPointLinks;
             s16* secondPointLinks;
-            line = (IntersectLine*)((u8*)gIntersectLinePool + lineByteOffset);
+            line = trackGetPooledLine(index);
             pointLinkIndex = line->pt[0] * 2;
             firstPointLinks = &pointLinks[pointLinkIndex];
-            if (firstPointLinks[0] > -1 && firstPointLinks[0] != outputLineIndex) {
+            if (firstPointLinks[0] > -1 && firstPointLinks[0] != index) {
                 line->adj[0] = firstPointLinks[0];
-            } else if (firstPointLinks[1] > -1 && firstPointLinks[1] != outputLineIndex) {
+            } else if (firstPointLinks[1] > -1 && firstPointLinks[1] != index) {
                 line->adj[0] = firstPointLinks[1];
             } else {
                 line->adj[0] = -1;
@@ -1081,119 +1031,139 @@ void intersectModLineBuild(ObjDef* obj) {
                 pointLinkIndex = line->pt[1] * 2;
                 secondPointLinks = &pointLinks[pointLinkIndex];
             }
-            if (secondPointLinks[0] > -1 && secondPointLinks[0] != outputLineIndex) {
+            if (secondPointLinks[0] > -1 && secondPointLinks[0] != index) {
                 line->adj[1] = secondPointLinks[0];
-            } else if (secondPointLinks[1] > -1 && secondPointLinks[1] != outputLineIndex) {
+            } else if (secondPointLinks[1] > -1 && secondPointLinks[1] != index) {
                 line->adj[1] = secondPointLinks[1];
             } else {
                 line->adj[1] = -1;
             }
         }
     }
-    if (gIntersectLineCount * 0x10 + gIntersectPointCount * 0xc + 0x28 == 0) {
+    if (gIntersectLineCount * (int)sizeof(IntersectLine) + gIntersectPointCount * (int)sizeof(Vec) + 0x28 == 0) {
         return;
     }
-    obj->intersectionLines = mmAlloc(gIntersectLineCount * 0x10 + gIntersectPointCount * 0xc + 0x28, 0xffff00ff, 0);
-    obj->intersectionPoints = (f32*)((u8*)obj->intersectionLines + gIntersectLineCount * 0x10);
-    obj->intersectionSegmentRanges = (u8*)obj->intersectionPoints + gIntersectPointCount * 0xc;
+    definition->intersectionLines =
+        mmAlloc(gIntersectLineCount * (int)sizeof(IntersectLine) + gIntersectPointCount * (int)sizeof(Vec) + 0x28,
+                0xffff00ff, 0);
+    definition->intersectionPoints = (f32*)(definition->intersectionLines + gIntersectLineCount);
+    definition->intersectionSegmentRanges =
+        (TrackModelLineRange*)(definition->intersectionPoints + gIntersectPointCount * 3);
     {
-        int k;
-        for (k = 0; k < 40; k++) {
-            obj->intersectionSegmentRanges[k] = 0xff;
+        int rangeByteOffset;
+        for (rangeByteOffset = 0; rangeByteOffset < 40; rangeByteOffset++) {
+            u8* rangeBytes = (u8*)definition->intersectionSegmentRanges;
+            rangeBytes[rangeByteOffset] = 0xff;
         }
     }
     previousGroup = -1;
-    for (outputLineIndex = 0; outputLineIndex < gIntersectLineCount; outputLineIndex++) {
-        s16 best = 0;
-        u8* base;
-        int j = 0;
-        s16 grp;
-        base = (u8*)gIntersectLinePool;
-        for (; j < gIntersectLineCount; j++) {
-            if (((s8)base[j * 0x10 + 3] & 0x3f) < ((s8)base[best * 0x10 + 3] & 0x3f)) {
-                best = j;
+    for (index = 0; index < gIntersectLineCount; index++) {
+        s16 bestLineIndex = 0;
+        IntersectLine* candidateLines;
+        int candidateLineIndex = 0;
+        s16 groupIndex;
+        candidateLines = gIntersectLinePool;
+        for (; candidateLineIndex < gIntersectLineCount; candidateLineIndex++) {
+            if ((candidateLines[candidateLineIndex].kind & 0x3f) < (candidateLines[bestLineIndex].kind & 0x3f)) {
+                bestLineIndex = candidateLineIndex;
             }
         }
-        grp = (s16)((s8)base[best * 0x10 + 3] & 0x3f);
-        if (grp >= 0x14) {
-            grp = 1;
+        groupIndex = (s16)(candidateLines[bestLineIndex].kind & 0x3f);
+        if (groupIndex >= 0x14) {
+            groupIndex = 1;
             debugPrintf(sTrackIntersectFuncOverflowFormat, 1);
         }
-        if (grp != previousGroup) {
-            obj->intersectionSegmentRanges[grp * 2] = outputLineIndex;
+        if (groupIndex != previousGroup) {
+            definition->intersectionSegmentRanges[groupIndex].first = index;
             if (previousGroup != -1) {
-                obj->intersectionSegmentRanges[previousGroup * 2 + 1] = outputLineIndex;
+                definition->intersectionSegmentRanges[previousGroup].end = index;
             }
-            previousGroup = grp;
+            previousGroup = groupIndex;
         }
         {
-            int m;
+            int emittedLineIndex;
             s16 bestLine;
-            bestLine = best;
-            for (m = 0; m < outputLineIndex; m++) {
-                IntersectLine* outputLines = obj->intersectionLines;
-                if (outputLines[m].adj[0] == bestLine) {
-                    outputLines[m].adj[0] = outputLineIndex;
+            bestLine = bestLineIndex;
+            for (emittedLineIndex = 0; emittedLineIndex < index; emittedLineIndex++) {
+                if (definition->intersectionLines[emittedLineIndex].adj[0] == bestLine) {
+                    definition->intersectionLines[emittedLineIndex].adj[0] = index;
                 }
-                if (outputLines[m].adj[1] == bestLine) {
-                    outputLines[m].adj[1] = outputLineIndex;
+                if (definition->intersectionLines[emittedLineIndex].adj[1] == bestLine) {
+                    definition->intersectionLines[emittedLineIndex].adj[1] = index;
                 }
             }
         }
         {
             s16 bestLine;
-            bestLine = best;
+            bestLine = bestLineIndex;
             for (lineIndex = 0; lineIndex < gIntersectLineCount; lineIndex++) {
-                line = &((IntersectLine*)gIntersectLinePool)[lineIndex];
+                line = trackGetPooledLine(lineIndex);
                 if (line->kind != 0x14) {
                     if (bestLine == line->adj[0]) {
-                        line->adj[0] = outputLineIndex;
+                        line->adj[0] = index;
                     }
-                    if (bestLine == ((IntersectLine*)gIntersectLinePool)[lineIndex].adj[1]) {
-                        ((IntersectLine*)gIntersectLinePool)[lineIndex].adj[1] = outputLineIndex;
+                    if (bestLine == trackGetPooledLine(lineIndex)->adj[1]) {
+                        trackGetPooledLine(lineIndex)->adj[1] = index;
                     }
                 }
             }
         }
-        memcpy(&((IntersectLine*)obj->intersectionLines)[outputLineIndex], (char*)gIntersectLinePool + best * 0x10,
-               0x10);
-        gIntersectLinePool[best].kind = 0x14;
+        memcpy(&definition->intersectionLines[index], &gIntersectLinePool[bestLineIndex], sizeof(IntersectLine));
+        gIntersectLinePool[bestLineIndex].kind = 0x14;
     }
     if (previousGroup != -1) {
-        obj->intersectionSegmentRanges[previousGroup * 2 + 1] = gIntersectLineCount;
+        definition->intersectionSegmentRanges[previousGroup].end = gIntersectLineCount;
     }
-    memcpy(obj->intersectionPoints, gIntersectPoints, gIntersectPointCount * 0xc);
+    memcpy(definition->intersectionPoints, gIntersectPoints, gIntersectPointCount * (int)sizeof(Vec));
     gIntersectLineCount = 0;
     gIntersectPointCount = 0;
 }
 
+static inline void trackSortLineOrder(void) {
+    int sortComplete;
+    int sortIndex;
+    s16 secondLineIndex;
+    s16 firstLineIndex;
+    s16* sortOrder;
+    const IntersectLine* lines;
+    int sortByteOffset;
+
+    sortComplete = 0;
+    while (sortComplete == 0) {
+        sortComplete = 1;
+        for (sortIndex = 0, sortByteOffset = sortIndex; sortIndex < gIntersectLineCount - 1;
+             sortByteOffset += sizeof(s16), sortIndex++) {
+            int firstType;
+
+            lines = gIntersectLinePool;
+            sortOrder = (s16*)((u8*)gIntersectLineSortOrderBuffer + sortByteOffset);
+            firstLineIndex = sortOrder[0];
+            firstType = (s8)lines[firstLineIndex].kind & 0x3f;
+            if (firstType < ((s8)lines[(secondLineIndex = sortOrder[1])].kind & 0x3f)) {
+                sortOrder[0] = secondLineIndex;
+                *(s16*)((u8*)gIntersectLineSortOrderBuffer + sortByteOffset + sizeof(s16)) = firstLineIndex;
+                sortComplete = 0;
+            }
+        }
+    }
+}
+
 void trackIntersect(void) {
     s16 counts[0x47];
-    s16 edges[0x6a4 * 2];
-    s16* sourceCoord;
-    u8* linePoint;
-    int sourceOffset;
+    s16 edges[INTERSECT_POINT_CAPACITY * 2];
     int blockIndex;
-    int rowOffset;
     int sourceIndex;
     int endpoint;
     int gridX, gridZ;
     int layer;
     IntersectLine* line;
     int i;
-    int lineOffset;
-    u8* lineBytes;
-    s16* sortOrder;
-    s16 firstLine;
-    s16 secondLine;
-    int sortIndex;
-    int sortComplete;
     s16 previousType, segmentType;
     f32 pointX, pointY, pointZ;
     f32 blockX;
     f32 blockZ;
 
-    lbl_803DCF44 = 0;
+    gIntersectLineTableReady = 0;
     if (gIntersectRebuildCooldown != 0 && getHudHiddenFrameCount() == 0) {
         gIntersectRebuildCooldown--;
     }
@@ -1218,20 +1188,17 @@ void trackIntersect(void) {
 
     for (layer = 0; layer < 5; layer++) {
         s8* idx = mapGetBlockIdx(layer);
-        for (gridZ = 0, rowOffset = 0; gridZ < 0x10; rowOffset += 0x10, gridZ++) {
-            gridX = 0;
-            blockIndex = rowOffset;
-            blockZ = 640.0f * gridZ;
-            for (; gridX < 0x10; blockIndex++, gridX++) {
+        for (gridZ = 0; gridZ < 0x10; gridZ++) {
+            for (gridX = 0; gridX < 0x10; gridX++) {
+                blockIndex = (gridZ << 4) + gridX;
                 if (idx[blockIndex] >= 0) {
                     MapBlockData* blk = mapGetBlock(idx[blockIndex]);
                     sourceIndex = 0;
-                    sourceOffset = 0;
-                    blockX = 640.0f * gridX;
-                    for (; sourceIndex < blk->hitCount; sourceOffset += sizeof(MapHitLine), sourceIndex++) {
-                        if (gIntersectLineCount < 0x5dc) {
-                            MapHitLine* sourceLine = (MapHitLine*)((u8*)blk->hits + sourceOffset);
-                            s16* sourcePoints = sourceLine->x;
+                    for (; sourceIndex < blk->hitCount; sourceIndex++) {
+                        blockX = 640.0f * gridX;
+                        blockZ = 640.0f * gridZ;
+                        if (gIntersectLineCount < INTERSECT_LINE_CAPACITY) {
+                            MapHitLine* sourceLine = &blk->hits[sourceIndex];
                             IntersectLine* rec = &gIntersectLinePool[gIntersectLineCount];
                             f32 mapOriginX, mapOriginZ;
                             rec->end0 = sourceLine->endpointData[0];
@@ -1247,15 +1214,12 @@ void trackIntersect(void) {
                             mapOriginX = blockX + playerMapOffsetX;
                             mapOriginZ = blockZ + playerMapOffsetZ;
                             endpoint = 0;
-                            sourceCoord = sourcePoints;
-                            linePoint = (u8*)rec;
-                            for (; endpoint < 2; sourceCoord++, linePoint += 2, endpoint++) {
-                                pointX = mapOriginX + sourceCoord[0];
-                                pointY = sourceCoord[2];
-                                pointZ = sourceCoord[4] + mapOriginZ;
-                                if (gIntersectPointCount < 0x6a4) {
-                                    *(s16*)(linePoint + 4) =
-                                        insertPoint(gIntersectLineCount, edges, pointX, pointY, pointZ);
+                            for (; endpoint < 2; endpoint++) {
+                                pointX = mapOriginX + sourceLine->x[endpoint];
+                                pointY = sourceLine->y[endpoint];
+                                pointZ = sourceLine->z[endpoint] + mapOriginZ;
+                                if (gIntersectPointCount < INTERSECT_POINT_CAPACITY) {
+                                    rec->pt[endpoint] = insertPoint(gIntersectLineCount, edges, pointX, pointY, pointZ);
                                 }
                             }
                             counts[rec->kind & 0x3f]++;
@@ -1273,7 +1237,7 @@ void trackIntersect(void) {
         s16* pointEdges2;
         s16 adjacentLine;
 
-        line = &gIntersectLinePool[i];
+        line = trackGetPooledLine(i);
         pointIndex = line->pt[0] * 2;
         pointEdges = &edges[pointIndex];
         adjacentLine = pointEdges[0];
@@ -1302,28 +1266,11 @@ void trackIntersect(void) {
         }
     }
 
-    if (lbl_803DCF40 != 0) {
+    if (gIntersectLineSortOrderBuffer != 0) {
         for (i = 0; i < gIntersectLineCount; i++) {
-            lbl_803DCF40[i] = i;
+            gIntersectLineSortOrderBuffer[i] = i;
         }
-        sortComplete = 0;
-        while (sortComplete == 0) {
-            sortComplete = 1;
-            for (sortIndex = 0, lineOffset = sortIndex; sortIndex < gIntersectLineCount - 1;
-                 lineOffset += sizeof(s16), sortIndex++) {
-                int firstType;
-
-                lineBytes = (u8*)gIntersectLinePool;
-                sortOrder = (s16*)((u8*)lbl_803DCF40 + lineOffset);
-                firstLine = sortOrder[0];
-                firstType = (s8)lineBytes[firstLine * sizeof(IntersectLine) + 3] & 0x3f;
-                if (firstType < ((s8)lineBytes[(secondLine = sortOrder[1]) * sizeof(IntersectLine) + 3] & 0x3f)) {
-                    sortOrder[0] = secondLine;
-                    sortOrder[1] = firstLine;
-                    sortComplete = 0;
-                }
-            }
-        }
+        trackSortLineOrder();
     }
 
     for (i = 0x46; i != 0; i--) {
@@ -1331,7 +1278,7 @@ void trackIntersect(void) {
     }
 
     for (i = 0; i < gIntersectLineCount; i++) {
-        IntersectLine* line = &gIntersectLinePool[i];
+        IntersectLine* line = trackGetPooledLine(i);
         int typeIndex = (line->kind & 0x3f) + 1;
         s16 typeOffset = counts[typeIndex]++;
         gIntersectLineIndexTable[typeOffset] = i;
@@ -1345,19 +1292,18 @@ void trackIntersect(void) {
     }
 
     previousType = -1;
-    for (i = 0, lineOffset = i; i < gIntersectLineCount; lineOffset += 2, i++) {
-        segmentType = (s16)(gIntersectLinePool[gIntersectLineIndexTable[i]].kind & 0x3f);
+    for (i = 0; i < gIntersectLineCount; i++) {
+        segmentType = (s16)((s8)trackGetPooledLine(gIntersectLineIndexTable[i])->kind & 0x3f);
         if (segmentType >= 0x14) {
             segmentType = 1;
             debugPrintf(sTrackIntersectFuncOverflowFormat, 1);
         }
         if (previousType != segmentType) {
-            u16 v = i;
             int ti = segmentType * 2;
-            gIntersectSegmentTypeTable[ti] = v;
+            gIntersectSegmentTypeTable[ti] = i;
             if (previousType != -1) {
                 int pi = previousType * 2;
-                gIntersectSegmentTypeTable[pi + 1] = v;
+                gIntersectSegmentTypeTable[pi + 1] = i;
             }
             previousType = segmentType;
         }
@@ -1366,18 +1312,18 @@ void trackIntersect(void) {
         int pi = previousType * 2;
         gIntersectSegmentTypeTable[pi + 1] = gIntersectLineCount;
     }
-    lbl_803DCF44 = 1;
+    gIntersectLineTableReady = 1;
 }
 
 void trackSetLinesEnabledByParam(int matchVal, GameObject* obj, int flag) {
     int count;
     int i;
-    ObjDef* model;
+    ObjDef* mod;
     IntersectLine* e;
     if (obj != NULL) {
-        model = obj->anim.modelInstance;
-        e = model->intersectionLines;
-        count = model->modLineCount;
+        mod = obj->anim.modelInstance;
+        e = mod->intersectionLines;
+        count = mod->modLineCount;
     } else {
         e = gIntersectLinePool;
         count = gIntersectLineCount;
@@ -1400,18 +1346,12 @@ void trackSetLinesEnabledByParam(int matchVal, GameObject* obj, int flag) {
 }
 
 void trackTickDynamicSlotCooldowns(void) {
-    u32 cur;
-    int idx;
-    s16 i;
-    i = 0;
-    idx = 0;
+    s16 i = 0;
     do {
-        MapDynamicSlot* entry = (MapDynamicSlot*)((u8*)gMapDynamicSlots + idx);
-        cur = entry->cooldown;
-        if (cur != 0) {
+        MapDynamicSlot* entry = &gMapDynamicSlots[i];
+        if (entry->cooldown != 0) {
             entry->cooldown--;
         }
-        idx += sizeof(MapDynamicSlot);
         i++;
     } while (i < MAP_DYNAMIC_SLOT_COUNT);
 }
@@ -1425,7 +1365,7 @@ int trackIntersectRebuildPending(void) {
 }
 
 void setMapBlockFlag(void) {
-    mapBlockFlag = 0x1;
+    mapBlockFlag = 1;
 }
 
 int trackGetHeightAboveGround(GameObject* obj, f32 x, f32 y, f32 z, f32* outDepth, int queryMask) {
@@ -1441,8 +1381,7 @@ int trackGetHeightAboveGround(GameObject* obj, f32 x, f32 y, f32 z, f32* outDept
         best = y - arr[0]->height;
         arrp = arr + 1;
         for (i = 1; i < n; i++, arrp++) {
-            cur = (*arrp)->height;
-            cur = y - cur;
+            cur = y - (*arrp)->height;
             if (cur >= 0.0f) {
                 if (best < 0.0f || cur < best) {
                     best = cur;
@@ -1483,9 +1422,7 @@ int trackGetNearestGroundOffsetAndNormal(GameObject* obj, f32 x, f32 y, f32 z, f
         bestDistance = firstDistance;
         nearestIndex = 0;
         for (hitIndex = 1; hitIndex < hitCount; hitIndex++) {
-            f32 distance = hits[hitIndex]->height;
-            distance = y - distance;
-            distance = trackAbsF32(distance);
+            f32 distance = trackAbsF32(y - hits[hitIndex]->height);
             if (distance < bestDistance) {
                 bestDistance = distance;
                 nearestIndex = hitIndex;
@@ -1516,9 +1453,7 @@ int trackGetNearestGroundOffset(GameObject* obj, f32 x, f32 y, f32 z, f32* outGr
         bestDistance = firstDistance;
         nearestIndex = 0;
         for (hitIndex = 1; hitIndex < hitCount; hitIndex++) {
-            f32 distance = hits[hitIndex]->height;
-            distance = y - distance;
-            distance = trackAbsF32(distance);
+            f32 distance = trackAbsF32(y - hits[hitIndex]->height);
             if (distance < bestDistance) {
                 bestDistance = distance;
                 nearestIndex = hitIndex;
@@ -1584,24 +1519,20 @@ void trackCollectGroundHits(TrackTriangle* triStart, TrackTriangle* triEnd, Trac
         {
             for (i = 0; i < 3; i++) {
                 int nxt;
-                f32 zero;
-                f32 extrudeDistance;
                 f32 nz, ny, nx, mag;
-                extrudeDistance = 10.0f;
-                zero = 0.0f;
 
                 nxt = i + 1;
                 if (nxt > 2) {
                     nxt = 0;
                 }
-                vxp[3] = extrudeDistance * vec[0] + vxp[i];
-                vyp[3] = extrudeDistance * vec[1] + vyp[i];
-                vzp[3] = extrudeDistance * vec[2] + vzp[i];
+                vxp[3] = 10.0f * vec[0] + vxp[i];
+                vyp[3] = 10.0f * vec[1] + vyp[i];
+                vzp[3] = 10.0f * vec[2] + vzp[i];
                 nx = vyp[3] * (vzp[i] - vzp[nxt]) + (vyp[i] * (vzp[nxt] - vzp[3]) + vyp[nxt] * (vzp[3] - vzp[i]));
                 ny = vzp[3] * (vxp[i] - vxp[nxt]) + (vzp[i] * (vxp[nxt] - vxp[3]) + vzp[nxt] * (vxp[3] - vxp[i]));
                 nz = vxp[3] * (vyp[i] - vyp[nxt]) + (vxp[i] * (vyp[nxt] - vyp[3]) + vxp[nxt] * (vyp[3] - vyp[i]));
                 mag = sqrtf(nx * nx + ny * ny + nz * nz);
-                if (mag > zero) {
+                if (mag > 0.0f) {
                     f32 s = 1.0f / mag;
                     nx *= s;
                     ny *= s;
@@ -1616,7 +1547,7 @@ void trackCollectGroundHits(TrackTriangle* triStart, TrackTriangle* triEnd, Trac
         if (inside == 0) {
             continue;
         }
-        if (gTrackGroundHitCount >= 0x23) {
+        if (gTrackGroundHitCount >= ARRAY_COUNT(gTrackGroundHits)) {
             break;
         }
         if (desc->object != NULL) {
@@ -1634,37 +1565,42 @@ void trackCollectGroundHits(TrackTriangle* triStart, TrackTriangle* triEnd, Trac
     }
 }
 
+/* Retail body unknown; something uncalled here must have used these arrays first, given their .bss order. */
+void trackResetGroundHits(void) {
+    gTrackGroundHitPtrs = gTrackGroundHitOrder;
+    gTrackGroundHitWriteCursor = gTrackGroundHits;
+    gTrackGroundHitCount = 0;
+}
+
 int trackGetHeight(GameObject* obj, f32 x, f32 y, f32 z, TrackGroundHit*** hitsOut, int mode, int queryMask) {
     TrackBlockDescriptor* desc = gTrackBlockDescriptors;
     TrackBlockDescriptor* end;
     TrackGroundHit* hit;
     int j;
     int sorted;
-    int conv[6];
+    TrackQueryBounds bounds;
     f32 tx, ty, tz;
 
     if (mode >= 0) {
-        conv[0] = x;
-        conv[3] = x;
-        conv[1] = (int)(y - 10000.0f);
-        conv[4] = (int)(10000.0f + y);
-        conv[2] = z;
-        conv[5] = z;
-        trackIntersectBroadphase(obj, (TrackQueryBounds*)conv, queryMask, 1);
+        bounds.minX = x;
+        bounds.maxX = x;
+        bounds.minY = (int)(y - 10000.0f);
+        bounds.maxY = (int)(10000.0f + y);
+        bounds.minZ = z;
+        bounds.maxZ = z;
+        trackIntersectBroadphase(obj, &bounds, queryMask, 1);
+    } else if (mode == -1) {
+        mode = 0;
     } else {
-        if (mode == -1) {
-            mode = 0;
-        } else {
-            mode = 1;
-        }
+        mode = 1;
     }
 
     gTrackGroundHitWriteCursor = gTrackGroundHits;
-    gTrackGroundHitPtrs = gTrackGroundHitPointerStorage;
+    gTrackGroundHitPtrs = gTrackGroundHitOrder;
     gTrackGroundHitCount = 0;
     end = gTrackBlockDescriptors + gActiveTrackBlockCount;
     for (; desc < end; desc++) {
-        if (gTrackGroundHitCount >= 0x23) {
+        if (gTrackGroundHitCount >= ARRAY_COUNT(gTrackGroundHits)) {
             break;
         }
         if (desc->object != NULL) {
@@ -1694,113 +1630,109 @@ int trackGetHeight(GameObject* obj, f32 x, f32 y, f32 z, TrackGroundHit*** hitsO
         }
     }
 
-    *hitsOut = gTrackGroundHitPtrs;
+    *hitsOut = gTrackGroundHitOrder;
     return gTrackGroundHitCount;
 }
 
-int trackResolveSurfacePenetration(f32* a, f32* b, f32* c, f32* p, f32 f1p, f32 y, u8 type) {
+static inline void trackProjectOntoOffsetPlane(f32* position, const f32* plane, f32 radiusDistance, f32 clearance) {
+    f32 planeCorrection;
+    position[0] -= radiusDistance * plane[0];
+    position[1] -= radiusDistance * plane[1];
+    position[2] -= radiusDistance * plane[2];
+    planeCorrection = clearance - (plane[3] + (position[2] * *(const f32*)(plane + 2) +
+                                               (position[0] * *(const f32*)plane + position[1] * plane[1])));
+    position[0] += planeCorrection * plane[0];
+    position[1] += planeCorrection * plane[1];
+    position[2] += planeCorrection * plane[2];
+}
+
+int trackResolveSurfacePenetration(const f32* startPosition, f32* position, const f32* contactPosition,
+                                   const f32* plane, f32 radiusDistance, f32 clearance, u8 responseMode) {
     f32 displacement[3];
     f32 horizontalNormal[3];
 
-    if (type == 3) {
-        f32 fa, scale;
-        f32 fb;
-        b[0] = c[0];
-        b[1] = c[1];
-        b[2] = c[2];
-        displacement[0] = b[0] - a[0];
-        displacement[1] = b[1] - a[1];
-        displacement[2] = b[2] - a[2];
+    if (responseMode == 3) {
+        f32 startDistance, intersectionFraction;
+        f32 contactDistance;
+        position[0] = contactPosition[0];
+        position[1] = contactPosition[1];
+        position[2] = contactPosition[2];
+        displacement[0] = position[0] - startPosition[0];
+        displacement[1] = position[1] - startPosition[1];
+        displacement[2] = position[2] - startPosition[2];
         Vec3_Normalize(displacement);
-        fb = (p[3] + (b[2] * p[2] + (b[0] * p[0] + b[1] * p[1]))) - y;
-        fa = (p[3] + (a[2] * p[2] + (a[0] * p[0] + a[1] * p[1]))) - y;
-        if (fa != fb) {
-            scale = fa / (fa - fb);
+        contactDistance =
+            (plane[3] + (position[2] * plane[2] + (position[0] * plane[0] + position[1] * plane[1]))) - clearance;
+        startDistance =
+            (plane[3] + (startPosition[2] * plane[2] + (startPosition[0] * plane[0] + startPosition[1] * plane[1]))) -
+            clearance;
+        if (startDistance != contactDistance) {
+            intersectionFraction = startDistance / (startDistance - contactDistance);
         } else {
-            scale = 0.0f;
+            intersectionFraction = 0.0f;
         }
-        displacement[0] = b[0] - a[0];
-        displacement[1] = b[1] - a[1];
-        displacement[2] = b[2] - a[2];
-        b[0] = displacement[0] * scale;
-        b[1] = displacement[1] * scale;
-        b[2] = displacement[2] * scale;
-        b[0] = b[0] + a[0];
-        b[1] = b[1] + a[1];
-        b[2] = b[2] + a[2];
+        displacement[0] = position[0] - startPosition[0];
+        displacement[1] = position[1] - startPosition[1];
+        displacement[2] = position[2] - startPosition[2];
+        position[0] = displacement[0] * intersectionFraction;
+        position[1] = displacement[1] * intersectionFraction;
+        position[2] = displacement[2] * intersectionFraction;
+        position[0] += startPosition[0];
+        position[1] += startPosition[1];
+        position[2] += startPosition[2];
         return 1;
     }
     {
-        f32 p1 = *(f32*)(p + 1);
-        if (p1 < 0.707f && p1 > -0.707f) {
-            switch (type) {
+        f32 normalY = *(const f32*)(plane + 1);
+        if (normalY < 0.707f && normalY > -0.707f) {
+            switch (responseMode) {
             case 1:
             case 8:
             case 0xa: {
-                f32 normalZ;
-                f32 normalX;
-
-                normalX = p[0];
-                normalZ = p[2];
-                y = y - (p[3] + (b[2] * normalZ + (normalX * b[0] + b[1] * p[1])));
-                if (y > 0.0f) {
-                    f32 px = normalX * normalX;
-                    f32 pz = normalZ * normalZ;
-                    f32 d = mathCosfHighPrecision(atan2fHighPrecision(p[1], sqrtf(px + pz)));
-                    if (0.0f != d) {
-                        y = y / d;
+                clearance = clearance - (plane[3] + (position[2] * *(const f32*)(plane + 2) +
+                                                     (position[0] * *(const f32*)plane + position[1] * plane[1])));
+                if (clearance > 0.0f) {
+                    f32 normalXSquared = plane[0] * plane[0];
+                    f32 normalZSquared = plane[2] * plane[2];
+                    f32 correction =
+                        mathCosfHighPrecision(atan2fHighPrecision(plane[1], sqrtf(normalXSquared + normalZSquared)));
+                    if (0.0f != correction) {
+                        clearance /= correction;
                     }
-                    horizontalNormal[0] = p[0];
+                    horizontalNormal[0] = plane[0];
                     horizontalNormal[1] = 0.0f;
-                    horizontalNormal[2] = p[2];
+                    horizontalNormal[2] = plane[2];
                     Vec3_Normalize(horizontalNormal);
-                    b[0] = y * horizontalNormal[0] + b[0];
-                    b[2] = y * horizontalNormal[2] + b[2];
+                    position[0] = clearance * horizontalNormal[0] + position[0];
+                    position[2] = clearance * horizontalNormal[2] + position[2];
                 }
                 break;
             }
             default: {
-                f32 t;
-                b[0] -= f1p * p[0];
-                b[1] -= f1p * p[1];
-                b[2] -= f1p * p[2];
-                t = y - (p[3] + (b[2] * p[2] + (b[1] * p[1] + b[0] * p[0])));
-                b[0] += t * p[0];
-                b[1] += t * p[1];
-                b[2] += t * p[2];
+                trackProjectOntoOffsetPlane(position, plane, radiusDistance, clearance);
                 break;
             }
             }
         } else {
-            int switchType = type;
+            int switchType = responseMode;
             switch (switchType) {
             case 5:
             case 8: {
-                f32 t;
-                b[0] -= f1p * p[0];
-                b[1] -= f1p * p[1];
-                b[2] -= f1p * p[2];
-                t = y - (p[3] + (b[2] * p[2] + (b[1] * p[1] + b[0] * p[0])));
-                b[0] += t * p[0];
-                b[1] += t * p[1];
-                b[2] += t * p[2];
+                trackProjectOntoOffsetPlane(position, plane, radiusDistance, clearance);
                 break;
             }
             case 9:
             case 0xa:
             default: {
-                f32 normalZ;
-                f32 normalX;
-
-                normalX = p[0];
-                normalZ = p[2];
-                y = y - (p[3] + (b[2] * normalZ + (normalX * b[0] + b[1] * p[1])));
-                if (y > 0.0f) {
-                    f32 px = normalX * normalX;
-                    f32 pz = normalZ * normalZ;
-                    f32 d = mathSinfHighPrecision(atan2fHighPrecision(p[1], sqrtf(px + pz)));
-                    d = y / d;
-                    b[1] = b[1] + d;
+                clearance = clearance - (plane[3] + (position[2] * *(const f32*)(plane + 2) +
+                                                     (position[0] * *(const f32*)plane + position[1] * plane[1])));
+                if (clearance > 0.0f) {
+                    f32 normalXSquared = plane[0] * plane[0];
+                    f32 normalZSquared = plane[2] * plane[2];
+                    f32 correction =
+                        mathSinfHighPrecision(atan2fHighPrecision(plane[1], sqrtf(normalXSquared + normalZSquared)));
+                    correction = clearance / correction;
+                    position[1] += correction;
                 }
                 break;
             }
@@ -1810,80 +1742,83 @@ int trackResolveSurfacePenetration(f32* a, f32* b, f32* c, f32* p, f32 f1p, f32 
     return 1;
 }
 
-int trackSweepSphereAgainstEdge(const f32* edgeStart, const f32* edgeDirection, f32 edgeLength, f32 radius,
-                                f32 radiusSq, f32* rayOrig, f32* rayDir, f32 maxd, f32* out29, f32* outNrm, f32 maxStep,
-                                f32* outDist, f32 epsArg) {
-    f32 nrm[3];
-    f32 e[3];
-    f32 tmp14[3];
-    f32 hit[3];
-    f32 len, f29, f12, zero;
+int trackSweepSphereAgainstEdge(TrackSphereSweepEdge* edge, Vec* rayOrigin, Vec* rayDirection, f32 maxDistance,
+                                Vec* hitPointOut, f32* planeOut, f32 unusedClearance, f32* hitDistanceOut,
+                                f32 unusedEpsilon) {
+    f32 crossNormal[3];
+    f32 startOffset[3];
+    f32 scratch[3];
+    f32 sphereCenter[3];
+    f32 distance, lineDistanceSquared, edgeDistance;
 
-    Vec3_Cross(rayDir, edgeDirection, nrm);
-    len = Vec3_Normalize(nrm);
-    if (0.0f == len) {
+    Vec3_Cross(&rayDirection->x, &edge->direction.x, crossNormal);
+    distance = Vec3_Normalize(crossNormal);
+    if (0.0f == distance) {
         return 0;
     }
-    e[0] = rayOrig[0] - edgeStart[0];
-    e[1] = rayOrig[1] - edgeStart[1];
-    e[2] = rayOrig[2] - edgeStart[2];
+    startOffset[0] = rayOrigin->x - edge->start.x;
+    startOffset[1] = rayOrigin->y - edge->start.y;
+    startOffset[2] = rayOrigin->z - edge->start.z;
     {
-        f32 d0 = nrm[1] * e[1];
-        f29 = d0 + nrm[0] * e[0] + nrm[2] * e[2];
+        f32 dotY = crossNormal[1] * startOffset[1];
+        lineDistanceSquared = dotY + crossNormal[0] * startOffset[0] + crossNormal[2] * startOffset[2];
     }
-    f29 = f29 * f29;
-    if (f29 <= radiusSq) {
-        Vec3_Cross(e, edgeDirection, tmp14);
+    lineDistanceSquared *= lineDistanceSquared;
+    if (lineDistanceSquared <= edge->radiusSquared) {
+        Vec3_Cross(startOffset, &edge->direction.x, scratch);
         {
-            f32 dl = tmp14[1] * nrm[1];
-            len = -(dl + tmp14[0] * nrm[0] + tmp14[2] * nrm[2]) / len;
+            f32 dotY = scratch[1] * crossNormal[1];
+            distance = -(dotY + scratch[0] * crossNormal[0] + scratch[2] * crossNormal[2]) / distance;
         }
-        Vec3_Cross(nrm, edgeDirection, tmp14);
-        Vec3_Normalize(tmp14);
+        Vec3_Cross(crossNormal, &edge->direction.x, scratch);
+        Vec3_Normalize(scratch);
         {
-            f32 s = sqrtf(radiusSq - f29);
-            f32 dd = rayDir[1] * tmp14[1];
-            f32 dn = dd + rayDir[0] * tmp14[0] + rayDir[2] * tmp14[2];
-            f32 r = s / dn;
-            if (r < 0.0f) {
-                r = -r;
+            f32 radialDistance = sqrtf(edge->radiusSquared - lineDistanceSquared);
+            f32 dotY = rayDirection->y * scratch[1];
+            f32 directionProjection = dotY + rayDirection->x * scratch[0] + rayDirection->z * scratch[2];
+            f32 entryOffset = radialDistance / directionProjection;
+            if (entryOffset < 0.0f) {
+                entryOffset = -entryOffset;
             }
-            len = len - r;
+            distance -= entryOffset;
         }
-        zero = 0.0f;
-        if (len >= zero) {
-            if (len <= maxd) {
-                hit[0] = rayDir[0] * len;
-                hit[1] = rayDir[1] * len;
-                hit[2] = rayDir[2] * len;
-                hit[0] = rayOrig[0] + hit[0];
-                hit[1] = rayOrig[1] + hit[1];
-                hit[2] = rayOrig[2] + hit[2];
+        if (distance >= 0.0f) {
+            if (distance <= maxDistance) {
+                sphereCenter[0] = rayDirection->x * distance;
+                sphereCenter[1] = rayDirection->y * distance;
+                sphereCenter[2] = rayDirection->z * distance;
+                sphereCenter[0] = rayOrigin->x + sphereCenter[0];
+                sphereCenter[1] = rayOrigin->y + sphereCenter[1];
+                sphereCenter[2] = rayOrigin->z + sphereCenter[2];
                 {
-                    f32 d2 = edgeDirection[1] * edgeStart[1];
-                    f12 = (hit[0] * edgeDirection[0] + hit[1] * edgeDirection[1] + hit[2] * edgeDirection[2]) -
-                          (d2 + edgeDirection[0] * edgeStart[0] + edgeDirection[2] * edgeStart[2]);
+                    f32 edgeStartYProduct = edge->direction.y * edge->start.y;
+                    edgeDistance =
+                        (sphereCenter[0] * edge->direction.x + sphereCenter[1] * edge->direction.y +
+                         sphereCenter[2] * edge->direction.z) -
+                        (edgeStartYProduct + edge->direction.x * edge->start.x + edge->direction.z * edge->start.z);
                 }
-                if (f12 >= zero) {
-                    if (f12 <= edgeLength) {
-                        tmp14[0] = edgeDirection[0] * f12;
-                        tmp14[1] = edgeDirection[1] * f12;
-                        tmp14[2] = edgeDirection[2] * f12;
-                        tmp14[0] = edgeStart[0] + tmp14[0];
-                        tmp14[1] = edgeStart[1] + tmp14[1];
-                        tmp14[2] = edgeStart[2] + tmp14[2];
-                        outNrm[0] = hit[0] - tmp14[0];
-                        outNrm[1] = hit[1] - tmp14[1];
-                        outNrm[2] = hit[2] - tmp14[2];
-                        Vec3_Normalize(outNrm);
+                if (edgeDistance >= 0.0f) {
+                    if (edgeDistance <= edge->length) {
+                        scratch[0] = edge->direction.x * edgeDistance;
+                        scratch[1] = edge->direction.y * edgeDistance;
+                        scratch[2] = edge->direction.z * edgeDistance;
+                        scratch[0] = edge->start.x + scratch[0];
+                        scratch[1] = edge->start.y + scratch[1];
+                        scratch[2] = edge->start.z + scratch[2];
+                        planeOut[0] = sphereCenter[0] - scratch[0];
+                        planeOut[1] = sphereCenter[1] - scratch[1];
+                        planeOut[2] = sphereCenter[2] - scratch[2];
+                        Vec3_Normalize(planeOut);
                         {
-                            f32 dh = hit[1] * outNrm[1];
-                            outNrm[3] = radius - (dh + hit[0] * outNrm[0] + hit[2] * outNrm[2]);
+                            f32 dotY = sphereCenter[1] * planeOut[1];
+                            planeOut[3] =
+                                edge->radius - (dotY + sphereCenter[0] * planeOut[0] + sphereCenter[2] * planeOut[2]);
                         }
-                        out29[0] = *(f32*)((u8*)hit + 0);
-                        out29[1] = *(f32*)((u8*)hit + 4);
-                        out29[2] = *(f32*)((u8*)hit + 8);
-                        *outDist = len;
+                        /* Preserve the byte view: native array copies remove retail stack stores. */
+                        hitPointOut->x = *(f32*)((u8*)sphereCenter + 0);
+                        hitPointOut->y = *(f32*)((u8*)sphereCenter + 4);
+                        hitPointOut->z = *(f32*)((u8*)sphereCenter + 8);
+                        *hitDistanceOut = distance;
                         return 3;
                     }
                 }
@@ -1893,15 +1828,63 @@ int trackSweepSphereAgainstEdge(const f32* edgeStart, const f32* edgeDirection, 
     return 0;
 }
 
+/* Direction is normalized; an interior start selects the sphere exit. */
+static inline int trackSweepEndpointSphere(const Vec* center, f32 radiusSquared, const Vec* origin,
+                                           const Vec* direction, f32 maxDistance, Vec* hitPoint, f32* planeOut,
+                                           f32* distanceOut) {
+    Vec centerOffset;
+    f32 distance, centerDistanceSquared, lineDistanceSquared, radialDistance, planeConstant;
+    PSVECSubtract(center, origin, &centerOffset);
+    distance = PSVECDotProduct(&centerOffset, direction);
+    centerDistanceSquared = PSVECSquareMag(&centerOffset);
+    if (distance < 0.0f && centerDistanceSquared > radiusSquared) {
+        return 0;
+    } else {
+        lineDistanceSquared = -(distance * distance - centerDistanceSquared);
+        if (lineDistanceSquared > radiusSquared) {
+            return 0;
+        } else {
+            radialDistance = sqrtf(radiusSquared - lineDistanceSquared);
+            if (centerDistanceSquared > radiusSquared) {
+                distance -= radialDistance;
+            } else {
+                distance += radialDistance;
+            }
+            if (distance >= 0.0f && distance <= maxDistance) {
+                PSVECScale(direction, hitPoint, distance);
+                PSVECAdd(origin, hitPoint, hitPoint);
+                PSVECSubtract(hitPoint, center, (Vec*)planeOut);
+                PSVECNormalize((Vec*)planeOut, (Vec*)planeOut);
+                radialDistance = sqrtf(radiusSquared);
+                planeConstant = -PSVECDotProduct(hitPoint, (Vec*)planeOut);
+                planeOut[3] = planeConstant + radialDistance;
+                *distanceOut = distance;
+                return 1;
+            } else {
+                return 0;
+            }
+        }
+    }
+}
+
 /* trackGetIntersect2 -- sweep each input sphere against the gathered triangle
  * lists, bouncing/sliding up to 10 times per slot; returns hit mask. */
 char sTrackHitOverflowError[] = "HIT OVERFLOW\n";
 
-int trackGetIntersect2(int mode, void* tri1, void* tri2, f32* startPos, f32* endPos, int count, void* slots,
-                       int flagsArg) {
-    f32 *ep1, *ep2;
-    f32 *sp1, *sp2;
-    f32 *edge1p, *edge2p, *vbp, *evecp;
+int trackGetIntersect2(int mode, void* tri1, void* tri2, Vec* startPos, Vec* endPos, int count,
+                       TrackHitResults* results, int flagsArg) {
+    Vec *ep1, *ep2;
+    Vec *sp1, *sp2;
+    u8* slotp;
+    u8* typeSlotp;
+    f32* outp;
+    f32* startZ;
+    f32* startY;
+    f32* endZ;
+    f32* endY;
+    f32 *edge1p, *edge2p;
+    Vec *vbp, *evecp;
+    u8* slotBase;
     s16 i;
     u8 retLo;
     u8 curBit;
@@ -1910,37 +1893,22 @@ int trackGetIntersect2(int mode, void* tri1, void* tri2, f32* startPos, f32* end
     u8 typeb2;
     TrackBlockDescriptor* descSave;
     u8 type;
-    f32 edge2[4];
-    f32 edge1[4];
-    f32 edge0[4];
-    f32 rdata[3];
-    f32* rdatap = rdata;
-    f32 evec[3];
-    f32 vb[3];
-    f32 va[3];
-    f32 ws[3];
-    f32 we[3];
-    f32 delta[3];
-    f32 hitpt[3];
-    f32 cur[3];
+    f32 edgePlanes[3][4];
+    TrackSphereSweepEdge edge;
+    Vec ws;
+    Vec we;
+    Vec delta;
+    Vec hitpt;
+    Vec cur;
     f32 plane[4];
-    f32 norm4[4];
-    f32 svFrom[3];
-    f32* svFromp = svFrom;
-    f32 svHit[3];
-    f32 svWorld[3];
-    f32 dir[3];
-    f32 tmp1[3];
-    f32 tmp2[3];
+    f32 contactPlane[4];
+    Vec svFrom;
+    Vec* svFromp = &svFrom;
+    Vec collisionContact;
+    Vec collisionStart;
+    Vec dir;
     f32 frac;
-    f32 ndot;
     f32 dS;
-    f32 dotv;
-    f32 sq;
-    f32 disc;
-    f32 root;
-    f32 tt;
-    f32 rr;
     f32 dE;
     u8 vertexBit;
     u8 nextBit;
@@ -1950,14 +1918,13 @@ int trackGetIntersect2(int mode, void* tri1, void* tri2, f32* startPos, f32* end
     TrackTriangle* tri;
     void* objmtx;
     TrackBlockDescriptor* desc;
-    f32 eps;
-    f32 negStep, radius, maxStep;
+    f32 negativeClearance, radius, clearance;
     f32 offX, offZ;
     f32 mag;
     s32* gridOrigin;
     TrackBlockDescriptor* descEnd;
-    TrackHitResults* results = slots;
 
+    slotBase = (u8*)results;
     descEnd = gTrackBlockDescriptors + gActiveTrackBlockCount;
     gridOrigin = (s32*)gTrackGridOrigin;
     offX = (f32)gridOrigin[0];
@@ -1970,48 +1937,55 @@ int trackGetIntersect2(int mode, void* tri1, void* tri2, f32* startPos, f32* end
     ep2 = endPos;
     sp1 = startPos;
     sp2 = startPos;
-    edge1p = edge1;
-    edge2p = edge2;
-    vbp = vb;
-    evecp = evec;
-    eps = 0.0f;
+    slotp = (u8*)results;
+    outp = results->planes[0];
+    endY = &we.y;
+    endZ = &we.z;
+    startZ = &ws.z;
+    startY = &ws.y;
+    edge1p = edgePlanes[1];
+    edge2p = edgePlanes[2];
+    vbp = &edge.end;
+    evecp = &edge.direction;
     do {
-        cur[0] = ep1[0];
-        cur[1] = ep2[1];
-        cur[2] = ep2[2];
-        svFromp[0] = sp1[0];
-        svFromp[1] = sp2[1];
-        svFromp[2] = sp2[2];
-        radius = results->radii[i];
-        type = results->queryTypes[i];
-        maxStep = radius + lbl_803DB660;
-        rdatap[0] = radius;
-        rdatap[1] = radius * radius;
+        cur.x = ep1->x;
+        cur.y = ep2->y;
+        cur.z = ep2->z;
+        svFromp->x = sp1->x;
+        svFromp->y = sp2->y;
+        svFromp->z = sp2->z;
+        radius = *(f32*)(slotp + offsetof(TrackHitResults, radii));
+        typeSlotp = slotBase + i;
+        type = typeSlotp[offsetof(TrackHitResults, queryTypes)];
+        clearance = radius + gTrackCollisionEpsilon;
+        edge.radius = radius;
+        edge.radiusSquared = radius * radius;
         bounces = 0;
-        negStep = -maxStep;
+        negativeClearance = -clearance;
         do {
-            we[0] = cur[0];
-            we[1] = cur[1];
-            we[2] = cur[2];
+            we.x = cur.x;
+            *endY = cur.y;
+            *endZ = cur.z;
             found = 0;
             hit = 0;
             for (desc = gTrackBlockDescriptors; desc < descEnd; desc++) {
                 if (desc->object != NULL) {
-                    Matrix_TransformPoint(desc->alternateMatrix, svFromp[0], svFromp[1], svFromp[2], &ws[0], &ws[1],
-                                          &ws[2]);
-                    Matrix_TransformPoint(desc->currentMatrix, cur[0], cur[1], cur[2], &we[0], &we[1], &we[2]);
+                    Matrix_TransformPoint(desc->alternateMatrix, svFromp->x, svFromp->y, svFromp->z, &ws.x, startY,
+                                          startZ);
+                    Matrix_TransformPoint(desc->currentMatrix, cur.x, cur.y, cur.z, &we.x, endY, endZ);
                 } else {
-                    ws[0] = svFromp[0] - offX;
-                    ws[1] = svFromp[1];
-                    ws[2] = svFromp[2] - offZ;
-                    we[0] = cur[0] - offX;
-                    we[1] = cur[1];
-                    we[2] = cur[2] - offZ;
+                    ws.x = svFromp->x - offX;
+                    *startY = svFromp->y;
+                    *startZ = svFromp->z - offZ;
+                    we.x = cur.x - offX;
+                    /* TODO: Recover a non-volatile source shape that preserves retail's indirect stores. */
+                    *(volatile f32*)endY = cur.y;
+                    *(volatile f32*)endZ = cur.z - offZ;
                 }
-                PSVECSubtract((Vec*)we, (Vec*)ws, (Vec*)delta);
-                mag = PSVECMag((Vec*)delta);
-                if (mag > eps) {
-                    PSVECNormalize((Vec*)delta, (Vec*)dir);
+                PSVECSubtract(&we, &ws, &delta);
+                mag = PSVECMag(&delta);
+                if (mag > 0.0f) {
+                    PSVECNormalize(&delta, &dir);
                 }
                 for (tri = gTrackTriangleBuffer + desc->firstTriangle;
                      tri < gTrackTriangleBuffer + desc[1].firstTriangle; tri++) {
@@ -2024,49 +1998,50 @@ int trackGetIntersect2(int mode, void* tri1, void* tri2, f32* startPos, f32* end
                     plane[1] = tri->planeN[1];
                     plane[2] = tri->planeN[2];
                     plane[3] = tri->planeD;
-                    dE = (plane[3] + PSVECDotProduct((Vec*)plane, (Vec*)we)) - radius;
+                    dE = (plane[3] + PSVECDotProduct((Vec*)plane, &we)) - radius;
                     if (!(dE <= 0.0f)) {
                         continue;
                     }
-                    dS = (plane[3] + PSVECDotProduct((Vec*)plane, (Vec*)ws)) - radius;
+                    dS = (plane[3] + PSVECDotProduct((Vec*)plane, &ws)) - radius;
                     if ((dS <= 0.0f && dE >= 0.0f) || (dS >= 0.0f && dE <= 0.0f)) {
                         if (dS != dE) {
                             frac = dS / (dS - dE);
                         } else {
                             frac = 0.0f;
                         }
-                        PSVECScale((Vec*)delta, (Vec*)hitpt, frac);
-                        PSVECAdd((Vec*)hitpt, (Vec*)ws, (Vec*)hitpt);
-                        if (hitpt[1] < tri->vy[tri->minMaxY & 0xf] - maxStep) {
+                        PSVECScale(&delta, &hitpt, frac);
+                        PSVECAdd(&hitpt, &ws, &hitpt);
+                        if (hitpt.y < tri->vy[tri->minMaxY & 0xf] - clearance) {
                             continue;
                         }
-                        if (hitpt[1] > tri->vy[tri->minMaxY >> 4] + maxStep) {
+                        if (hitpt.y > tri->vy[tri->minMaxY >> 4] + clearance) {
                             continue;
                         }
-                        edge0[0] = tri->edgeN0[0];
-                        edge0[1] = tri->edgeN0[1];
-                        edge0[2] = tri->edgeN0[2];
-                        edge0[3] = -(tri->vz[0] * edge0[2] + (tri->vx[0] * edge0[0] + tri->vy[0] * edge0[1])) +
-                                   PSVECDotProduct((Vec*)edge0, (Vec*)hitpt);
-                        edge1[0] = tri->edgeN1[0];
-                        edge1[1] = tri->edgeN1[1];
-                        edge1[2] = tri->edgeN1[2];
-                        edge1[3] = -(tri->vz[1] * edge1[2] + (tri->vx[1] * edge1[0] + tri->vy[1] * edge1[1])) +
-                                   PSVECDotProduct((Vec*)edge1p, (Vec*)hitpt);
-                        edge2[0] = tri->edgeN2[0];
-                        edge2[1] = tri->edgeN2[1];
-                        edge2[2] = tri->edgeN2[2];
-                        edge2[3] = -(tri->vz[2] * edge2[2] + (tri->vx[2] * edge2[0] + tri->vy[2] * edge2[1])) +
-                                   PSVECDotProduct((Vec*)edge2p, (Vec*)hitpt);
+                        edgePlanes[0][0] = tri->edgeNormals[0].x;
+                        edgePlanes[0][1] = tri->edgeNormals[0].y;
+                        edgePlanes[0][2] = tri->edgeNormals[0].z;
+                        edgePlanes[0][3] = -(tri->vz[0] * edgePlanes[0][2] +
+                                             (tri->vx[0] * edgePlanes[0][0] + tri->vy[0] * edgePlanes[0][1])) +
+                                           PSVECDotProduct((Vec*)edgePlanes[0], &hitpt);
+                        edge1p[0] = tri->edgeNormals[1].x;
+                        edge1p[1] = tri->edgeNormals[1].y;
+                        edge1p[2] = tri->edgeNormals[1].z;
+                        edge1p[3] = -(tri->vz[1] * edge1p[2] + (tri->vx[1] * edge1p[0] + tri->vy[1] * edge1p[1])) +
+                                    PSVECDotProduct((Vec*)edge1p, &hitpt);
+                        edge2p[0] = tri->edgeNormals[2].x;
+                        edge2p[1] = tri->edgeNormals[2].y;
+                        edge2p[2] = tri->edgeNormals[2].z;
+                        edge2p[3] = -(tri->vz[2] * edge2p[2] + (tri->vx[2] * edge2p[0] + tri->vy[2] * edge2p[1])) +
+                                    PSVECDotProduct((Vec*)edge2p, &hitpt);
                         b = 0;
                         if (radius > 0.0f) {
-                            if (edge0[3] > 0.0f) {
+                            if (edgePlanes[0][3] > 0.0f) {
                                 b |= 1;
                             }
-                            if (edge1[3] > 0.0f) {
+                            if (edge1p[3] > 0.0f) {
                                 b |= 2;
                             }
-                            if (edge2[3] > 0.0f) {
+                            if (edge2p[3] > 0.0f) {
                                 b |= 4;
                             }
                         }
@@ -2075,30 +2050,31 @@ int trackGetIntersect2(int mode, void* tri1, void* tri2, f32* startPos, f32* end
                             goto hitCheck;
                         }
                         tri->edgeOutBits = b;
-                    } else if (dS >= negStep && radius > 0.0f) {
-                        edge0[0] = tri->edgeN0[0];
-                        edge0[1] = tri->edgeN0[1];
-                        edge0[2] = tri->edgeN0[2];
-                        edge0[3] = -(tri->vz[0] * edge0[2] + (tri->vx[0] * edge0[0] + tri->vy[0] * edge0[1])) +
-                                   PSVECDotProduct((Vec*)edge0, (Vec*)ws);
-                        edge1[0] = tri->edgeN1[0];
-                        edge1[1] = tri->edgeN1[1];
-                        edge1[2] = tri->edgeN1[2];
-                        edge1[3] = -(tri->vz[1] * edge1[2] + (tri->vx[1] * edge1[0] + tri->vy[1] * edge1[1])) +
-                                   PSVECDotProduct((Vec*)edge1p, (Vec*)ws);
-                        edge2[0] = tri->edgeN2[0];
-                        edge2[1] = tri->edgeN2[1];
-                        edge2[2] = tri->edgeN2[2];
-                        edge2[3] = -(tri->vz[2] * edge2[2] + (tri->vx[2] * edge2[0] + tri->vy[2] * edge2[1])) +
-                                   PSVECDotProduct((Vec*)edge2p, (Vec*)ws);
+                    } else if (dS >= negativeClearance && radius > 0.0f) {
+                        edgePlanes[0][0] = tri->edgeNormals[0].x;
+                        edgePlanes[0][1] = tri->edgeNormals[0].y;
+                        edgePlanes[0][2] = tri->edgeNormals[0].z;
+                        edgePlanes[0][3] = -(tri->vz[0] * edgePlanes[0][2] +
+                                             (tri->vx[0] * edgePlanes[0][0] + tri->vy[0] * edgePlanes[0][1])) +
+                                           PSVECDotProduct((Vec*)edgePlanes[0], &ws);
+                        edge1p[0] = tri->edgeNormals[1].x;
+                        edge1p[1] = tri->edgeNormals[1].y;
+                        edge1p[2] = tri->edgeNormals[1].z;
+                        edge1p[3] = -(tri->vz[1] * edge1p[2] + (tri->vx[1] * edge1p[0] + tri->vy[1] * edge1p[1])) +
+                                    PSVECDotProduct((Vec*)edge1p, &ws);
+                        edge2p[0] = tri->edgeNormals[2].x;
+                        edge2p[1] = tri->edgeNormals[2].y;
+                        edge2p[2] = tri->edgeNormals[2].z;
+                        edge2p[3] = -(tri->vz[2] * edge2p[2] + (tri->vx[2] * edge2p[0] + tri->vy[2] * edge2p[1])) +
+                                    PSVECDotProduct((Vec*)edge2p, &ws);
                         b = 0;
-                        if (edge0[3] > 0.0f) {
+                        if (edgePlanes[0][3] > 0.0f) {
                             b |= 1;
                         }
-                        if (edge1[3] > 0.0f) {
+                        if (edge1p[3] > 0.0f) {
                             b |= 2;
                         }
-                        if (edge2[3] > 0.0f) {
+                        if (edge2p[3] > 0.0f) {
                             b |= 4;
                         }
                         tri->edgeOutBits = b;
@@ -2120,16 +2096,16 @@ int trackGetIntersect2(int mode, void* tri1, void* tri2, f32* startPos, f32* end
                             if (k > 2) {
                                 k = 0;
                             }
-                            va[0] = tri->vx[edgeBit];
-                            va[1] = tri->vy[edgeBit];
-                            va[2] = tri->vz[edgeBit];
-                            vb[0] = tri->vx[k];
-                            vb[1] = tri->vy[k];
-                            vb[2] = tri->vz[k];
-                            PSVECSubtract((Vec*)vbp, (Vec*)va, (Vec*)evecp);
-                            rdatap[2] = Vec3_Normalize(evecp);
-                            if (trackSweepSphereAgainstEdge(va, evec, rdata[2], rdata[0], rdata[1], ws, dir, mag, hitpt,
-                                                            plane, maxStep, &frac, 0.0f)) {
+                            edge.start.x = tri->vx[edgeBit];
+                            edge.start.y = tri->vy[edgeBit];
+                            edge.start.z = tri->vz[edgeBit];
+                            vbp->x = tri->vx[k];
+                            vbp->y = tri->vy[k];
+                            vbp->z = tri->vz[k];
+                            PSVECSubtract(vbp, &edge.start, evecp);
+                            edge.length = Vec3_Normalize(&evecp->x);
+                            if (trackSweepSphereAgainstEdge(&edge, &ws, &dir, mag, &hitpt, plane, clearance, &frac,
+                                                            0.0f)) {
                                 hit = 1;
                                 goto hitCheck;
                             }
@@ -2149,80 +2125,20 @@ int trackGetIntersect2(int mode, void* tri1, void* tri2, f32* startPos, f32* end
                             if (nextBit > 2) {
                                 nextBit = 0;
                             }
-                            va[0] = tri->vx[vertexBit];
-                            va[1] = tri->vy[vertexBit];
-                            va[2] = tri->vz[vertexBit];
-                            rr = rdatap[1];
-                            PSVECSubtract((Vec*)va, (Vec*)ws, (Vec*)tmp1);
-                            dotv = PSVECDotProduct((Vec*)tmp1, (Vec*)dir);
-                            sq = PSVECSquareMag((Vec*)tmp1);
-                            if (dotv < 0.0f && sq > rr) {
-                                ok = 0;
-                            } else {
-                                disc = -(dotv * dotv - sq);
-                                if (disc > rr) {
-                                    ok = 0;
-                                } else {
-                                    root = sqrtf(rr - disc);
-                                    if (sq > rr) {
-                                        dotv = dotv - root;
-                                    } else {
-                                        dotv = dotv + root;
-                                    }
-                                    if (dotv >= 0.0f && dotv <= mag) {
-                                        PSVECScale((Vec*)dir, (Vec*)hitpt, dotv);
-                                        PSVECAdd((Vec*)ws, (Vec*)hitpt, (Vec*)hitpt);
-                                        PSVECSubtract((Vec*)hitpt, (Vec*)va, (Vec*)plane);
-                                        PSVECNormalize((Vec*)plane, (Vec*)plane);
-                                        root = sqrtf(rr);
-                                        ndot = -PSVECDotProduct((Vec*)hitpt, (Vec*)plane);
-                                        plane[3] = ndot + root;
-                                        frac = dotv;
-                                        ok = 1;
-                                    } else {
-                                        ok = 0;
-                                    }
-                                }
-                            }
+                            edge.start.x = tri->vx[vertexBit];
+                            edge.start.y = tri->vy[vertexBit];
+                            edge.start.z = tri->vz[vertexBit];
+                            ok = trackSweepEndpointSphere(&edge.start, edge.radiusSquared, &ws, &dir, mag, &hitpt,
+                                                          plane, &frac);
                             if (ok) {
                                 hit = 1;
                                 goto hitCheck;
                             }
-                            vb[0] = tri->vx[nextBit];
-                            vb[1] = tri->vy[nextBit];
-                            vb[2] = tri->vz[nextBit];
-                            dE = rdatap[1];
-                            PSVECSubtract((Vec*)vbp, (Vec*)ws, (Vec*)tmp2);
-                            sq = PSVECDotProduct((Vec*)tmp2, (Vec*)dir);
-                            dotv = PSVECSquareMag((Vec*)tmp2);
-                            if (sq < 0.0f && dotv > dE) {
-                                ok = 0;
-                            } else {
-                                disc = -(sq * sq - dotv);
-                                if (disc > dE) {
-                                    ok = 0;
-                                } else {
-                                    root = sqrtf(dE - disc);
-                                    if (dotv > dE) {
-                                        tt = sq - root;
-                                    } else {
-                                        tt = sq + root;
-                                    }
-                                    if (tt >= 0.0f && tt <= mag) {
-                                        PSVECScale((Vec*)dir, (Vec*)hitpt, tt);
-                                        PSVECAdd((Vec*)ws, (Vec*)hitpt, (Vec*)hitpt);
-                                        PSVECSubtract((Vec*)hitpt, (Vec*)vbp, (Vec*)plane);
-                                        PSVECNormalize((Vec*)plane, (Vec*)plane);
-                                        root = sqrtf(dE);
-                                        ndot = -PSVECDotProduct((Vec*)hitpt, (Vec*)plane);
-                                        plane[3] = ndot + root;
-                                        frac = tt;
-                                        ok = 1;
-                                    } else {
-                                        ok = 0;
-                                    }
-                                }
-                            }
+                            vbp->x = tri->vx[nextBit];
+                            vbp->y = tri->vy[nextBit];
+                            vbp->z = tri->vz[nextBit];
+                            ok =
+                                trackSweepEndpointSphere(vbp, edge.radiusSquared, &ws, &dir, mag, &hitpt, plane, &frac);
                             if (ok) {
                                 hit = 1;
                                 goto hitCheck;
@@ -2233,32 +2149,32 @@ int trackGetIntersect2(int mode, void* tri1, void* tri2, f32* startPos, f32* end
             hitCheck:
                 if (hit != 0) {
                     u8 triFlags;
-                    we[0] = hitpt[0];
-                    we[1] = hitpt[1];
-                    we[2] = hitpt[2];
-                    norm4[0] = plane[0];
-                    norm4[1] = plane[1];
-                    norm4[2] = plane[2];
-                    norm4[3] = plane[3];
+                    we.x = hitpt.x;
+                    *endY = hitpt.y;
+                    *endZ = hitpt.z;
+                    contactPlane[0] = plane[0];
+                    contactPlane[1] = plane[1];
+                    contactPlane[2] = plane[2];
+                    contactPlane[3] = plane[3];
                     typeb = tri->surfaceType;
                     triFlags = tri->flags;
                     typeb2 = triFlags;
                     objmtx = desc->object;
-                    svWorld[0] = ws[0];
-                    svWorld[1] = ws[1];
-                    svWorld[2] = ws[2];
-                    svHit[0] = hitpt[0];
-                    svHit[1] = hitpt[1];
-                    svHit[2] = hitpt[2];
+                    collisionStart.x = ws.x;
+                    collisionStart.y = *startY;
+                    collisionStart.z = *startZ;
+                    collisionContact.x = hitpt.x;
+                    collisionContact.y = hitpt.y;
+                    collisionContact.z = hitpt.z;
                     descSave = desc;
                     found = 1;
                     if ((u8)type == 7) {
-                        results->planes[i][0] = norm4[0];
-                        results->planes[i][1] = norm4[1];
-                        results->planes[i][2] = norm4[2];
-                        results->planes[i][3] = norm4[3];
-                        results->surfaceTypes[i] = typeb;
-                        results->triangleFlags[i] = triFlags;
+                        outp[0] = contactPlane[0];
+                        outp[1] = contactPlane[1];
+                        outp[2] = contactPlane[2];
+                        outp[3] = contactPlane[3];
+                        typeSlotp[offsetof(TrackHitResults, surfaceTypes)] = typeb;
+                        typeSlotp[offsetof(TrackHitResults, triangleFlags)] = triFlags;
                         results->objects[i] = objmtx;
                         bounces++;
                         goto slotComplete;
@@ -2270,93 +2186,100 @@ int trackGetIntersect2(int mode, void* tri1, void* tri2, f32* startPos, f32* end
                 bounces++;
                 if (bounces > 10) {
                     logPrintf(sTrackHitOverflowError);
-                    cur[0] = svFromp[0];
-                    cur[1] = svFromp[1];
-                    cur[2] = svFromp[2];
+                    cur.x = svFromp->x;
+                    cur.y = svFromp->y;
+                    cur.z = svFromp->z;
                     found = 0;
                 } else {
-                    f32 pen;
+                    f32 radiusDistance;
                     if (objmtx != NULL) {
-                        Matrix_TransformPoint(descSave->currentMatrix, cur[0], cur[1], cur[2], &cur[0], &cur[1],
-                                              &cur[2]);
+                        Matrix_TransformPoint(descSave->currentMatrix, cur.x, cur.y, cur.z, &cur.x, &cur.y, &cur.z);
                     } else {
-                        cur[0] = cur[0] - offX;
-                        cur[2] = cur[2] - offZ;
+                        cur.x -= offX;
+                        cur.z -= offZ;
                     }
-                    pen = norm4[3] + (cur[2] * norm4[2] + (cur[0] * norm4[0] + cur[1] * norm4[1]));
-                    pen = pen - radius;
-                    trackResolveSurfacePenetration(svWorld, cur, svHit, norm4, pen, maxStep, type);
+                    radiusDistance = contactPlane[3] +
+                                     (cur.z * contactPlane[2] + (cur.x * contactPlane[0] + cur.y * contactPlane[1]));
+                    /* Preserve the single-precision temporary before forming the call argument. */
+                    radiusDistance = (f32)radiusDistance - radius;
+                    trackResolveSurfacePenetration(&collisionStart.x, &cur.x, &collisionContact.x, contactPlane,
+                                                   radiusDistance, clearance, type);
                     if (objmtx != NULL) {
-                        Matrix_TransformPoint(descSave->currentCollisionMatrix, cur[0], cur[1], cur[2], &cur[0],
-                                              &cur[1], &cur[2]);
+                        Matrix_TransformPoint(descSave->currentCollisionMatrix, cur.x, cur.y, cur.z, &cur.x, &cur.y,
+                                              &cur.z);
                     } else {
-                        cur[0] = cur[0] + offX;
-                        cur[2] = cur[2] + offZ;
+                        cur.x += offX;
+                        cur.z += offZ;
                     }
-                    results->planes[i][0] = norm4[0];
-                    results->planes[i][1] = norm4[1];
-                    results->planes[i][2] = norm4[2];
-                    results->planes[i][3] = norm4[3];
-                    results->surfaceTypes[i] = typeb;
-                    results->triangleFlags[i] = typeb2;
+                    outp[0] = contactPlane[0];
+                    outp[1] = contactPlane[1];
+                    outp[2] = contactPlane[2];
+                    outp[3] = contactPlane[3];
+                    typeSlotp[offsetof(TrackHitResults, surfaceTypes)] = typeb;
+                    typeSlotp[offsetof(TrackHitResults, triangleFlags)] = typeb2;
                     results->objects[i] = objmtx;
                 }
             }
         } while (found != 0);
     slotComplete:
         if (bounces != 0) {
-            if (norm4[1] >= 0.707f || norm4[1] <= -0.707f) {
+            if (contactPlane[1] >= 0.707f || contactPlane[1] <= -0.707f) {
                 retHi |= curBit;
             }
-            ep1[0] = cur[0];
-            ep2[1] = cur[1];
-            ep2[2] = cur[2];
+            ep1->x = cur.x;
+            ep2->y = cur.y;
+            ep2->z = cur.z;
             results->hitCount++;
             retLo |= curBit;
         }
         curBit = (u8)(curBit << 1);
+        slotp += 4;
+        outp += 4;
         i++;
-        ep1 += 3;
-        ep2 += 3;
-        sp1 += 3;
-        sp2 += 3;
+        ep1++;
+        ep2++;
+        sp1++;
+        sp2++;
     } while (i < count);
     return retLo | (retHi << 4);
 }
 
-int trackGetIntersect(GameObject* contactSrc, f32* startPos, f32* endPos, int count, void* results, int flags) {
-    TrackHitResults* r = results;
-    s16 i;
-    u8 hitCount;
-    TrackBlockDescriptor* tbl = gTrackBlockDescriptors;
+int trackGetIntersect(GameObject* contactSource, f32* startPoints, f32* endPoints, int pointCount, void* resultStorage,
+                      int unusedFlags) {
+    TrackHitResults* results = resultStorage;
+    s16 pointIndex;
+    u8 hitMask;
+    TrackBlockDescriptor* blocks = gTrackBlockDescriptors;
 
-    if (count > 4) {
-        count = 4;
+    if (pointCount > TRACK_HIT_MAX_POINTS) {
+        pointCount = TRACK_HIT_MAX_POINTS;
     }
-    r->hitCount = 0;
+    results->hitCount = 0;
 
-    for (i = 0; i < count; i++) {
-        r->planes[i][0] = 0.0f;
-        r->planes[i][1] = 1.0f;
-        r->planes[i][2] = 0.0f;
-        r->planes[i][3] = 0.0f;
-        r->objects[i] = NULL;
+    for (pointIndex = 0; pointIndex < pointCount; pointIndex++) {
+        results->planes[pointIndex][0] = 0.0f;
+        results->planes[pointIndex][1] = 1.0f;
+        results->planes[pointIndex][2] = 0.0f;
+        results->planes[pointIndex][3] = 0.0f;
+        results->objects[pointIndex] = NULL;
     }
 
-    hitCount = trackGetIntersect2(0, gTrackTriangleBuffer + tbl->firstTriangle,
-                                  gTrackTriangleBuffer + tbl[1].firstTriangle, startPos, endPos, count, results, 0);
+    hitMask = trackGetIntersect2(0, gTrackTriangleBuffer + blocks->firstTriangle,
+                                 gTrackTriangleBuffer + blocks[1].firstTriangle, (Vec*)startPoints, (Vec*)endPoints,
+                                 pointCount, results, 0);
 
-    for (i = 0; i < count; i++) {
-        if (r->objects[i] != NULL) {
-            Obj_TransformLocalVectorByWorldMatrix(r->objects[i], r->planes[i], r->planes[i]);
-            if (contactSrc != NULL) {
-                ObjHits_AddContactObject(r->objects[i], contactSrc);
+    for (pointIndex = 0; pointIndex < pointCount; pointIndex++) {
+        if (results->objects[pointIndex] != NULL) {
+            Obj_TransformLocalVectorByWorldMatrix(results->objects[pointIndex], results->planes[pointIndex],
+                                                  results->planes[pointIndex]);
+            if (contactSource != NULL) {
+                ObjHits_AddContactObject(results->objects[pointIndex], contactSource);
             }
         }
     }
 
-    r->hitMask = hitCount;
-    return hitCount;
+    results->hitMask = hitMask;
+    return hitMask;
 }
 
 TrackTriangle* trackBuildModelTriangles(TrackTriangle* cur, TrackBlockDescriptor* desc, ModelFileHeader** model,
@@ -2369,12 +2292,12 @@ TrackTriangle* trackBuildModelTriangles(TrackTriangle* cur, TrackBlockDescriptor
     int t;
     int tEnd;
     int minYi, maxYi;
-    int j2;
-    int k22;
-    u8* blk;
+    int edgeIndex;
+    int normalComponentIndex;
+    CollisionPolygonGroup* group;
     s16 *xs, *ys, *zs;
     ModelFileHeader* hdr;
-    int deg;
+    int degenerateEdge;
     int flag20;
     int flag8;
     int i;
@@ -2434,11 +2357,9 @@ TrackTriangle* trackBuildModelTriangles(TrackTriangle* cur, TrackBlockDescriptor
     flag4 = flags & 4;
 
     for (; i < count; i++) {
-        s16* bs;
         u32 bf;
-        blk = modelFileGetCollisionBlock((u8*)hdr, i);
-        bs = (s16*)blk;
-        bf = *(u32*)(blk + 0x10);
+        group = modelFileGetCollisionBlock(hdr, i);
+        bf = group->flags;
 
         if (bf & 0x100000) {
             continue;
@@ -2446,29 +2367,29 @@ TrackTriangle* trackBuildModelTriangles(TrackTriangle* cur, TrackBlockDescriptor
         if ((bf & 0x8000000) && flag20 == 0) {
             continue;
         }
-        if (x0 > bs[2] * scale) {
+        if (x0 > group->maxX * scale) {
             continue;
         }
-        if (x1 < bs[1] * scale) {
+        if (x1 < group->minX * scale) {
             continue;
         }
-        if (y0 > bs[4] * scale) {
+        if (y0 > group->maxY * scale) {
             continue;
         }
-        if (y1 < bs[3] * scale) {
+        if (y1 < group->minY * scale) {
             continue;
         }
-        if (z0 > bs[6] * scale) {
+        if (z0 > group->maxZ * scale) {
             continue;
         }
-        if (z1 < bs[5] * scale) {
+        if (z1 < group->minZ * scale) {
             continue;
         }
 
-        tEnd = *(u16*)(blk + 0x14);
-        t = *(u16*)blk;
+        tEnd = group[1].firstTri;
+        t = group->firstTri;
         for (; t < tEnd; t++) {
-            u16* twn = modelFileGetCollisionTriangle((u8*)hdr, t);
+            ModelCollisionTriangle* triangle = modelFileGetCollisionTriangle(hdr, t);
             u16* tw;
             f32 tMinX, tMaxX, tMinY, tMaxY, tMinZ, tMaxZ;
             u8* vout;
@@ -2483,13 +2404,13 @@ TrackTriangle* trackBuildModelTriangles(TrackTriangle* cur, TrackBlockDescriptor
             tMaxY = tMaxX;
             tMinZ = tMinX;
             tMaxZ = tMaxX;
-            for (j = 0, tw = twn, vout = (u8*)cur; j < 3; j++) {
-                s16* v = ObjModel_GetBaseVertexCoords((ModelFileHeader*)hdr, *tw);
+            for (j = 0, tw = triangle->vertexIndices, vout = (u8*)cur; j < 3; j++) {
+                s16* v = ObjModel_GetBaseVertexCoords(hdr, *tw);
                 s16 vx0 = fhReadBES16(v);
                 s16 vy0 = fhReadBES16(v + 1);
                 s16 vz0 = fhReadBES16(v + 2);
                 f32 fx, fy, fz;
-                if (hdr->flags & 0x800) {
+                if (hdr->flags & MODEL_FLAG_INTEGER_VERTEX_COORDS) {
                     fx = vx0 * scale;
                     fy = vy0 * scale;
                     fz = vz0 * scale;
@@ -2579,16 +2500,14 @@ TrackTriangle* trackBuildModelTriangles(TrackTriangle* cur, TrackBlockDescriptor
             cur->planeD = -(cur->planeN[2] * cur->vz[0] + (cur->planeN[0] * cur->vx[0] + cur->planeN[1] * cur->vy[0]));
 
             {
-                f32 eps;
-                k22 = 0;
-                deg = 0;
-                j2 = 0;
+                normalComponentIndex = 0;
+                degenerateEdge = 0;
+                edgeIndex = 0;
                 xw = xs;
                 yw = ys;
                 zw = zs;
-                eps = 0.0f;
-                for (; j2 < 3; j2++) {
-                    int k = j2 + 1;
+                for (; edgeIndex < 3; edgeIndex++) {
+                    int k = edgeIndex + 1;
                     f32 px, py, pz;
                     if (k > 2) {
                         k = 0;
@@ -2600,27 +2519,27 @@ TrackTriangle* trackBuildModelTriangles(TrackTriangle* cur, TrackBlockDescriptor
                     ey = pz * (f32)(xw[0] - xs[k]) + ((f32)zw[0] * ((f32)xs[k] - px) + zs[k] * (px - xw[0]));
                     ez = px * (f32)(yw[0] - ys[k]) + ((f32)xw[0] * ((f32)ys[k] - py) + xs[k] * (py - yw[0]));
                     len = sqrtf(ez * ez + (ex * ex + ey * ey));
-                    if (len > eps) {
+                    if (len > 0.0f) {
                         f32 inv2 = 1.0f / len;
                         ex *= inv2;
                         ey *= inv2;
                         ez *= inv2;
                     } else {
-                        deg = 1;
+                        degenerateEdge = 1;
                     }
-                    cur->edgeN0[k22++] = ex;
-                    cur->edgeN0[k22++] = ey;
-                    cur->edgeN0[k22++] = ez;
+                    (&cur->edgeNormals[0].x)[normalComponentIndex++] = ex;
+                    (&cur->edgeNormals[0].x)[normalComponentIndex++] = ey;
+                    (&cur->edgeNormals[0].x)[normalComponentIndex++] = ez;
                     xw++;
                     yw++;
                     zw++;
                 }
-                if (deg) {
+                if (degenerateEdge) {
                     continue;
                 }
             }
 
-            *(s8*)&cur->surfaceType = (u8)trackGetPackedSurfaceType((int*)blk);
+            *(s8*)&cur->surfaceType = (u8)trackGetPackedSurfaceType(group);
             cur->minMaxY = (u8)((maxYi << 4) | minYi);
             cur->flags = 10;
             cur->flags |= 8;
@@ -2635,40 +2554,87 @@ TrackTriangle* trackBuildModelTriangles(TrackTriangle* cur, TrackBlockDescriptor
 
 /* trackBuildBlockTriangles -- gather map-block collision triangles overlapping
  * the query box into the buffer at cur; returns advanced cursor. */
-TrackTriangle* trackBuildBlockTriangles(TrackTriangle* cur, int x0, int y0, int z0, int x1, int y1, int z1, int flags,
-                                        u8 doEdges) {
+TrackTriangle* trackBuildBlockTriangles(cur, x0, y0, z0, x1, y1, z1, flags, doEdges)
+TrackTriangle* cur;
+int x0;
+int y0;
+int z0;
+int x1;
+int y1;
+int z1;
+int flags;
+
+u8 doEdges;
+{
     MapBlockData* cells[16];
-    f32 edges[3][3];
-    f32 vertices[3][3];
-    f32 en[3];
+    Vec edgeVectors[3];
+    Vec triangleVertices[3];
+    Vec edgeNormal;
     uintptr_t offA;
+    uintptr_t offB;
+    uintptr_t offC;
     int* firstp;
     int last;
     int mask16;
     int f40, f80, f200, f120, f20, f8, f100, f4;
-    int gx0, gz0, gx1, gz1;
-    uintptr_t offB;
-    MapBlockData **cellp, **cw;
-    int gx, gz;
-    int count, layer;
-    int *descp, *dw;
-    uintptr_t offC;
-    int relx0, relz0, relx1, relz1;
-    int i;
-    int vEnd;
-    u8* triEnd;
-    u8 typeb;
-    uintptr_t bb;
-    u32 dmaflip;
+    int* q2;
     MapBlockData** p1;
     int* q1;
     MapBlockData** p2;
-    int* q2;
+    MapBlockData** cellp;
+    MapBlockData** cw;
+    int* dw;
+    Vec* edgeCursor;
+    int layer;
+    Vec* secondVertex;
+    int* descp;
+    int gx0;
+    int relx0;
+    int relz0;
+    int relx1;
+    int gx1;
+    int i;
+    int vEnd;
+    CollisionPolygonGroup* groupEnd;
+    u8 typeb;
+    uintptr_t bb;
+    u32 dmaflip;
+    int gz0;
+    int relz1;
+    int gz1;
+    int gx;
+    int gz;
+    MapBlockData* blk;
+    MapTriIndex* triangle;
+    int edgeIndex;
+    int dxoff;
+    int dzoff;
+    int t0;
+    int normalComponentIndex;
+    int layerCount;
+    int columnCount;
+    int count;
+    int x;
+    int j;
+    int yy;
+    u8 type;
+    int minX;
+    u8 minYi;
+    int maxX;
+    int minY;
+    int maxY;
+    int minZ;
+    u8 maxYi;
+    int maxZ;
+    CollisionPolygonGroup* group;
+    int z;
+    u16* tw;
+    u8* vo;
 
-    x0 = x0 - gMapBlockOriginWorldX;
-    z0 = z0 - gMapBlockOriginWorldZ;
-    x1 = x1 - gMapBlockOriginWorldX;
-    z1 = z1 - gMapBlockOriginWorldZ;
+    x0 -= gMapBlockOriginWorldX;
+    z0 -= gMapBlockOriginWorldZ;
+    x1 -= gMapBlockOriginWorldX;
+    z1 -= gMapBlockOriginWorldZ;
     if (x0 > x1) {
         x0 ^= x1;
         x1 ^= x0;
@@ -2691,17 +2657,16 @@ TrackTriangle* trackBuildBlockTriangles(TrackTriangle* cur, int x0, int y0, int 
     descp = (int*)gTrackGridOrigin;
     dw = descp;
     do {
-        for (gx = gx0, p1 = cw, q1 = dw; gx <= gx1 && count < 16; gx++) {
-            for (gz = gz0, p2 = p1, q2 = q1; gz <= gz1 && count < 16; gz++) {
-                MapBlockData* blk = mapGetBlockAtPos(gx, gz, layer);
-                if (blk != NULL) {
-                    *p2 = blk;
-                    q2[0] = gx * 0x280;
-                    q2[2] = gz * 0x280;
-                    p2++;
-                    q2 += 3;
-                    p1++;
-                    q1 += 3;
+        for (gx = gx0, p1 = cw, q1 = dw, layerCount = 0; gx <= gx1 && count < 16; gx++) {
+            for (gz = gz0, p2 = &p1[layerCount], q2 = &q1[layerCount * 3], columnCount = 0; gz <= gz1 && count < 16;
+                 gz++) {
+                MapBlockData* gridBlock = mapGetBlockAtPos(gx, gz, layer);
+                if (gridBlock != NULL) {
+                    p2[columnCount] = gridBlock;
+                    q2[columnCount * 3] = gx * 0x280;
+                    q2[columnCount * 3 + 2] = gz * 0x280;
+                    columnCount++;
+                    layerCount++;
                     cw++;
                     dw += 3;
                     count++;
@@ -2717,10 +2682,10 @@ TrackTriangle* trackBuildBlockTriangles(TrackTriangle* cur, int x0, int y0, int 
 
     {
         MapBlockData* c0 = cells[0];
-        void* p = mapBlockGetPolygon(c0, 0);
+        void* initialPolygon = mapBlockGetPolygon(c0, 0);
         dmaflip = 0;
         offA = 0;
-        cacheAllocAndCopy((u8*)p, c0->nPolygons << 3, &offA, &offB, 0x2000);
+        cacheAllocAndCopy((u8*)initialPolygon, c0->nPolygons << 3, &offA, &offB, 0x2000);
         cacheAllocAndCopy((u8*)c0->vertices, c0->vertexCount * 6, &offB, &offC, 0x2000);
     }
     i = 0;
@@ -2733,29 +2698,28 @@ TrackTriangle* trackBuildBlockTriangles(TrackTriangle* cur, int x0, int y0, int 
     f8 = (u16)flags & 8;
     f100 = (u16)flags & 0x100;
     f4 = (u16)flags & 4;
-    last = count - 1;
+    /* Keep the copy and decrement separate for the retail spill-slot order. */
+    last = count;
+    last--;
     for (; i < count; i++) {
-        MapBlockData* blk;
         uintptr_t vb;
-        u8* tri;
         s16 mask;
         s16 bit;
         int pos;
-        int dxoff, dzoff;
-        u8* tri0;
-
+        CollisionPolygonGroup* groups;
         bb = offA;
         vb = offB;
         if (i < last) {
             MapBlockData* next = cellp[1];
             u32 nextBase;
-            void* p;
-            int c13, c14;
-            dmaflip ^= 0x2000;
+            void* nextPolygon;
+            int c13;
+            int c14;
+            dmaflip ^= 0x2000u;
             nextBase = dmaflip + 0x2000;
-            p = mapBlockGetPolygon(next, 0);
+            nextPolygon = mapBlockGetPolygon(next, 0);
             offA = dmaflip;
-            c13 = cacheAllocAndCopy((u8*)p, next->nPolygons << 3, &offA, &offB, nextBase);
+            c13 = cacheAllocAndCopy((u8*)nextPolygon, next->nPolygons << 3, &offA, &offB, nextBase);
             c14 = cacheAllocAndCopy((u8*)next->vertices, next->vertexCount * 6, &offB, &offC, nextBase);
             cacheQueueWait((u8)(c13 + c14));
         } else {
@@ -2767,8 +2731,8 @@ TrackTriangle* trackBuildBlockTriangles(TrackTriangle* cur, int x0, int y0, int 
         relx1 = x1 - descp[0];
         relz0 = z0 - descp[2];
         relz1 = z1 - descp[2];
-        descp[0] = descp[0] + gMapBlockOriginWorldX;
-        descp[2] = descp[2] + gMapBlockOriginWorldZ;
+        descp[0] += gMapBlockOriginWorldX;
+        descp[2] += gMapBlockOriginWorldZ;
         if (relx0 < 0) {
             relx0 = 0;
         }
@@ -2798,15 +2762,12 @@ TrackTriangle* trackBuildBlockTriangles(TrackTriangle* cur, int x0, int y0, int 
             }
             bit = bit << 1;
         }
-        tri0 = blk->polygonGroups;
-        tri = tri0;
-        triEnd = tri0 + blk->polyGroupCount * 0x14;
+        groups = blk->polygonGroups;
+        group = groups;
+        groupEnd = groups + blk->polyGroupCount;
         mask16 = mask;
-        for (; tri < triEnd; tri += 0x14) {
-            u32 tf = ((MapTriGroup*)tri)->flags;
-            int t0;
-            u8 type;
-            u8* vq;
+        for (; group < groupEnd; group++) {
+            u32 tf = group->flags;
 
             if ((tf & 0x10) && f40) {
                 continue;
@@ -2831,46 +2792,44 @@ TrackTriangle* trackBuildBlockTriangles(TrackTriangle* cur, int x0, int y0, int 
                 }
                 type = 2;
             }
-            if (((MapTriGroup*)tri)->minY + blk->collisionYOffset > y1) {
+            if (group->minY + blk->collisionYOffset > y1) {
                 continue;
             }
-            if (((MapTriGroup*)tri)->maxY + blk->collisionYOffset < y0) {
+            if (group->maxY + blk->collisionYOffset < y0) {
                 continue;
             }
-            if (((MapTriGroup*)tri)->minX > relx1) {
+            if (group->minX > relx1) {
                 continue;
             }
-            if (((MapTriGroup*)tri)->maxX < relx0) {
+            if (group->maxX < relx0) {
                 continue;
             }
-            if (((MapTriGroup*)tri)->minZ > relz1) {
+            if (group->minZ > relz1) {
                 continue;
             }
-            if (((MapTriGroup*)tri)->maxZ < relz0) {
+            if (group->maxZ < relz0) {
                 continue;
             }
             if (tf & 4) {
                 type |= 8;
             }
-            typeb = trackGetPackedSurfaceType((int*)tri);
-            t0 = ((MapTriGroup*)tri)->firstTri;
-            vq = (u8*)(uintptr_t)(bb + t0 * 8);
-            vEnd = ((MapTriGroup*)tri)[1].firstTri;
-            for (; t0 < vEnd; t0++, vq += 8) {
+            typeb = trackGetPackedSurfaceType(group);
+            t0 = group->firstTri;
+            triangle = (MapTriIndex*)(bb + t0 * sizeof(MapTriIndex));
+            vEnd = group[1].firstTri;
+            secondVertex = &triangleVertices[1];
+            for (; t0 < vEnd; t0++, triangle++) {
                 s16* vp;
-                u8 maxYi, minYi;
-                u16* tw;
-                int minX, maxX, minY, maxY, minZ, maxZ;
-                int j;
+                Vec* vertexCursor;
                 f32 mag;
 
-                if ((mask16 & ((MapTriIndex*)vq)->cellMask & 0xff) == 0) {
+                if ((mask16 & triangle->cellMask & 0xff) == 0) {
                     continue;
                 }
-                if ((mask16 & ((MapTriIndex*)vq)->cellMask & 0xff00) == 0) {
+                if ((mask16 & triangle->cellMask & 0xff00) == 0) {
                     continue;
                 }
-                vp = (s16*)(uintptr_t)(vb + ((MapTriIndex*)vq)->vert[0] * 6);
+                vp = (s16*)(vb + triangle->vert[0] * 6);
                 minX = vp[0] >> 3;
                 maxX = minX;
                 minY = (vp[1] >> 3) + blk->collisionYOffset;
@@ -2880,18 +2839,19 @@ TrackTriangle* trackBuildBlockTriangles(TrackTriangle* cur, int x0, int y0, int 
                 cur->vx[0] = minX + dxoff;
                 cur->vy[0] = minY;
                 cur->vz[0] = minZ + dzoff;
-                vertices[0][0] = __OSs16tof32(&cur->vx[0]);
-                vertices[0][1] = __OSs16tof32(&cur->vy[0]);
-                vertices[0][2] = __OSs16tof32(&cur->vz[0]);
+                triangleVertices[0].x = __OSs16tof32(&cur->vx[0]);
+                triangleVertices[0].y = __OSs16tof32(&cur->vy[0]);
+                triangleVertices[0].z = __OSs16tof32(&cur->vz[0]);
                 maxYi = 0;
                 minYi = 0;
                 j = 1;
-                tw = &((MapTriIndex*)vq)->vert[1];
+                tw = &triangle->vert[1];
+                vo = (u8*)cur + 2;
+                vertexCursor = &triangleVertices[1];
                 for (; j < 3; j++) {
-                    int x, yy, z;
-                    vp = (s16*)(uintptr_t)(vb + *tw * 6);
+                    vp = (s16*)(vb + *tw * 6);
                     x = vp[0] >> 3;
-                    yy = blk->collisionYOffset + (vp[1] >> 3);
+                    yy = (vp[1] >> 3) + blk->collisionYOffset;
                     z = vp[2] >> 3;
                     if (x > maxX) {
                         maxX = x;
@@ -2910,13 +2870,15 @@ TrackTriangle* trackBuildBlockTriangles(TrackTriangle* cur, int x0, int y0, int 
                     } else if (z < minZ) {
                         minZ = z;
                     }
-                    cur->vx[j] = x + dxoff;
-                    cur->vy[j] = yy;
-                    cur->vz[j] = z + dzoff;
-                    vertices[j][0] = __OSs16tof32(&cur->vx[j]);
-                    vertices[j][1] = __OSs16tof32(&cur->vy[j]);
-                    vertices[j][2] = __OSs16tof32(&cur->vz[j]);
+                    ((TrackTriangle*)vo)->vx[0] = x + dxoff;
+                    ((TrackTriangle*)vo)->vy[0] = yy;
+                    ((TrackTriangle*)vo)->vz[0] = z + dzoff;
+                    vertexCursor->x = __OSs16tof32(((TrackTriangle*)vo)->vx);
+                    vertexCursor->y = __OSs16tof32(((TrackTriangle*)vo)->vy);
+                    vertexCursor->z = __OSs16tof32(((TrackTriangle*)vo)->vz);
                     tw++;
+                    vo += 2;
+                    vertexCursor++;
                 }
                 if (minY > y1) {
                     continue;
@@ -2937,9 +2899,9 @@ TrackTriangle* trackBuildBlockTriangles(TrackTriangle* cur, int x0, int y0, int 
                     continue;
                 }
 
-                PSVECSubtract((Vec*)vertices[0], (Vec*)vertices[1], (Vec*)edges[0]);
-                PSVECSubtract((Vec*)vertices[1], (Vec*)vertices[2], (Vec*)edges[1]);
-                PSVECCrossProduct((Vec*)edges[0], (Vec*)edges[1], (Vec*)cur->planeN);
+                PSVECSubtract(&triangleVertices[0], secondVertex, &edgeVectors[0]);
+                PSVECSubtract(secondVertex, &triangleVertices[2], &edgeVectors[1]);
+                PSVECCrossProduct(&edgeVectors[0], &edgeVectors[1], (Vec*)cur->planeN);
                 mag = PSVECMag((Vec*)cur->planeN);
                 if (!(mag > 0.0f)) {
                     continue;
@@ -2961,41 +2923,37 @@ TrackTriangle* trackBuildBlockTriangles(TrackTriangle* cur, int x0, int y0, int 
                         continue;
                     }
                 }
-                cur->planeD = -PSVECDotProduct((Vec*)cur->planeN, (Vec*)vertices[0]);
+                cur->planeD = -PSVECDotProduct((Vec*)cur->planeN, &triangleVertices[0]);
                 if (doEdges) {
-                    int k22, deg, j2;
-                    f32* ep;
-                    f32 one, eps;
-                    PSVECSubtract((Vec*)vertices[2], (Vec*)vertices[0], (Vec*)edges[2]);
-                    k22 = 0;
-                    deg = 0;
-                    j2 = 0;
-                    ep = edges[0];
-                    eps = 0.0f;
-                    one = 1.0f;
+                    int degenerateEdge;
+                    PSVECSubtract(&triangleVertices[2], &triangleVertices[0], &edgeVectors[2]);
+                    normalComponentIndex = 0;
+                    degenerateEdge = 0;
+                    edgeIndex = 0;
+                    edgeCursor = edgeVectors;
                     do {
                         f32 m;
-                        PSVECCrossProduct((Vec*)cur->planeN, (Vec*)ep, (Vec*)en);
-                        m = PSVECMag((Vec*)en);
-                        if (m > eps) {
-                            m = one / m;
-                            PSVECScale((Vec*)en, (Vec*)en, m);
-                            cur->edgeN0[k22++] = en[0];
-                            cur->edgeN0[k22++] = en[1];
-                            cur->edgeN0[k22++] = en[2];
+                        PSVECCrossProduct((Vec*)cur->planeN, edgeCursor, &edgeNormal);
+                        m = PSVECMag(&edgeNormal);
+                        if (m > 0.0f) {
+                            m = 1.0f / m;
+                            PSVECScale(&edgeNormal, &edgeNormal, m);
+                            (&cur->edgeNormals[0].x)[normalComponentIndex++] = edgeNormal.x;
+                            (&cur->edgeNormals[0].x)[normalComponentIndex++] = edgeNormal.y;
+                            (&cur->edgeNormals[0].x)[normalComponentIndex++] = edgeNormal.z;
                         } else {
-                            deg = 1;
+                            degenerateEdge = 1;
                             break;
                         }
-                        ep += 3;
-                        j2++;
-                    } while (j2 < 3);
-                    if (deg) {
+                        edgeCursor++;
+                        edgeIndex++;
+                    } while (edgeIndex < 3);
+                    if (degenerateEdge) {
                         continue;
                     }
                 }
                 {
-                    u32 tf2 = ((MapTriGroup*)tri)->flags;
+                    u32 tf2 = group->flags;
                     u8 t2;
                     if (tf2 & 8) {
                         t2 = 0xe;
@@ -3020,7 +2978,6 @@ TrackTriangle* trackBuildBlockTriangles(TrackTriangle* cur, int x0, int y0, int 
     }
     return cur;
 }
-
 void trackIntersectBroadphase(GameObject* obj, TrackQueryBounds* ranges, u32 queryMask, int b) {
     f32 x0 = (f32)(ranges->minX - 5);
     f32 x1 = (f32)(ranges->maxX + 5);
@@ -3046,7 +3003,7 @@ void trackIntersectBroadphase(GameObject* obj, TrackQueryBounds* ranges, u32 que
         desc->firstTriangle = 0;
         desc++;
         descEnd = &gTrackBlockDescriptors[20];
-        gTrackTriangleBufferEnd = gTrackTriangleBuffer + 1200;
+        gTrackTriangleBufferEnd = gTrackTriangleBuffer + TRACK_TRIANGLE_CAPACITY;
         masked = queryMask & 0xffff;
         if ((masked & 0x10) != 0) {
             cur = gTrackTriangleBuffer;
@@ -3082,15 +3039,15 @@ void trackIntersectBroadphase(GameObject* obj, TrackQueryBounds* ranges, u32 que
                 if (transformState->pad10E != 0) {
                     continue;
                 }
-                model = (ModelFileHeader**)resetObj->modelBanks[(s8)hitState->stateIndex];
+                model = (ModelFileHeader**)resetObj->banks[(s8)hitState->stateIndex];
                 if (model == NULL) {
                     continue;
                 }
-                hdr = *model;
+                hdr = (ModelFileHeader*)*model;
                 if (hdr->collisionBlockCount == 0) {
                     continue;
                 }
-                r = (f32)(u32)modelFileHeaderGetCullDistance((ModelFileHeader*)hdr);
+                r = (f32)(u32)modelFileHeaderGetCullDistance(hdr);
                 c = resetObj->worldPosX;
                 if (x1 < c - r) {
                     continue;
@@ -3193,8 +3150,8 @@ void hitDetect_calcSweptSphereBounds(TrackQueryBounds* boundsOut, f32* startPoin
     }
 }
 
-void* trackGetBlockDescriptors(u32* outVal) {
-    *outVal = gActiveTrackBlockCount;
+TrackBlockDescriptor* trackGetBlockDescriptors(u32* outCount) {
+    *outCount = gActiveTrackBlockCount;
     return gTrackBlockDescriptors;
 }
 
@@ -3203,28 +3160,21 @@ void trackGetGridOrigin(int** outOrigin) {
 }
 
 void trackGetTriangleBuffer(int* outCount, TrackTriangle** outTable) {
-    TrackBlockDescriptor* descriptors = gTrackBlockDescriptors;
-    *outCount = descriptors[gActiveTrackBlockCount].firstTriangle;
+    *outCount = gTrackBlockDescriptors[gActiveTrackBlockCount].firstTriangle;
     *outTable = gTrackTriangleBuffer;
 }
 
 void trackInitCollisionBuffers(void) {
     int i;
-    int off;
     if (gTrackTriangleBuffer == NULL) {
-        gTrackTriangleBuffer = mmAlloc(1200 * sizeof(TrackTriangle), 0xffff00ff, 0);
-        gIntersectLinePool = mmAlloc(0x5dc0, 0xffff00ff, 0);
-        gIntersectPoints = mmAlloc(0x4fb0, 0xffff00ff, 0);
-        gIntersectLineIndexTable = mmAlloc(0xbb8, 0xffff00ff, 0);
+        gTrackTriangleBuffer = mmAlloc(TRACK_TRIANGLE_CAPACITY * sizeof(TrackTriangle), 0xffff00ff, 0);
+        gIntersectLinePool = mmAlloc(INTERSECT_LINE_CAPACITY * sizeof(IntersectLine), 0xffff00ff, 0);
+        gIntersectPoints = mmAlloc(INTERSECT_POINT_CAPACITY * sizeof(Vec), 0xffff00ff, 0);
+        gIntersectLineIndexTable = mmAlloc(INTERSECT_LINE_CAPACITY * sizeof(s16), 0xffff00ff, 0);
         gMapDynamicSlots = mmAlloc(MAP_DYNAMIC_SLOT_COUNT * sizeof(MapDynamicSlot), 0xffff00ff, 0);
     }
-    off = 0;
-    for (i = 0; i < 4; i++) {
-        int j;
-        for (j = 0; j < 16; j++) {
-            ((MapDynamicSlot*)((u8*)gMapDynamicSlots + off))[j].cooldown = 0;
-        }
-        off += sizeof(MapDynamicSlot) * 16;
+    for (i = 0; i < MAP_DYNAMIC_SLOT_COUNT; i++) {
+        gMapDynamicSlots[i].cooldown = 0;
     }
     gIntersectLineCount = 0;
     gIntersectPointCount = 0;

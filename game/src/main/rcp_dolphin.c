@@ -32,6 +32,11 @@
 #include "track/intersect_hud_color.h"
 #include "main/shader_init.h"
 
+/* Address-based reads preserve the shared named distortion coefficients. */
+const f32 sRcpDistortRadiusScale = 2.146452f;
+const f32 sRcpDistortFalloffPower = 2.520326f;
+const f32 sRcpDistortStrengthScale = 255.0f;
+
 u8 gRcpDistortSlotIndex;
 u8 gRcpDistortGroup;
 void* gRcpDistortTexture;
@@ -68,7 +73,7 @@ static inline void gxLoadObjectLights(GameObject* model, ModelLightStruct** ligh
 
 #define RCP_DISTORT_TEXTURE_ID 0x5dc
 
-extern u8 gRcpWarpDistortDisplayList[0x6640] __attribute__((aligned(32)));
+extern u8 gRcpWarpDistortDisplayList[0x6640] ATTRIBUTE_ALIGN(32);
 
 static void Rcp_SetupDistortionRenderState(void);
 
@@ -251,7 +256,7 @@ void Rcp_UpdateDistortionTextures(void) {
             GXCopyTex(((RcpDistortSlot*)slots[0])[i].texture + sizeof(Texture), 0);
             tex = (Texture*)((RcpDistortSlot*)slots[0])[i].texture;
             if (tex->preloaded != 0) {
-                GXPreLoadEntireTexture(textureGetGXTexObj((Texture*)tex), textureGetGXTexRegion((Texture*)tex));
+                GXPreLoadEntireTexture(textureGetGXTexObj(tex), textureGetGXTexRegion(tex));
             }
         }
     }
@@ -283,7 +288,7 @@ void Rcp_UpdateDistortionTextures(void) {
             GXCopyTex(((RcpDistortSlot*)slots[0])[i].texture + sizeof(Texture), (i == clearSlot) ? GX_TRUE : GX_FALSE);
             tex = (Texture*)((RcpDistortSlot*)slots[0])[i].texture;
             if (tex->preloaded != 0) {
-                GXPreLoadEntireTexture(textureGetGXTexObj((Texture*)tex), textureGetGXTexRegion((Texture*)tex));
+                GXPreLoadEntireTexture(textureGetGXTexObj(tex), textureGetGXTexRegion(tex));
             }
         }
     }
@@ -382,21 +387,21 @@ void Rcp_InitDistortionEffects(void) {
     gRcpDistortSlotIndex = i = 0;
     cfg = &gRcpDistortConfigs[0].radius;
     slots = gRcpDistortSlots;
-    radiusScale = 2.146452f;
-    strengthScale = 255.0f;
+    radiusScale = *(const f32*)&sRcpDistortRadiusScale;
+    strengthScale = *(const f32*)&sRcpDistortStrengthScale;
     do {
         strength = cfg[i * 2 + 1];
         (slot = &slots[gRcpDistortSlotIndex])->colR = 0xff;
         slot->colG = 0xff;
         slot->colB = 0xff;
-        falloff = radiusScale / powfCoreHighPrecision(cfg[i * 2], 2.520326f);
+        falloff = radiusScale / powfCoreHighPrecision(cfg[i * 2], *(const f32*)&sRcpDistortFalloffPower);
         slot = &slots[gRcpDistortSlotIndex];
         pairIdx = i & 1;
         slot->params[pairIdx] = falloff;
         *(s8*)(&slot->scaleR + pairIdx) = strengthScale * strength;
         slot->mode = 1;
         if (pairIdx != 0) {
-            gRcpDistortSlotIndex = gRcpDistortSlotIndex + 1;
+            gRcpDistortSlotIndex += 1;
         }
         i++;
     } while (i < 6);

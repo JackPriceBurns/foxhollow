@@ -5,6 +5,7 @@
 #include "main/audio/music_trigger_ids.h"
 #include "main/dll/player_motion.h"
 #include "main/frame_timing.h"
+#include "main/gamebit_ids.h"
 #include "main/gamebits.h"
 #include "main/objtype.h"
 #include "main/object_render.h"
@@ -53,9 +54,9 @@ int gWindLiftDurationTable[WINDLIFT_DURATION_ENTRY_COUNT][2] = {
 };
 
 int gWindLiftEnableGameBitTable[WINDLIFT_ENABLE_GAME_BIT_ENTRY_COUNT][2] = {
-    {0xA94, 0x95},
-    {0xA98, 0x95},
-    {0xA99, 0x95},
+    {GAMEBIT_WM_WindLiftActivation0A94, GAMEBIT_Always1},
+    {GAMEBIT_WM_WindLiftActivation0A98, GAMEBIT_Always1},
+    {GAMEBIT_WM_WindLiftActivation0A99, GAMEBIT_Always1},
 };
 
 static void windLift_resetSlot(WindLiftSlot* slot) {
@@ -117,12 +118,12 @@ void windLift_updateRider(GameObject* obj, GameObject* rider, WindLiftSlot* slot
                 slot->phaseFlags |= WINDLIFT_SLOT_FLAG_RELEASE;
                 slot->phaseFlags &= ~WINDLIFT_SLOT_FLAG_HOLD;
                 ObjMsg_SendToObject(rider, WINDLIFT_RIDER_ENTER_MESSAGE, obj,
-                                    (((slot->phaseFlags & WINDLIFT_SLOT_PHASE_FLAGS) >> 4) << 8) | duration);
+                                    (void*)(uintptr_t)((((slot->phaseFlags & WINDLIFT_SLOT_PHASE_FLAGS) >> 4) << 8) | duration));
                 slot->phaseFlags &= ~WINDLIFT_SLOT_FLAG_LATCH;
             } else {
                 if (heightOffset > 30.0f) {
                     ObjMsg_SendToObject(rider, WINDLIFT_RIDER_ENTER_MESSAGE, obj,
-                                        (((slot->phaseFlags & WINDLIFT_SLOT_PHASE_FLAGS) >> 4) << 8) | duration);
+                                        (void*)(uintptr_t)((((slot->phaseFlags & WINDLIFT_SLOT_PHASE_FLAGS) >> 4) << 8) | duration));
                 }
                 slot->phaseFlags |= WINDLIFT_SLOT_FLAG_HOLD;
                 slot->phaseFlags &= ~WINDLIFT_SLOT_FLAG_RELEASE;
@@ -183,13 +184,13 @@ void windLift_updateRider(GameObject* obj, GameObject* rider, WindLiftSlot* slot
                 if (forceFactor < 0.0f) {
                     forceFactor = 0.0f;
                 }
-                forceFactor = forceFactor * forceFactor;
+                forceFactor *= forceFactor;
             } else {
                 forceFactor = 0.01f;
             }
         }
         slot->speedDelta = accelerationScale * forceFactor - 0.18f;
-        slot->riseSpeed = slot->riseSpeed + slot->speedDelta;
+        slot->riseSpeed += slot->speedDelta;
         if (slot->riseSpeed > 8.0f) {
             slot->riseSpeed = 8.0f;
         }
@@ -199,7 +200,7 @@ void windLift_updateRider(GameObject* obj, GameObject* rider, WindLiftSlot* slot
         if (heightOffset < 20.0f && riderGameBit != 0) {
             slot->riseSpeed = 0.0f;
             slot->oscillationCounter = 0;
-            ObjMsg_SendToObject(rider, WINDLIFT_RIDER_EXIT_MESSAGE, obj, riderGameBit);
+            ObjMsg_SendToObject(rider, WINDLIFT_RIDER_EXIT_MESSAGE, obj, (void*)(intptr_t)riderGameBit);
             slot->phaseFlags |= WINDLIFT_SLOT_FLAG_LATCH;
             if (isPlayer != 0) {
                 player->anim.velocityY = 0.0f;
@@ -216,7 +217,7 @@ void windLift_updateRider(GameObject* obj, GameObject* rider, WindLiftSlot* slot
             Player_SetLiftVelocityY(rider, 0.0f);
         }
         if (isPlayer == 0) {
-            ObjMsg_SendToObject(rider, WINDLIFT_RIDER_EXIT_MESSAGE, obj, riderGameBit);
+            ObjMsg_SendToObject(rider, WINDLIFT_RIDER_EXIT_MESSAGE, obj, (void*)(intptr_t)riderGameBit);
             slot->phaseFlags &= ~WINDLIFT_SLOT_RESET_FLAGS;
             slot->riseSpeed = 0.0f;
             slot->oscillationCounter = 0;
@@ -319,7 +320,7 @@ void windLift_update(GameObject* obj) {
             }
         }
         objects = objGetAllOfType(WINDLIFT_RIDER_OBJECT_GROUP, &objectCount);
-        objectCount = objectCount + 1;
+        objectCount += 1;
         if (objectCount > WINDLIFT_SLOT_COUNT) {
             objectCount = WINDLIFT_SLOT_COUNT;
         }

@@ -7,7 +7,7 @@
 
 typedef struct Dll6DEffectResourceView {
     ModgfxEffectVertex vertices[14];
-    s16 colors[12][3];
+    s16 triangleIndices[12][3];
     s16 allVertexIndices[14];
     s16 firstGroupIndices[8];
     s16 secondGroupIndices[8];
@@ -16,7 +16,7 @@ typedef struct Dll6DEffectResourceView {
 } Dll6DEffectResourceView;
 
 STATIC_ASSERT(offsetof(Dll6DEffectResourceView, vertices) == 0x000);
-STATIC_ASSERT(offsetof(Dll6DEffectResourceView, colors) == 0x08C);
+STATIC_ASSERT(offsetof(Dll6DEffectResourceView, triangleIndices) == 0x08C);
 STATIC_ASSERT(offsetof(Dll6DEffectResourceView, allVertexIndices) == 0x0D4);
 STATIC_ASSERT(offsetof(Dll6DEffectResourceView, firstGroupIndices) == 0x0F0);
 STATIC_ASSERT(offsetof(Dll6DEffectResourceView, secondGroupIndices) == 0x100);
@@ -47,52 +47,52 @@ void dll_6D_spawnEffect(GameObject* sourceObj, int variant, PartFxSpawnParams* s
     u8* resourceData = (u8*)gDll6DEffectResourceData;
     GameObject* context;
 
-    packet.entries[0].layer = 0;
-    packet.entries[0].flags = 0xe;
-    packet.entries[0].tex = &resourceData[offsetof(Dll6DEffectResourceView, allVertexIndices)];
-    packet.entries[0].mode = 0x80;
-    packet.entries[0].x = 0.0f;
-    packet.entries[0].y = -16000.0f;
-    packet.entries[0].z = 0.0f;
-    packet.entries[1].layer = 0;
-    packet.entries[1].flags = 7;
-    packet.entries[1].tex = &resourceData[offsetof(Dll6DEffectResourceView, secondGroupIndices)];
-    packet.entries[1].mode = 4;
-    packet.entries[1].x = 0.0f;
-    packet.entries[1].y = 0.0f;
-    packet.entries[1].z = 0.0f;
-    packet.entries[2].layer = 0;
-    packet.entries[2].flags = 7;
-    packet.entries[2].tex = &resourceData[offsetof(Dll6DEffectResourceView, firstGroupIndices)];
-    packet.entries[2].mode = 2;
-    packet.entries[2].x = 0.3f;
-    packet.entries[2].y = 0.7f;
-    packet.entries[2].z = 0.3f;
-    packet.entries[3].layer = 0;
-    packet.entries[3].flags = 7;
-    packet.entries[3].tex = &resourceData[offsetof(Dll6DEffectResourceView, secondGroupIndices)];
-    packet.entries[3].mode = 2;
-    packet.entries[3].x = 6.5f;
-    packet.entries[3].y = 0.7f;
-    packet.entries[3].z = 6.5f;
-    packet.entries[4].layer = 1;
-    packet.entries[4].flags = 0xe;
-    packet.entries[4].tex = &resourceData[offsetof(Dll6DEffectResourceView, allVertexIndices)];
-    packet.entries[4].mode = 0x4000;
-    packet.entries[4].x = 0.0f;
-    packet.entries[4].y = -3.0f;
-    packet.entries[4].z = 0.0f;
-    packet.entries[5].layer = 1;
-    packet.entries[5].flags = 7;
-    packet.entries[5].tex = &resourceData[offsetof(Dll6DEffectResourceView, firstGroupIndices)];
-    packet.entries[5].mode = 4;
-    packet.entries[5].x = 0.0f;
-    packet.entries[5].y = 0.0f;
-    packet.entries[5].z = 0.0f;
+    packet.entries[0].stageIndex = 0;
+    packet.entries[0].parameter = 0xe;
+    packet.entries[0].vertexIndices = (s16*)&resourceData[offsetof(Dll6DEffectResourceView, allVertexIndices)];
+    packet.entries[0].flags = 0x80;
+    packet.entries[0].valueX = 0.0f;
+    packet.entries[0].valueY = -16000.0f;
+    packet.entries[0].valueZ = 0.0f;
+    packet.entries[1].stageIndex = 0;
+    packet.entries[1].parameter = 7;
+    packet.entries[1].vertexIndices = (s16*)&resourceData[offsetof(Dll6DEffectResourceView, secondGroupIndices)];
+    packet.entries[1].flags = 4;
+    packet.entries[1].valueX = 0.0f;
+    packet.entries[1].valueY = 0.0f;
+    packet.entries[1].valueZ = 0.0f;
+    packet.entries[2].stageIndex = 0;
+    packet.entries[2].parameter = 7;
+    packet.entries[2].vertexIndices = (s16*)&resourceData[offsetof(Dll6DEffectResourceView, firstGroupIndices)];
+    packet.entries[2].flags = 2;
+    packet.entries[2].valueX = 0.3f;
+    packet.entries[2].valueY = 0.7f;
+    packet.entries[2].valueZ = 0.3f;
+    packet.entries[3].stageIndex = 0;
+    packet.entries[3].parameter = 7;
+    packet.entries[3].vertexIndices = (s16*)&resourceData[offsetof(Dll6DEffectResourceView, secondGroupIndices)];
+    packet.entries[3].flags = 2;
+    packet.entries[3].valueX = 6.5f;
+    packet.entries[3].valueY = 0.7f;
+    packet.entries[3].valueZ = 6.5f;
+    packet.entries[4].stageIndex = 1;
+    packet.entries[4].parameter = 0xe;
+    packet.entries[4].vertexIndices = (s16*)&resourceData[offsetof(Dll6DEffectResourceView, allVertexIndices)];
+    packet.entries[4].flags = 0x4000;
+    packet.entries[4].valueX = 0.0f;
+    packet.entries[4].valueY = -3.0f;
+    packet.entries[4].valueZ = 0.0f;
+    packet.entries[5].stageIndex = 1;
+    packet.entries[5].parameter = 7;
+    packet.entries[5].vertexIndices = (s16*)&resourceData[offsetof(Dll6DEffectResourceView, firstGroupIndices)];
+    packet.entries[5].flags = 4;
+    packet.entries[5].valueX = 0.0f;
+    packet.entries[5].valueY = 0.0f;
+    packet.entries[5].valueZ = 0.0f;
     packet.context.modeByte = 0;
     context = sourceObj;
-    packet.context.attachedSource = context;
-    packet.context.sourceMode = variant;
+    packet.context.sourceObject = context;
+    packet.context.variant = variant;
     packet.context.position[0] = 0.0f;
     packet.context.position[1] = 0.0f;
     packet.context.position[2] = 0.0f;
@@ -106,13 +106,13 @@ void dll_6D_spawnEffect(GameObject* sourceObj, int variant, PartFxSpawnParams* s
     packet.context.byte5A = 0;
     packet.context.textureFrameTimer = 0x10;
     packet.context.commandCount = 6;
-    packet.context.sequenceParams[0] = *(s16*)&resourceData[offsetof(Dll6DEffectResourceView, sequenceParams[0])];
-    packet.context.sequenceParams[1] = *(s16*)&resourceData[offsetof(Dll6DEffectResourceView, sequenceParams[1])];
-    packet.context.sequenceParams[2] = *(s16*)&resourceData[offsetof(Dll6DEffectResourceView, sequenceParams[2])];
-    packet.context.sequenceParams[3] = *(s16*)&resourceData[offsetof(Dll6DEffectResourceView, sequenceParams[3])];
-    packet.context.sequenceParams[4] = *(s16*)&resourceData[offsetof(Dll6DEffectResourceView, sequenceParams[4])];
-    packet.context.sequenceParams[5] = *(s16*)&resourceData[offsetof(Dll6DEffectResourceView, sequenceParams[5])];
-    packet.context.sequenceParams[6] = *(s16*)&resourceData[offsetof(Dll6DEffectResourceView, sequenceParams[6])];
+    packet.context.stageDurations[0] = *(s16*)&resourceData[offsetof(Dll6DEffectResourceView, sequenceParams[0])];
+    packet.context.stageDurations[1] = *(s16*)&resourceData[offsetof(Dll6DEffectResourceView, sequenceParams[1])];
+    packet.context.stageDurations[2] = *(s16*)&resourceData[offsetof(Dll6DEffectResourceView, sequenceParams[2])];
+    packet.context.stageDurations[3] = *(s16*)&resourceData[offsetof(Dll6DEffectResourceView, sequenceParams[3])];
+    packet.context.stageDurations[4] = *(s16*)&resourceData[offsetof(Dll6DEffectResourceView, sequenceParams[4])];
+    packet.context.stageDurations[5] = *(s16*)&resourceData[offsetof(Dll6DEffectResourceView, sequenceParams[5])];
+    packet.context.stageDurations[6] = *(s16*)&resourceData[offsetof(Dll6DEffectResourceView, sequenceParams[6])];
     packet.context.commands = packet.entries;
     packet.context.flags = 0x4000004;
     packet.context.flags |= spawnFlags;
@@ -128,8 +128,8 @@ void dll_6D_spawnEffect(GameObject* sourceObj, int variant, PartFxSpawnParams* s
         }
     }
     (*gModgfxInterface)
-        ->spawnEffect(&packet.context, 0, 0xe, (u8*)gDll6DEffectResourceData, 0xc,
-                      &resourceData[offsetof(Dll6DEffectResourceView, colors)], 0x34, 0);
+        ->spawnEffect(&packet.context, 0, 0xe, (ModgfxEffectVertex*)gDll6DEffectResourceData, 0xc,
+                      (s16*)(&resourceData[offsetof(Dll6DEffectResourceView, triangleIndices)]), 0x34, 0);
 }
 
 void dll_6D_release(void) {

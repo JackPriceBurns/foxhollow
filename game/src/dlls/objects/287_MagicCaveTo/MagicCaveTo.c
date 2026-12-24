@@ -10,7 +10,7 @@
 #include "main/audio/sfx_trigger_ids.h"
 #include "main/camera_interface.h"
 #include "main/dll/CAM/dll_0001_camcontrol.h"
-#include "main/dll/dll_00E2_staff.h"
+#include "dlls/objects/226.h"
 #include "main/dll/objfx.h"
 #include "main/dll/player_objects.h"
 #include "main/frame_timing.h"
@@ -32,39 +32,23 @@
 #define MAGIC_CAVE_TOP_EXIT_SEQUENCE     1
 #define MAGIC_CAVE_TOP_SEQUENCE_ARG_NONE -1
 
-#define MAGIC_CAVE_TOP_RANGE_SCALE      2
-#define MAGIC_CAVE_TOP_WARP_DISTANCE_SQ 225.0f
+#define MAGIC_CAVE_TOP_RANGE_SCALE 2
 
-#define MAGIC_CAVE_TOP_RUMBLE_START_DISTANCE_SQ 14400.0f
-#define MAGIC_CAVE_TOP_RUMBLE_STOP_DISTANCE_SQ  3600.0f
-#define MAGIC_CAVE_TOP_RUMBLE_PULSE_DISTANCE_SQ 8100.0f
-#define MAGIC_CAVE_TOP_RUMBLE_STRENGTH          3.0f
-#define MAGIC_CAVE_TOP_RUMBLE_DURATION          300.0f
-#define MAGIC_CAVE_TOP_STAFF_GLOW_MODE          5
-#define MAGIC_CAVE_TOP_STAFF_GLOW_DISABLED      0
-#define MAGIC_CAVE_TOP_STAFF_GLOW_ACTIVE        2
+#define MAGIC_CAVE_TOP_STAFF_GLOW_MODE     5
+#define MAGIC_CAVE_TOP_STAFF_GLOW_DISABLED 0
+#define MAGIC_CAVE_TOP_STAFF_GLOW_ACTIVE   2
+#define MAGIC_CAVE_TOP_ALPHA_OPAQUE        0xFF
 
-#define MAGIC_CAVE_TOP_FADE_MAX  100.0f
-#define MAGIC_CAVE_TOP_ALPHA_MAX 255.0f
-
-#define MAGIC_CAVE_TOP_BURST_SCALE              0.5f
-#define MAGIC_CAVE_TOP_BURST_MODE               2
-#define MAGIC_CAVE_TOP_BURST_FLAGS              0
-#define MAGIC_CAVE_TOP_BURST_PRIMARY_EFFECT     1
-#define MAGIC_CAVE_TOP_BURST_SECONDARY_EFFECT   5
-#define MAGIC_CAVE_TOP_BURST_DEFAULT_KIND       2
-#define MAGIC_CAVE_TOP_BURST_ALTERNATE_KIND     5
-#define MAGIC_CAVE_TOP_BURST_PRIMARY_CHANCE     0x32
-#define MAGIC_CAVE_TOP_BURST_SECONDARY_CHANCE   0x14
-#define MAGIC_CAVE_TOP_BURST_PRIMARY_HEIGHT     40.0f
-#define MAGIC_CAVE_TOP_BURST_SECONDARY_HEIGHT   5.0f
-#define MAGIC_CAVE_TOP_BURST_PRIMARY_ANGLE      18.0f
-#define MAGIC_CAVE_TOP_BURST_PRIMARY_ANGLE_LOW  8.0f
-#define MAGIC_CAVE_TOP_BURST_PRIMARY_ANGLE_HIGH 80.0f
-#define MAGIC_CAVE_TOP_BURST_SECONDARY_ANGLE    10.0f
-
-#define MAGIC_CAVE_TOP_TEXTURE_SWAP_DEFAULT 22
-#define MAGIC_CAVE_TOP_TEXTURE_SWAP_ALT     23
+#define MAGIC_CAVE_TOP_BURST_MODE             2
+#define MAGIC_CAVE_TOP_BURST_FLAGS            0
+#define MAGIC_CAVE_TOP_BURST_PRIMARY_EFFECT   1
+#define MAGIC_CAVE_TOP_BURST_SECONDARY_EFFECT 5
+#define MAGIC_CAVE_TOP_BURST_DEFAULT_KIND     2
+#define MAGIC_CAVE_TOP_BURST_ALTERNATE_KIND   5
+#define MAGIC_CAVE_TOP_BURST_PRIMARY_CHANCE   0x32
+#define MAGIC_CAVE_TOP_BURST_SECONDARY_CHANCE 0x14
+#define MAGIC_CAVE_TOP_TEXTURE_SWAP_DEFAULT   22
+#define MAGIC_CAVE_TOP_TEXTURE_SWAP_ALT       23
 
 #define MAGIC_CAVE_TOP_WALLED_CITY_MAP_SLOT 0xD
 #define MAGIC_CAVE_TOP_WARP_TRANSITION_TYPE 0
@@ -74,6 +58,23 @@
 #define MAGIC_CAVE_TOP_CAMERA_FLAGS        0
 #define MAGIC_CAVE_TOP_CAMERA_BLEND_FRAMES 0x1E
 #define MAGIC_CAVE_TOP_CAMERA_PRIORITY     0xFF
+
+#define MAGIC_CAVE_TOP_WARP_DISTANCE_SQ         225.0f
+#define MAGIC_CAVE_TOP_RUMBLE_START_DISTANCE_SQ 14400.0f
+#define MAGIC_CAVE_TOP_ZERO                     0.0f
+#define MAGIC_CAVE_TOP_RUMBLE_STOP_DISTANCE_SQ  3600.0f
+#define MAGIC_CAVE_TOP_RUMBLE_PULSE_DISTANCE_SQ 8100.0f
+#define MAGIC_CAVE_TOP_RUMBLE_STRENGTH          3.0f
+#define MAGIC_CAVE_TOP_RUMBLE_DURATION          300.0f
+#define MAGIC_CAVE_TOP_FADE_MAX                 100.0f
+#define MAGIC_CAVE_TOP_ALPHA_MAX                255.0f
+#define MAGIC_CAVE_TOP_BURST_PRIMARY_HEIGHT     40.0f
+#define MAGIC_CAVE_TOP_BURST_SCALE              0.5f
+#define MAGIC_CAVE_TOP_BURST_PRIMARY_ANGLE      18.0f
+#define MAGIC_CAVE_TOP_BURST_PRIMARY_ANGLE_LOW  8.0f
+#define MAGIC_CAVE_TOP_BURST_PRIMARY_ANGLE_HIGH 80.0f
+#define MAGIC_CAVE_TOP_BURST_SECONDARY_HEIGHT   5.0f
+#define MAGIC_CAVE_TOP_BURST_SECONDARY_ANGLE    10.0f
 
 int MagicCaveTop_getExtraSize(void) {
     return sizeof(MagicCaveTopState);
@@ -101,7 +102,7 @@ void MagicCaveTop_free(GameObject* obj) {
 }
 
 void MagicCaveTop_update(GameObject* obj) {
-    ObjFxParticleParams effectParams;
+    PartFxSpawnParams effectParams;
     GameObject* player;
     MagicCaveTopState* state;
     MagicCaveTopPlacement* placement;
@@ -170,7 +171,7 @@ void MagicCaveTop_update(GameObject* obj) {
                 lockLevel(mapDirIndex, 1);
             }
             if (obj->anim.mapEventSlot == MAGIC_CAVE_TOP_WALLED_CITY_MAP_SLOT) {
-                mainSetBits(GAMEBIT_WC_MagicCaveRelated0E05, 0);
+                mainSetBits(GAMEBIT_WC_EnvironmentInitialized, 0);
             }
             warpToMap(placement->warpMapId, MAGIC_CAVE_TOP_WARP_TRANSITION_TYPE);
             break;
@@ -182,7 +183,7 @@ void MagicCaveTop_update(GameObject* obj) {
         }
         if ((state->flags & MAGIC_CAVE_TOP_FLAG_RUMBLE_DISABLED) == 0) {
             if (distanceSquared >= MAGIC_CAVE_TOP_RUMBLE_START_DISTANCE_SQ) {
-                state->rumbleTimer = 0.0f;
+                state->rumbleTimer = MAGIC_CAVE_TOP_ZERO;
                 state->flags &= ~MAGIC_CAVE_TOP_FLAG_RUMBLE_COMPLETE;
                 if (fhConfigRevision() == 1 && player != NULL) {
                     staff = Player_GetStaffObject(player);
@@ -253,13 +254,13 @@ void MagicCaveTop_update(GameObject* obj) {
         }
     }
     if (isVisible != 0) {
-        if (state->fadeTimer == 0.0f) {
+        if (MAGIC_CAVE_TOP_ZERO == state->fadeTimer) {
             Sfx_PlayFromObject(obj, SFXTRIG_door_creak);
         }
         state->fadeTimer += timeDelta;
         if (state->fadeTimer > MAGIC_CAVE_TOP_FADE_MAX) {
             state->fadeTimer = MAGIC_CAVE_TOP_FADE_MAX;
-            obj->anim.alpha = MAGIC_CAVE_TOP_ALPHA_MAX;
+            obj->anim.alpha = MAGIC_CAVE_TOP_ALPHA_OPAQUE;
         } else {
             obj->anim.alpha = (u8)(int)(MAGIC_CAVE_TOP_ALPHA_MAX * (state->fadeTimer / MAGIC_CAVE_TOP_FADE_MAX));
         }
@@ -267,7 +268,7 @@ void MagicCaveTop_update(GameObject* obj) {
         obj->anim.alpha = 0;
     }
     if (obj->anim.alpha != 0) {
-        effectOriginXZ = 0.0f;
+        effectOriginXZ = MAGIC_CAVE_TOP_ZERO;
         effectParams.position[0] = effectOriginXZ;
         effectParams.position[1] = MAGIC_CAVE_TOP_BURST_PRIMARY_HEIGHT;
         effectParams.position[2] = effectOriginXZ;

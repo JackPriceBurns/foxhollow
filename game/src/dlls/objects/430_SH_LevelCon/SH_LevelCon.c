@@ -37,7 +37,8 @@
 #include "main/sky_interface.h"
 #include "sys/objects.h"
 
-#define SH_LEVELCONTROL_FLAG_REFRESH_MAP 0x2 /* re-apply map music on next tick; cleared at substate/music transitions */
+#define SH_LEVELCONTROL_FLAG_REFRESH_MAP                                                                               \
+    0x2u /* re-apply map music on next tick; cleared at substate/music transitions */
 #define SH_LEVELCONTROL_FLAG_THORNTAIL_TRIGGERED 0x40 /* ThornTail intro event already fired */
 #define SH_LEVELCONTROL_FLAG_EARLY_SCENE_STARTED 0x80 /* early cutscene sequence begun */
 
@@ -52,9 +53,8 @@
 
 #define SH_LEVELCONTROL_MAP_COUNTDOWN_RESET  5
 #define SH_LEVELCONTROL_MAP_COUNTDOWN_ENABLE 1
-#define SH_LEVELCONTROL_MAP_UNLOAD_FLAGS       0x20000000
+#define SH_LEVELCONTROL_MAP_UNLOAD_FLAGS     0x20000000
 #define SHLEVELCONTROL_AIRMETER_BGTEXTURE    0x5db /* air-meter background texture id */
-
 
 void SH_LevelControl_setMusic(ShLevelControlState* state);
 
@@ -83,7 +83,30 @@ ShLevelControlTables gShLevelControlTables = {
      439, 442, 442, 442, 436, 96,  96,  96,  96,  96, 436, 96, 96, 96},
     {-1, -1,  -1, -1,  -1, -1, 424, -1, -1, -1, -1, -1, -1, -1,
      -1, 424, -1, 424, -1, -1, -1,  -1, -1, -1, -1, -1, -1, -1}};
+OBJECT_INIT_ADAPTER(gSH_LevelControlObjDescriptorInitAdapter, SH_LevelControl_init, obj)
+OBJECT_FREE_ADAPTER(gSH_LevelControlObjDescriptorFreeAdapter, SH_LevelControl_free)
+OBJECT_EXTRA_SIZE_ADAPTER(gSH_LevelControlObjDescriptorExtraSizeAdapter, SH_LevelControl_getExtraSize)
 
+ObjectDescriptor gSH_LevelControlObjDescriptor = {
+    {
+        {
+            0,
+            0,
+            0,
+            OBJECT_DESCRIPTOR_FLAGS_10_SLOTS,
+        },
+        0,
+        0,
+    },
+    0,
+    gSH_LevelControlObjDescriptorInitAdapter,
+    SH_LevelControl_update,
+    0,
+    0,
+    gSH_LevelControlObjDescriptorFreeAdapter,
+    0,
+    gSH_LevelControlObjDescriptorExtraSizeAdapter,
+};
 
 char sShLevelControlNumBloopsFormat[] = "numBloops %d\n";
 
@@ -154,8 +177,7 @@ void SH_LevelControl_updateTotemPuzzleMapState(void* obj, void* state) {
     runtime->mapEventCountdown--;
 }
 
-void GameBitLatch_Update(int* activeMask, int mask, s16 clearIfSetBit, s16 clearIfClearBit, s16 latchBit,
-                         int musicId) {
+void GameBitLatch_Update(int* activeMask, int mask, s16 clearIfSetBit, s16 clearIfClearBit, s16 latchBit, int musicId) {
     u8 clearIfSetBitValid = clearIfSetBit != -1;
     u8 clearIfClearBitValid = clearIfClearBit != -1;
 
@@ -175,7 +197,7 @@ void GameBitLatch_Update(int* activeMask, int mask, s16 clearIfSetBit, s16 clear
         if (musicId != -1) {
             Music_Trigger(musicId, 0);
         }
-        *activeMask = *activeMask & ~mask;
+        *activeMask &= ~mask;
     } else {
         if (clearIfClearBitValid == 0 || mainGetBit(clearIfClearBit) == 0) {
             if (mainGetBit(latchBit) == 0) {
@@ -192,12 +214,12 @@ void GameBitLatch_Update(int* activeMask, int mask, s16 clearIfSetBit, s16 clear
         if (musicId != -1) {
             Music_Trigger(musicId, 1);
         }
-        *activeMask = *activeMask | mask;
+        *activeMask |= mask;
     }
 }
 
-void GameBitLatch_UpdateInverted(int* activeMask, int mask, s16 clearIfSetBit, s16 clearIfClearBit,
-                                 s16 latchBit, int musicId) {
+void GameBitLatch_UpdateInverted(int* activeMask, int mask, s16 clearIfSetBit, s16 clearIfClearBit, s16 latchBit,
+                                 int musicId) {
     mainSetBits(latchBit, !mainGetBit(latchBit));
     GameBitLatch_Update(activeMask, mask, clearIfSetBit, clearIfClearBit, latchBit, musicId);
     mainSetBits(latchBit, !mainGetBit(latchBit));
@@ -220,17 +242,18 @@ void GameBitLatch_UpdateByteInverted(u8* activeMask, u8 mask, s16 clearIfSetBit,
 }
 
 void SH_LevelControl_setMusic(ShLevelControlState* state) {
+    /* Retail tests the shared flag word through its signed view. */
     if ((*gSkyInterface)->getSunPosition(0) != 0) {
         if (state->dayNightMusicLatch == 0x39 || state->dayNightMusicLatch == -1) {
             state->dayNightMusicLatch = 0x2d;
-        if ((state->flags & 1) != 0) {
+            if (((s32)state->flags & 1) != 0) {
                 Music_Trigger(MUSICTRIG_nightjungle, 0);
                 Music_Trigger(MUSICTRIG_PU1_Mysterious, 1);
             }
         }
         if (state->musicLatch == 0xc2 || state->musicLatch == -1) {
             state->musicLatch = 0xce;
-            if ((state->flags & 2) != 0) {
+            if (((s32)state->flags & 2) != 0) {
                 Music_Trigger(MUSICTRIG_cldrnr_walkabout, 0);
                 Music_Trigger(MUSICTRIG_CRF_Swim, 1);
             }
@@ -238,14 +261,14 @@ void SH_LevelControl_setMusic(ShLevelControlState* state) {
     } else {
         if (state->dayNightMusicLatch == 0x2d || state->dayNightMusicLatch == -1) {
             state->dayNightMusicLatch = 0x39;
-            if ((state->flags & 1) != 0) {
+            if (((s32)state->flags & 1) != 0) {
                 Music_Trigger(MUSICTRIG_PU1_Mysterious, 0);
                 Music_Trigger(MUSICTRIG_nightjungle, 1);
             }
         }
         if (state->musicLatch == 0xce || state->musicLatch == -1) {
             state->musicLatch = 0xc2;
-            if ((state->flags & 2) != 0) {
+            if (((s32)state->flags & 2) != 0) {
                 Music_Trigger(MUSICTRIG_CRF_Swim, 0);
                 Music_Trigger(MUSICTRIG_cldrnr_walkabout, 1);
             }
@@ -255,13 +278,13 @@ void SH_LevelControl_setMusic(ShLevelControlState* state) {
         if (mainGetBit(GAMEBIT_SH_Landed064B) != 0) {
             mainSetBits(GAMEBIT_KrazTest1Related0390, 1);
         }
-        GameBitLatch_Update((int*)&state->flags, 1, 0x1a7, GAMEBIT_SH_Landed064B,
+        GameBitLatch_Update((int*)&state->flags, 1, GAMEBIT_MusicLatchClear01A7, GAMEBIT_SH_Landed064B,
                             GAMEBIT_KrazTest1Related0372, state->dayNightMusicLatch);
-        GameBitLatch_Update((int*)&state->flags, 2, GAMEBIT_SH_WarpStoneRelated01A8, GAMEBIT_SH_Entered00C0,
-                            GAMEBIT_KrazTest1Related0390, state->musicLatch);
-        GameBitLatch_Update((int*)&state->flags, 4, -1, -1, GAMEBIT_TELEPORT_MUSIC_LOCK, 0x36);
-        GameBitLatch_Update((int*)&state->flags, 8, -1, -1, 0xa32, 0x98);
-        GameBitLatch_Update((int*)&state->flags, 0x10, -1, -1, 0xbfe, 0xc3);
+        GameBitLatch_Update((int*)&state->flags, 2, GAMEBIT_SH_WarpStoneRelated01A8,
+                            GAMEBIT_SH_Entered00C0, GAMEBIT_KrazTest1Related0390, state->musicLatch);
+        GameBitLatch_Update((int*)&state->flags, 4, -1, -1, GAMEBIT_WarpActive0393, 0x36);
+        GameBitLatch_Update((int*)&state->flags, 8, -1, -1, GAMEBIT_TTH_MusicLatch0A32, 0x98);
+        GameBitLatch_Update((int*)&state->flags, 0x10, -1, -1, GAMEBIT_TTH_MusicLatch0BFE, 0xc3);
     }
 }
 
@@ -290,7 +313,7 @@ void SH_LevelControl_runBloopEvent(GameObject* obj, ShLevelControlState* state) 
         }
         break;
     case 1:
-        if (mainGetBit(0x124) != 0) {
+        if (mainGetBit(GAMEBIT_TTH_SeqUsedBit124) != 0) {
             (*gMapEventInterface)->savePoint(&player->anim.localPosX, player->anim.rotX, 1, 0);
             state->airMeterTimer = 100000.0f;
             (*gGameUIInterface)->initAirMeter(100000, SHLEVELCONTROL_AIRMETER_BGTEXTURE);
@@ -328,7 +351,7 @@ void SH_LevelControl_runBloopEvent(GameObject* obj, ShLevelControlState* state) 
         if (((*gScreenTransitionInterface)->isFinished() != 0) &&
             ((((GameObject*)Obj_GetPlayerObject())->objectFlags & OBJECT_OBJFLAG_PARENT_SLACK) == 0)) {
             mainSetBits(GAMEBIT_ITEM_BigScarabBag_Got, 1);
-            (*gObjectTriggerInterface)->runSequence(3, (void*)obj, -1);
+            (*gObjectTriggerInterface)->runSequence(3, obj, -1);
             state->eventState = 4;
         }
         break;
@@ -338,7 +361,7 @@ void SH_LevelControl_runBloopEvent(GameObject* obj, ShLevelControlState* state) 
     case 5:
         if (((*gScreenTransitionInterface)->isFinished() != 0) &&
             ((((GameObject*)Obj_GetPlayerObject())->objectFlags & OBJECT_OBJFLAG_PARENT_SLACK) == 0)) {
-            (*gObjectTriggerInterface)->runSequence(2, (void*)obj, -1);
+            (*gObjectTriggerInterface)->runSequence(2, obj, -1);
             state->eventState = 6;
         }
         break;
@@ -380,7 +403,7 @@ void SH_LevelControl_runBloopEvent(GameObject* obj, ShLevelControlState* state) 
         if ((state)->musicLatch != 0xcc) {                                                                             \
             (state)->musicLatch = 0xcc;                                                                                \
             mainSetBits(GAMEBIT_SH_Entered00C0, 1);                                                                    \
-            (state)->flags &= ~SH_LEVELCONTROL_FLAG_REFRESH_MAP;                                                        \
+            (state)->flags &= ~SH_LEVELCONTROL_FLAG_REFRESH_MAP;                                                       \
         }                                                                                                              \
     } else if ((state)->musicLatch == 0xcc) {                                                                          \
         (state)->musicLatch = -1;                                                                                      \
@@ -416,8 +439,9 @@ void SH_LevelControl_doThornTailEvents(void* obj, ShLevelControlState* state) {
         break;
     }
 
-    if ((state->flags & SH_LEVELCONTROL_FLAG_THORNTAIL_TRIGGERED) == 0 && mainGetBit(GAMEBIT_SH_FireWeed_190) != 0 &&
-        mainGetBit(GAMEBIT_SH_FireWeed_191) != 0 && mainGetBit(GAMEBIT_SH_FireWeed_192) != 0) {
+    if ((state->flags & SH_LEVELCONTROL_FLAG_THORNTAIL_TRIGGERED) == 0 &&
+        mainGetBit(GAMEBIT_SH_FireWeed_190) != 0 && mainGetBit(GAMEBIT_SH_FireWeed_191) != 0 &&
+        mainGetBit(GAMEBIT_SH_FireWeed_192) != 0) {
         if (mainGetBit(GAMEBIT_ITEM_MoonPassKey_Got) == 0) {
             thornTailObj = (GameObject*)ObjList_FindObjectById(SHOPKEEPER_THORNTAIL_OBJECT_ID);
             if (thornTailObj != 0) {
@@ -506,10 +530,10 @@ void SH_LevelControl_update(GameObject* obj) {
     u8 animEvt;
     u8* base = (u8*)&gShLevelControlTables;
 
-    state = (obj)->extra;
+    state = obj->extra;
     if (state->hudTextTimer > 0.0f) {
         gameTextShow(0x3f6);
-        state->hudTextTimer = state->hudTextTimer - timeDelta;
+        state->hudTextTimer -= timeDelta;
         if (state->hudTextTimer < 0.0f) {
             state->hudTextTimer = 0.0f;
         }
@@ -517,45 +541,45 @@ void SH_LevelControl_update(GameObject* obj) {
     SH_LevelControl_setMusic(state);
     val = mainGetBit(GAMEBIT_SH_Related03AA);
     if (val != 0) {
-        if ((obj)->anim.mapEventSlot == 8) {
-            animEvt = (*gMapEventInterface)->getObjGroupStatus((int)(obj)->anim.mapEventSlot, 0x1d);
+        if (obj->anim.mapEventSlot == 8) {
+            animEvt = (*gMapEventInterface)->getObjGroupStatus((int)obj->anim.mapEventSlot, 0x1d);
             if (animEvt == '\0') {
-                (*gMapEventInterface)->setObjGroupStatus((int)(obj)->anim.mapEventSlot, 0x1d, 1);
+                (*gMapEventInterface)->setObjGroupStatus((int)obj->anim.mapEventSlot, 0x1d, 1);
             }
         } else {
-            animEvt = (*gMapEventInterface)->getObjGroupStatus((int)(obj)->anim.mapEventSlot, 0x1d);
+            animEvt = (*gMapEventInterface)->getObjGroupStatus((int)obj->anim.mapEventSlot, 0x1d);
             if (animEvt != '\0') {
-                (*gMapEventInterface)->setObjGroupStatus((int)(obj)->anim.mapEventSlot, 0x1d, 0);
+                (*gMapEventInterface)->setObjGroupStatus((int)obj->anim.mapEventSlot, 0x1d, 0);
             }
         }
     }
     val = mainGetBit(GAMEBIT_STAFF_PICKUP_MAP_UNLOADED);
     if (val != 0) {
-        animEvt = (*gMapEventInterface)->getObjGroupStatus((int)(obj)->anim.mapEventSlot, 0x1c);
+        animEvt = (*gMapEventInterface)->getObjGroupStatus((int)obj->anim.mapEventSlot, 0x1c);
         if (animEvt == '\0') {
-            (*gMapEventInterface)->setObjGroupStatus((int)(obj)->anim.mapEventSlot, 0x1c, 1);
+            (*gMapEventInterface)->setObjGroupStatus((int)obj->anim.mapEventSlot, 0x1c, 1);
         }
     } else {
-        animEvt = (*gMapEventInterface)->getObjGroupStatus((int)(obj)->anim.mapEventSlot, 0x1c);
+        animEvt = (*gMapEventInterface)->getObjGroupStatus((int)obj->anim.mapEventSlot, 0x1c);
         if (animEvt != '\0') {
-            (*gMapEventInterface)->setObjGroupStatus((int)(obj)->anim.mapEventSlot, 0x1c, 0);
+            (*gMapEventInterface)->setObjGroupStatus((int)obj->anim.mapEventSlot, 0x1c, 0);
         }
     }
     val = mainGetBit(GAMEBIT_STAFF_TUTORIAL_ARENA_REWARD_UNLOCKED);
     if ((val != 0) &&
-        (animEvt = (*gMapEventInterface)->getObjGroupStatus((int)(obj)->anim.mapEventSlot, 0x1b), animEvt == '\0')) {
-        (*gMapEventInterface)->setObjGroupStatus((int)(obj)->anim.mapEventSlot, 0x1b, 1);
+        (animEvt = (*gMapEventInterface)->getObjGroupStatus((int)obj->anim.mapEventSlot, 0x1b), animEvt == '\0')) {
+        (*gMapEventInterface)->setObjGroupStatus((int)obj->anim.mapEventSlot, 0x1b, 1);
     }
     val = mainGetBit(GAMEBIT_STAFF_TUTORIAL_ARENA_ACTIVE);
     if (val != 0) {
-        animEvt = (*gMapEventInterface)->getObjGroupStatus((int)(obj)->anim.mapEventSlot, 0x1a);
+        animEvt = (*gMapEventInterface)->getObjGroupStatus((int)obj->anim.mapEventSlot, 0x1a);
         if (animEvt == '\0') {
-            (*gMapEventInterface)->setObjGroupStatus((int)(obj)->anim.mapEventSlot, 0x1a, 1);
+            (*gMapEventInterface)->setObjGroupStatus((int)obj->anim.mapEventSlot, 0x1a, 1);
         }
     } else {
-        animEvt = (*gMapEventInterface)->getObjGroupStatus((int)(obj)->anim.mapEventSlot, 0x1a);
+        animEvt = (*gMapEventInterface)->getObjGroupStatus((int)obj->anim.mapEventSlot, 0x1a);
         if (animEvt != '\0') {
-            (*gMapEventInterface)->setObjGroupStatus((int)(obj)->anim.mapEventSlot, 0x1a, 0);
+            (*gMapEventInterface)->setObjGroupStatus((int)obj->anim.mapEventSlot, 0x1a, 0);
         }
     }
     switch (state->mapAct) {
@@ -604,7 +628,7 @@ void SH_LevelControl_update(GameObject* obj) {
                 buttonDisable(0, PAD_BUTTON_MENU);
                 player = Obj_GetPlayerObject();
                 if ((player->objectFlags & OBJECT_OBJFLAG_PARENT_SLACK) == 0) {
-                    (*gObjectTriggerInterface)->runSequence(7, (void*)obj, 0xffffffff);
+                    (*gObjectTriggerInterface)->runSequence(7, obj, 0xffffffff);
                     mainSetBits(GAMEBIT_SH_PushedSwitchInWell, 1);
                 }
             } else {
@@ -659,7 +683,7 @@ void SH_LevelControl_update(GameObject* obj) {
                 buttonDisable(0, PAD_BUTTON_MENU);
                 player = Obj_GetPlayerObject();
                 if ((player->objectFlags & OBJECT_OBJFLAG_PARENT_SLACK) == 0) {
-                    (*gObjectTriggerInterface)->runSequence(4, (void*)obj, 0xffffffff);
+                    (*gObjectTriggerInterface)->runSequence(4, obj, 0xffffffff);
                     mainSetBits(GAMEBIT_SH_Related0177, 1);
                 }
             }
@@ -684,10 +708,10 @@ void SH_LevelControl_update(GameObject* obj) {
     }
     val = mainGetBit(GAMEBIT_SH_Related0D36);
     if (val != 0) {
-        if ((obj)->userData2 != 2) {
-            (obj)->userData2 = 2;
+        if (obj->userData2 != 2) {
+            obj->userData2 = 2;
             skySetEnvFxFlags(0);
-            if ((obj)->userData1 == 2) {
+            if (obj->userData1 == 2) {
                 getEnvfxActImmediately(0, 0, SHLEVELCONTROL_ENVFX_A, 0);
                 getEnvfxActImmediately(0, 0, SHLEVELCONTROL_ENVFX_B, 0);
                 getEnvfxActImmediately(0, 0, SHLEVELCONTROL_ENVFX_C, 0);
@@ -702,9 +726,9 @@ void SH_LevelControl_update(GameObject* obj) {
     } else {
         val = mainGetBit(GAMEBIT_SH_Related0D35);
         if (val != 0) {
-            if ((obj)->userData2 != 1) {
-                (obj)->userData2 = 1;
-                if ((obj)->userData1 == 2) {
+            if (obj->userData2 != 1) {
+                obj->userData2 = 1;
+                if (obj->userData1 == 2) {
                     skySetEnvFxFlags(0);
                     getEnvfxActImmediately(0, 0, SHLEVELCONTROL_ENVFX_A, 0);
                     getEnvfxActImmediately(0, 0, SHLEVELCONTROL_ENVFX_E, 0);
@@ -718,9 +742,9 @@ void SH_LevelControl_update(GameObject* obj) {
                     getEnvfxAct(0, 0, SHLEVELCONTROL_ENVFX_D, 0);
                 }
             }
-        } else if ((obj)->userData2 != 0) {
-            (obj)->userData2 = 0;
-            if ((obj)->userData1 == 2) {
+        } else if (obj->userData2 != 0) {
+            obj->userData2 = 0;
+            if (obj->userData1 == 2) {
                 skySetEnvFxRampTables(&base[0x5c], &base[0x24], &base[0x94], &base[0xcc]);
                 skySetEnvFxFlags(0x3f);
                 getEnvfxActImmediately(0, 0, SHLEVELCONTROL_ENVFX_D, 0);
@@ -778,28 +802,3 @@ void SH_LevelControl_init(GameObject* obj) {
     }
     Rcp_DisableHeatEffect();
 }
-
-OBJECT_INIT_ADAPTER(gSH_LevelControlObjDescriptorInitAdapter, SH_LevelControl_init, obj)
-OBJECT_FREE_ADAPTER(gSH_LevelControlObjDescriptorFreeAdapter, SH_LevelControl_free)
-OBJECT_EXTRA_SIZE_ADAPTER(gSH_LevelControlObjDescriptorExtraSizeAdapter, SH_LevelControl_getExtraSize)
-
-ObjectDescriptor gSH_LevelControlObjDescriptor = {
-    {
-        {
-            0,
-            0,
-            0,
-            OBJECT_DESCRIPTOR_FLAGS_10_SLOTS,
-        },
-        0,
-        0,
-    },
-    0,
-    gSH_LevelControlObjDescriptorInitAdapter,
-    SH_LevelControl_update,
-    0,
-    0,
-    gSH_LevelControlObjDescriptorFreeAdapter,
-    0,
-    gSH_LevelControlObjDescriptorExtraSizeAdapter,
-};

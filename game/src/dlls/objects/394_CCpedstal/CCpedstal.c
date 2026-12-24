@@ -108,7 +108,7 @@ static void ccPedestal_update(GameObject* obj) {
         mainSetBits(state->activationGameBit,
                     (state->pendingGameBitFlags & CC_PEDESTAL_PENDING_GAMEBIT_SET) != 0);
         state->pendingGameBitFlags = 0;
-        if (mainGetBit(0xDF0) == 0 && mainGetBit(GAMEBIT_CC_FireGemSourceActivated) != 0) {
+        if (mainGetBit(0xDF0) == 0 && mainGetBit(GAMEBIT_CC_PedestalSourceActivated) != 0) {
             mainSetBits(0xDF0, 1);
         }
     }
@@ -123,12 +123,12 @@ static void ccPedestal_init(GameObject* obj, const CcPedestalPlacement* placemen
     switch (placement->base.ident) {
     case CC_PEDESTAL_FIRE_GEM_SOURCE:
         state->variantUpdate = ccPedestal_updateFireGemSource;
-        state->activationGameBit = GAMEBIT_CC_FireGemSourceActivated;
+        state->activationGameBit = GAMEBIT_CC_PedestalSourceActivated;
         Obj_SetActiveHitVolumeBounds(obj, 0, 0, 0, 0, 3);
         break;
     case CC_PEDESTAL_FIRE_GEM_GATE_A:
         state->variantUpdate = ccPedestal_updateFireGemGate;
-        state->activationGameBit = GAMEBIT_CC_FireGemGateAActivated;
+        state->activationGameBit = GAMEBIT_CC_SeqNeedBit0F1;
         break;
     case CC_PEDESTAL_FIRE_GEM_GATE_B:
         state->variantUpdate = ccPedestal_updateFireGemGate;

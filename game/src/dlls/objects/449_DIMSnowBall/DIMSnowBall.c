@@ -100,7 +100,7 @@ void dimsnowball_update(GameObject* obj) {
     obj->anim.velocityX = oneOverTimeDelta * (obj->anim.localPosX - obj->anim.previousLocalPosX);
     obj->anim.velocityY = oneOverTimeDelta * (obj->anim.localPosY - obj->anim.previousLocalPosY);
     obj->anim.velocityZ = oneOverTimeDelta * (obj->anim.localPosZ - obj->anim.previousLocalPosZ);
-    state->pathPointIndex = state->pathPointIndex + frames;
+    state->pathPointIndex += frames;
     if (state->jingleCooldown > 0) {
         state->jingleCooldown -= frames;
     }

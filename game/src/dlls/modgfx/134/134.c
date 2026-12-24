@@ -1,3 +1,6 @@
+/*
+ * DLL 134 / 0x86 - a randomised five-command modgfx effect spawner.
+ */
 #include "main/dll/dll_0086_modgfx.h"
 #include "main/dll/modgfx_interface.h"
 #include "main/dll/modgfx_types.h"
@@ -8,13 +11,6 @@ typedef struct Dll86SequenceResource {
     s16 opaqueTail;
 } Dll86SequenceResource;
 
-typedef enum Dll86Variant {
-    DLL86_VARIANT_ZERO,
-    DLL86_VARIANT_ONE,
-    DLL86_VARIANT_TWO,
-    DLL86_VARIANT_THREE
-} Dll86Variant;
-
 STATIC_ASSERT(offsetof(Dll86SequenceResource, sequenceParams) == 0x00);
 STATIC_ASSERT(offsetof(Dll86SequenceResource, opaqueTail) == 0x0E);
 STATIC_ASSERT(sizeof(Dll86SequenceResource) == 0x10);
@@ -23,70 +19,73 @@ Dll86SequenceResource gDll86SequenceResource = {{0, 255, 0, 0, 0, 0, 0}, 0};
 
 void dll_86_spawnEffect(GameObject* sourceObj, int variant, PartFxSpawnParams* spawnParams, u32 spawnFlags) {
     ModgfxSpawnPacket packet;
-    GfxCmd* commands = packet.entries;
+    ModgfxCommand* commands;
+    s16* sequenceParams;
     f32 effectWidth = 81.0f;
     f32 effectHeight = 82.0f;
     int commandFlags = 0x64;
     f32 randomX;
+    f32 copiedY;
 
-    switch (variant) {
-    case DLL86_VARIANT_ZERO:
+    if (variant == 0) {
         effectWidth = 18.0f;
         effectHeight = 8.0f;
         commandFlags = 0x410;
-        break;
-    case DLL86_VARIANT_ONE:
+    } else if (variant == 1) {
         effectWidth = 19.0f;
         effectHeight = 9.0f;
         commandFlags = 0x410;
-        break;
-    case DLL86_VARIANT_TWO:
-    case DLL86_VARIANT_THREE:
+    } else if (variant == 2) {
         effectWidth = 20.0f;
         effectHeight = 15.0f;
         commandFlags = 0x410;
-        break;
+    } else if (variant == 3) {
+        effectWidth = 20.0f;
+        effectHeight = 15.0f;
+        commandFlags = 0x410;
     }
-
-    commands[0].layer = 0;
-    commands[0].flags = commandFlags;
-    commands[0].tex = NULL;
-    commands[0].mode = 0x20000000;
-    commands[0].x = 999.0f;
-    commands[0].y = effectWidth;
-    commands[0].z = effectHeight;
-    commands[1].layer = 1;
-    commands[1].flags = 0;
-    commands[1].tex = NULL;
-    commands[1].mode = 0x400000;
-    commands[1].x = (f32)randomGetRange(-0x64, 0x64);
-    commands[1].y = 0.0f;
-    commands[1].z = (f32)randomGetRange(-0x4b0, -0x320);
-    commands[2].layer = 1;
-    commands[2].flags = 0;
-    commands[2].tex = NULL;
-    commands[2].mode = 0x40000000;
-    commands[2].x = commands[1].x;
-    commands[2].y = 0.0f;
-    commands[2].z = commands[1].y;
-    commands[3].layer = 1;
-    commands[3].flags = 0x65;
-    commands[3].tex = NULL;
-    commands[3].mode = 0x800000;
-    commands[3].x = 1.0f;
-    commands[3].y = 1.0f;
-    commands[3].z = 0.0f;
-    commands[4].layer = 2;
-    commands[4].flags = 0;
-    commands[4].tex = NULL;
-    commands[4].mode = 0x20000000;
-    commands[4].x = 999.0f;
-    commands[4].y = effectWidth;
-    commands[4].z = effectHeight;
+    commands = packet.entries;
+    commands[0].stageIndex = 0;
+    commands[0].parameter = commandFlags;
+    commands[0].vertexIndices = NULL;
+    commands[0].flags = 0x20000000;
+    commands[0].valueX = 999.0f;
+    commands[0].valueY = effectWidth;
+    commands[0].valueZ = effectHeight;
+    commands[1].stageIndex = 1;
+    commands[1].parameter = 0;
+    commands[1].vertexIndices = NULL;
+    commands[1].flags = 0x400000;
+    commands[1].valueX = randomGetRange(-0x64, 0x64);
+    commands[1].valueY = 0.0f;
+    commands[1].valueZ = randomGetRange(-0x4b0, -0x320);
+    randomX = commands[1].valueX;
+    copiedY = commands[1].valueY;
+    commands[2].stageIndex = 1;
+    commands[2].parameter = 0;
+    commands[2].vertexIndices = NULL;
+    commands[2].flags = 0x40000000;
+    commands[2].valueX = randomX;
+    commands[2].valueY = 0.0f;
+    commands[2].valueZ = copiedY;
+    commands[3].stageIndex = 1;
+    commands[3].parameter = 0x65;
+    commands[3].vertexIndices = NULL;
+    commands[3].flags = 0x800000;
+    commands[3].valueX = 1.0f;
+    commands[3].valueY = 1.0f;
+    commands[3].valueZ = 0.0f;
+    commands[4].stageIndex = 2;
+    commands[4].parameter = 0;
+    commands[4].vertexIndices = NULL;
+    commands[4].flags = 0x20000000;
+    commands[4].valueX = 999.0f;
+    commands[4].valueY = effectWidth;
+    commands[4].valueZ = effectHeight;
     packet.context.modeByte = 0;
-    packet.context.attachedSource = sourceObj;
-    packet.context.sourceMode = variant;
-    randomX = (f32)randomGetRange(-0x64, 0x64);
+    packet.context.sourceObject = sourceObj;
+    packet.context.variant = variant;
+    randomX = randomGetRange(-0x64, 0x64);
     packet.context.position[0] = randomX;
     packet.context.position[1] = 0.0f;
     packet.context.position[2] = 0.0f;
@@ -99,22 +98,29 @@ void dll_86_spawnEffect(GameObject* sourceObj, int variant, PartFxSpawnParams* s
     packet.context.initialStateByte = 0;
     packet.context.byte5A = 0;
     packet.context.textureFrameTimer = 0;
-    packet.context.commandCount = 5;
-    for (s32 paramIndex = 0; paramIndex < ARRAY_COUNT(packet.context.sequenceParams); paramIndex++) {
-        packet.context.sequenceParams[paramIndex] = gDll86SequenceResource.sequenceParams[paramIndex];
-    }
+    packet.context.commandCount = (ModgfxCommand*)((u8*)commands + sizeof(ModgfxCommand) * 5) - commands;
+    sequenceParams = gDll86SequenceResource.sequenceParams;
+    packet.context.stageDurations[0] = sequenceParams[0];
+    packet.context.stageDurations[1] = sequenceParams[1];
+    packet.context.stageDurations[2] = sequenceParams[2];
+    packet.context.stageDurations[3] = sequenceParams[3];
+    packet.context.stageDurations[4] = sequenceParams[4];
+    packet.context.stageDurations[5] = sequenceParams[5];
+    packet.context.stageDurations[6] = sequenceParams[6];
     packet.context.commands = packet.entries;
     packet.context.flags = 0x10400;
     packet.context.flags |= spawnFlags;
     if ((packet.context.flags & 1) != 0) {
-        if (packet.context.attachedSource != NULL) {
-            packet.context.position[0] = randomX + packet.context.attachedSource->anim.worldPosX;
-            packet.context.position[1] += packet.context.attachedSource->anim.worldPosY;
-            packet.context.position[2] += packet.context.attachedSource->anim.worldPosZ;
+        if (packet.context.sourceObject != NULL) {
+            GameObject* anchorObj = packet.context.sourceObject;
+            packet.context.position[0] = randomX + anchorObj->anim.worldPosX;
+            packet.context.position[1] += anchorObj->anim.worldPosY;
+            packet.context.position[2] += anchorObj->anim.worldPosZ;
         } else {
-            packet.context.position[0] = randomX + spawnParams->posX;
-            packet.context.position[1] += spawnParams->posY;
-            packet.context.position[2] += spawnParams->posZ;
+            PartFxSpawnParams* anchorParams = spawnParams;
+            packet.context.position[0] = randomX + anchorParams->posX;
+            packet.context.position[1] += anchorParams->posY;
+            packet.context.position[2] += anchorParams->posZ;
         }
     }
     (*gModgfxInterface)->spawnEffect(&packet.context, 0, 0, 0, 0, 0, 0, 0);

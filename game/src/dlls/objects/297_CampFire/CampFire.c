@@ -11,6 +11,7 @@
 #include "main/audio/sfx_trigger_ids.h"
 #include "main/dll_000A_expgfx.h"
 #include "main/frame_timing.h"
+#include "main/gamebit_ids.h"
 #include "main/gamebits.h"
 #include "main/objanim_internal.h"
 #include "main/object_render.h"
@@ -45,7 +46,7 @@ void CampFire_free(GameObject* obj) {
     ModelLightStruct* light;
 
     state = obj->extra;
-    (*gExpgfxInterface)->freeSource2((uintptr_t)obj);
+    (*gExpgfxInterface)->freeSource2(obj);
     light = state->light;
     if (light != NULL) {
         ModelLightStruct_free(light);
@@ -72,7 +73,7 @@ void CampFire_update(GameObject* obj) {
     int effectCount;
     int effectMode;
     f32 sunTime;
-    Vec effectOffset;
+    f32 effectOffset[3];
 
     state = obj->extra;
     Obj_GetPlayerObject();
@@ -113,11 +114,11 @@ void CampFire_update(GameObject* obj) {
             state->loopSoundPlaying = 0;
         }
     }
-    effectOffset.x = 0.0f;
-    effectOffset.y = 10.0f;
-    effectOffset.z = 0.0f;
+    effectOffset[0] = 0.0f;
+    effectOffset[1] = 10.0f;
+    effectOffset[2] = 0.0f;
     objfx_spawnPulseBurst(obj, CAMPFIRE_PULSE_SCALE * obj->anim.rootMotionScale, effectType, effectCount, effectMode,
-                          &effectOffset);
+                          effectOffset);
     {
         ModelLightStruct* activeLight = state->light;
         if (activeLight != NULL && activeLight->glowType != 0 && activeLight->enabled != 0) {
@@ -151,7 +152,7 @@ void CampFire_init(GameObject* obj, CampFirePlacement* placement) {
     if (scalePercent != 0) {
         obj->anim.rootMotionScale = CAMPFIRE_PLACEMENT_SCALE_FACTOR * scalePercent;
     }
-    if (mainGetBit(0x8C) != 0) {
+    if (mainGetBit(GAMEBIT_CampFireRelated008C) != 0) {
         state->flags |= CAMPFIRE_STATE_FLAG_GAME_BIT_8C_SET;
     }
     state->placementGameBit = ObjAnim_ReadPlacementS16(&obj->anim, &(placement->gameBit));

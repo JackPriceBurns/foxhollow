@@ -82,7 +82,7 @@ int arwarwingbo_getObjectTypeId(void) {
 }
 
 void arwarwingbo_free(GameObject* obj) {
-    (*gExpgfxInterface)->freeSource((uintptr_t)obj);
+    (*gExpgfxInterface)->freeSource(obj);
     objFreeObjectType((GameObject*)obj, ARWARWINGBO_OBJGROUP);
 }
 
@@ -118,8 +118,8 @@ void arwarwingbo_update(GameObject* obj) {
         if (state->control.fuseTimer <= zero) {
             arwarwingbo_detonate(obj);
         }
-        (*gPartfxInterface)->spawnObject(obj, ARWARWINGBO_PARTFX, NULL, 1, -1, &objAnim->velocityX);
-        (*gPartfxInterface)->spawnObject(obj, ARWARWINGBO_PARTFX, NULL, 1, -1, &objAnim->velocityX);
+        (*gPartfxInterface)->spawnEffect(obj, ARWARWINGBO_PARTFX, NULL, 1, -1, &objAnim->velocityX);
+        (*gPartfxInterface)->spawnEffect(obj, ARWARWINGBO_PARTFX, NULL, 1, -1, &objAnim->velocityX);
     } else {
         return;
     }
@@ -133,9 +133,9 @@ void arwarwingbo_update(GameObject* obj) {
 }
 
 void arwarwingbo_init(GameObject* obj, ArwingBombSetup* setup) {
-    (obj)->anim.rotX = (s16)(setup->yaw << 8);
-    (obj)->anim.rotY = (s16)(setup->pitch << 8);
-    (obj)->anim.rotZ = (s16)(setup->roll << 8);
+    obj->anim.rotX = (s16)(setup->yaw << 8);
+    obj->anim.rotY = (s16)(setup->pitch << 8);
+    obj->anim.rotZ = (s16)(setup->roll << 8);
     objAddObjectType(obj, ARWARWINGBO_OBJGROUP);
 }
 
@@ -146,14 +146,14 @@ void arwarwingbo_initialise(void) {
 }
 
 void arwarwingbo_setActiveVisible(GameObject* obj, u8 active, u8 visible) {
-    ArwingBombState* state = (obj)->extra;
+    ArwingBombState* state = obj->extra;
     if (active != 0) {
         Obj_SetActiveModelIndex(obj, visible != 0 ? 1 : 0);
         state->control.active = 1;
-        (obj)->anim.flags &= ~OBJANIM_FLAG_HIDDEN;
+        obj->anim.flags &= ~OBJANIM_FLAG_HIDDEN;
     } else {
         state->control.active = 0;
-        (obj)->anim.flags |= OBJANIM_FLAG_HIDDEN;
+        obj->anim.flags |= OBJANIM_FLAG_HIDDEN;
     }
 }
 

@@ -12,7 +12,7 @@
 typedef struct Dll67EffectResourceView {
     ModgfxEffectVertex vertices[21];
     u8 padD2[2];
-    s16 colors[24][3];
+    s16 triangleIndices[24][3];
     s16 firstGroupIndices[8];
     s16 secondGroupIndices[8];
     s16 thirdGroupIndices[8];
@@ -23,7 +23,7 @@ typedef struct Dll67EffectResourceView {
 } Dll67EffectResourceView;
 
 STATIC_ASSERT(offsetof(Dll67EffectResourceView, vertices) == 0x000);
-STATIC_ASSERT(offsetof(Dll67EffectResourceView, colors) == 0x0D4);
+STATIC_ASSERT(offsetof(Dll67EffectResourceView, triangleIndices) == 0x0D4);
 STATIC_ASSERT(offsetof(Dll67EffectResourceView, firstGroupIndices) == 0x164);
 STATIC_ASSERT(offsetof(Dll67EffectResourceView, secondGroupIndices) == 0x174);
 STATIC_ASSERT(offsetof(Dll67EffectResourceView, thirdGroupIndices) == 0x184);
@@ -67,58 +67,58 @@ void dll_67_spawnEffect(GameObject* sourceObj, int variant, void* spawnParams, u
     ModgfxSpawnPacket packet;
     u8* resourceData = (u8*)gDll67EffectResourceData;
 
-    packet.entries[0].layer = 0;
-    packet.entries[0].flags = 0x15;
-    packet.entries[0].tex = &resourceData[offsetof(Dll67EffectResourceView, allVertexIndices)];
-    packet.entries[0].mode = 4;
-    packet.entries[0].x = 0.0f;
-    packet.entries[0].y = 0.0f;
-    packet.entries[0].z = 0.0f;
-    packet.entries[1].layer = 0;
-    packet.entries[1].flags = 0x15;
-    packet.entries[1].tex = &resourceData[offsetof(Dll67EffectResourceView, allVertexIndices)];
-    packet.entries[1].mode = 2;
-    packet.entries[1].x = 1.8f;
-    packet.entries[1].y = 2.0f;
-    packet.entries[1].z = 1.8f;
-    packet.entries[2].layer = 1;
-    packet.entries[2].flags = 7;
-    packet.entries[2].tex = &resourceData[offsetof(Dll67EffectResourceView, secondGroupIndices)];
-    packet.entries[2].mode = 4;
-    packet.entries[2].x = 255.0f;
-    packet.entries[2].y = 0.0f;
-    packet.entries[2].z = 0.0f;
-    packet.entries[3].layer = 1;
-    packet.entries[3].flags = 0x15;
-    packet.entries[3].tex = &resourceData[offsetof(Dll67EffectResourceView, allVertexIndices)];
-    packet.entries[3].mode = 0x4000;
-    packet.entries[3].x = 0.0f;
-    packet.entries[3].y = -8.0f;
-    packet.entries[3].z = 0.0f;
-    packet.entries[4].layer = 2;
-    packet.entries[4].flags = 0x15;
-    packet.entries[4].tex = &resourceData[offsetof(Dll67EffectResourceView, allVertexIndices)];
-    packet.entries[4].mode = 0x4000;
-    packet.entries[4].x = 0.0f;
-    packet.entries[4].y = -8.0f;
-    packet.entries[4].z = 0.0f;
-    packet.entries[5].layer = 3;
-    packet.entries[5].flags = 7;
-    packet.entries[5].tex = &resourceData[offsetof(Dll67EffectResourceView, secondGroupIndices)];
-    packet.entries[5].mode = 4;
-    packet.entries[5].x = 0.0f;
-    packet.entries[5].y = 0.0f;
-    packet.entries[5].z = 0.0f;
-    packet.entries[6].layer = 3;
-    packet.entries[6].flags = 0x15;
-    packet.entries[6].tex = &resourceData[offsetof(Dll67EffectResourceView, allVertexIndices)];
-    packet.entries[6].mode = 0x4000;
-    packet.entries[6].x = 0.0f;
-    packet.entries[6].y = -8.0f;
-    packet.entries[6].z = 0.0f;
+    packet.entries[0].stageIndex = 0;
+    packet.entries[0].parameter = 0x15;
+    packet.entries[0].vertexIndices = (s16*)&resourceData[offsetof(Dll67EffectResourceView, allVertexIndices)];
+    packet.entries[0].flags = 4;
+    packet.entries[0].valueX = 0.0f;
+    packet.entries[0].valueY = 0.0f;
+    packet.entries[0].valueZ = 0.0f;
+    packet.entries[1].stageIndex = 0;
+    packet.entries[1].parameter = 0x15;
+    packet.entries[1].vertexIndices = (s16*)&resourceData[offsetof(Dll67EffectResourceView, allVertexIndices)];
+    packet.entries[1].flags = 2;
+    packet.entries[1].valueX = 1.8f;
+    packet.entries[1].valueY = 2.0f;
+    packet.entries[1].valueZ = 1.8f;
+    packet.entries[2].stageIndex = 1;
+    packet.entries[2].parameter = 7;
+    packet.entries[2].vertexIndices = (s16*)&resourceData[offsetof(Dll67EffectResourceView, secondGroupIndices)];
+    packet.entries[2].flags = 4;
+    packet.entries[2].valueX = 255.0f;
+    packet.entries[2].valueY = 0.0f;
+    packet.entries[2].valueZ = 0.0f;
+    packet.entries[3].stageIndex = 1;
+    packet.entries[3].parameter = 0x15;
+    packet.entries[3].vertexIndices = (s16*)&resourceData[offsetof(Dll67EffectResourceView, allVertexIndices)];
+    packet.entries[3].flags = 0x4000;
+    packet.entries[3].valueX = 0.0f;
+    packet.entries[3].valueY = -8.0f;
+    packet.entries[3].valueZ = 0.0f;
+    packet.entries[4].stageIndex = 2;
+    packet.entries[4].parameter = 0x15;
+    packet.entries[4].vertexIndices = (s16*)&resourceData[offsetof(Dll67EffectResourceView, allVertexIndices)];
+    packet.entries[4].flags = 0x4000;
+    packet.entries[4].valueX = 0.0f;
+    packet.entries[4].valueY = -8.0f;
+    packet.entries[4].valueZ = 0.0f;
+    packet.entries[5].stageIndex = 3;
+    packet.entries[5].parameter = 7;
+    packet.entries[5].vertexIndices = (s16*)&resourceData[offsetof(Dll67EffectResourceView, secondGroupIndices)];
+    packet.entries[5].flags = 4;
+    packet.entries[5].valueX = 0.0f;
+    packet.entries[5].valueY = 0.0f;
+    packet.entries[5].valueZ = 0.0f;
+    packet.entries[6].stageIndex = 3;
+    packet.entries[6].parameter = 0x15;
+    packet.entries[6].vertexIndices = (s16*)&resourceData[offsetof(Dll67EffectResourceView, allVertexIndices)];
+    packet.entries[6].flags = 0x4000;
+    packet.entries[6].valueX = 0.0f;
+    packet.entries[6].valueY = -8.0f;
+    packet.entries[6].valueZ = 0.0f;
     packet.context.modeByte = 0;
-    packet.context.attachedSource = sourceObj;
-    packet.context.sourceMode = variant;
+    packet.context.sourceObject = sourceObj;
+    packet.context.variant = variant;
     packet.context.position[0] = 0.0f;
     packet.context.position[1] = 0.0f;
     packet.context.position[2] = 0.0f;
@@ -132,21 +132,21 @@ void dll_67_spawnEffect(GameObject* sourceObj, int variant, void* spawnParams, u
     packet.context.byte5A = 0;
     packet.context.textureFrameTimer = 0x1e;
     packet.context.commandCount = 7;
-    packet.context.sequenceParams[0] = *(s16*)&resourceData[offsetof(Dll67EffectResourceView, sequenceParams[0])];
-    packet.context.sequenceParams[1] = *(s16*)&resourceData[offsetof(Dll67EffectResourceView, sequenceParams[1])];
-    packet.context.sequenceParams[2] = *(s16*)&resourceData[offsetof(Dll67EffectResourceView, sequenceParams[2])];
-    packet.context.sequenceParams[3] = *(s16*)&resourceData[offsetof(Dll67EffectResourceView, sequenceParams[3])];
-    packet.context.sequenceParams[4] = *(s16*)&resourceData[offsetof(Dll67EffectResourceView, sequenceParams[4])];
-    packet.context.sequenceParams[5] = *(s16*)&resourceData[offsetof(Dll67EffectResourceView, sequenceParams[5])];
-    packet.context.sequenceParams[6] = *(s16*)&resourceData[offsetof(Dll67EffectResourceView, sequenceParams[6])];
+    packet.context.stageDurations[0] = *(s16*)&resourceData[offsetof(Dll67EffectResourceView, sequenceParams[0])];
+    packet.context.stageDurations[1] = *(s16*)&resourceData[offsetof(Dll67EffectResourceView, sequenceParams[1])];
+    packet.context.stageDurations[2] = *(s16*)&resourceData[offsetof(Dll67EffectResourceView, sequenceParams[2])];
+    packet.context.stageDurations[3] = *(s16*)&resourceData[offsetof(Dll67EffectResourceView, sequenceParams[3])];
+    packet.context.stageDurations[4] = *(s16*)&resourceData[offsetof(Dll67EffectResourceView, sequenceParams[4])];
+    packet.context.stageDurations[5] = *(s16*)&resourceData[offsetof(Dll67EffectResourceView, sequenceParams[5])];
+    packet.context.stageDurations[6] = *(s16*)&resourceData[offsetof(Dll67EffectResourceView, sequenceParams[6])];
     packet.context.commands = packet.entries;
     packet.context.flags = 0xc010040;
     packet.context.flags |= spawnFlags;
     if ((packet.context.flags & 1) != 0) {
-        if (packet.context.attachedSource != NULL) {
-            packet.context.position[0] += packet.context.attachedSource->anim.worldPosX;
-            packet.context.position[1] += packet.context.attachedSource->anim.worldPosY;
-            packet.context.position[2] += packet.context.attachedSource->anim.worldPosZ;
+        if (packet.context.sourceObject != NULL) {
+            packet.context.position[0] += packet.context.sourceObject->anim.worldPosX;
+            packet.context.position[1] += packet.context.sourceObject->anim.worldPosY;
+            packet.context.position[2] += packet.context.sourceObject->anim.worldPosZ;
         } else {
             PartFxSpawnParams* params = (PartFxSpawnParams*)spawnParams;
 
@@ -156,8 +156,8 @@ void dll_67_spawnEffect(GameObject* sourceObj, int variant, void* spawnParams, u
         }
     }
     (*gModgfxInterface)
-        ->spawnEffect(&packet.context, 0, 0x15, (u8*)gDll67EffectResourceData, 0x18,
-                      &resourceData[offsetof(Dll67EffectResourceView, colors)], 0xe3, 0);
+        ->spawnEffect(&packet.context, 0, 0x15, (ModgfxEffectVertex*)gDll67EffectResourceData, 0x18,
+                      (s16*)(&resourceData[offsetof(Dll67EffectResourceView, triangleIndices)]), 0xe3, 0);
 }
 
 void dll_67_release(void) {

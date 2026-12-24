@@ -1,3 +1,16 @@
+/*
+ * AndrossLigh (DLL 703 / 0x2BF) - the lightning beam between Andross's hands in
+ * the final boss fight. It locks onto a light-anchor object (0x47dd9),
+ * mirroring that object's position each frame, and in its active state
+ * (ANDROSSLIGH_ACTIVE) builds a screen-space lightning bolt that arcs
+ * across the gap between the two hands. The bolt is rebuilt via
+ * lightningCreate the first frame and aged each frame until its phase
+ * counter reaches the end, then freed. State is driven externally through
+ * androssligh_setState (called by androssbrain on defeat).
+ *
+ * This DLL has no initialise/release entry points (none exist in the retail
+ * symbol table); it is a sub-object whose lifetime is driven externally.
+ */
 #include "dolphin/mtx.h"
 #include "main/frame_timing.h"
 #include "main/lightningeffect.h"
@@ -67,7 +80,7 @@ void androssligh_setState(GameObject* obj, AndrossLighMode newState, u8 force) {
     if (obj == NULL) {
         return;
     }
-    state = (obj)->extra;
+    state = obj->extra;
     if (state->mode == ANDROSSLIGH_DONE) {
         if (force == 0) {
             return;

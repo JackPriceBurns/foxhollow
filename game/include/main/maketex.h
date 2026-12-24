@@ -27,7 +27,7 @@ int saveGame_prepareAndWrite(int writeImages, int cbA, int cbB, void* cbC, void*
 int saveGameReadSlotCb(u8 index, int unused, void* dst);
 
 int ObjSeq_StartPreparedStream(int slot);
-void ObjSeq_preempt(uintptr_t key, int value);
+void ObjSeq_preempt(GameObject* obj, int startFrame);
 u8 ObjSeq_getGlobal3(void);
 void ObjSeq_setGlobal3(s8 x);
 s16 ObjSeq_getGlobal1(void);
@@ -40,7 +40,6 @@ int ObjSeq_SetCoordinateSpace(uintptr_t unused, int space);
 int ObjSeq_TurnToFacePlayer(GameObject* obj, struct ObjSeqState* state, s16 turnDegrees, s16 yawThreshold, s16 maxAngle,
                             s16 animRight, s16 animLeft);
 
-extern char sMemoryCardFileNameString[];
 extern u32 gSaveCardChecksumHi;
 extern u32 gSaveCardChecksumLo;
 extern u8* gSaveCardImageBuffer;

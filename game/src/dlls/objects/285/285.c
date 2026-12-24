@@ -4,6 +4,10 @@
  * Activating a closed chest runs its object sequence and records the opened
  * game bit. Sequence events show dialogue, control the hit effect, and hide
  * the chest once its opening animation has completed.
+ *
+ * The three timed challenges in CloudRunner Fortress pair each chest with
+ * a CFPowerCrys collectible. Opening the chest triggers the matching crystal
+ * award through TrigBits, so spending the crystal cannot reopen the chest.
  */
 #include "dlls/objects/285.h"
 #include "dlls/objects/237.h"
@@ -65,7 +69,8 @@ int TreasureChest_SeqFn(GameObject* obj, int unused, ObjSeqState* animUpdate) {
         switch (eventId) {
         case TREASURE_CHEST_SEQUENCE_EVENT_DIALOGUE:
             if (ObjAnim_ReadPlacementS16(&obj->anim, &(placement->dialogueId)) != 0) {
-                (*gGameUIInterface)->showNpcDialogue(ObjAnim_ReadPlacementS16(&obj->anim, &(placement->dialogueId)), 0xC8, 0x8C, 0);
+                (*gGameUIInterface)
+                    ->showNpcDialogue(ObjAnim_ReadPlacementS16(&obj->anim, &(placement->dialogueId)), 0xC8, 0x8C, 0);
             }
             break;
         case TREASURE_CHEST_SEQUENCE_EVENT_ENABLE_HIT_EFFECT:
@@ -139,11 +144,12 @@ void TreasureChest_update(GameObject* obj) {
             playerPullOutStaff(Obj_GetPlayerObject(), TREASURE_CHEST_STAFF_MODE);
             nearestCollectible = objGetNearestTypeTo(COLLECTIBLE_OBJECT_GROUP, obj, &nearestDist);
             if (nearestCollectible != 0) {
-                (*gObjectTriggerInterface)->setObjects((int)nearestCollectible->anim.romDefNo, 0, 0);
+                (*gObjectTriggerInterface)->setObjects((int)nearestCollectible->anim.romDefNo, NULL, 0);
                 (*gObjectTriggerInterface)
                     ->runSequence(TREASURE_CHEST_COLLECTIBLE_SEQUENCE, obj, TREASURE_CHEST_SEQUENCE_ARG_NONE);
             } else {
-                (*gObjectTriggerInterface)->setObjects(ObjAnim_ReadPlacementS16(&obj->anim, &(placement->triggerObjectId)), 0, 0);
+                (*gObjectTriggerInterface)
+                    ->setObjects(ObjAnim_ReadPlacementS16(&obj->anim, &(placement->triggerObjectId)), NULL, 0);
                 (*gObjectTriggerInterface)
                     ->runSequence(TREASURE_CHEST_DEFAULT_SEQUENCE, obj, TREASURE_CHEST_SEQUENCE_ARG_NONE);
             }

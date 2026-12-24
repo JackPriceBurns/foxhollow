@@ -6,6 +6,7 @@
 #include "main/model_engine_ui.h"
 #include "main/model_render_instrs.h"
 #include "main/resource.h"
+#include <stddef.h>
 
 typedef struct RingBufferQueue {
     s16 count;
@@ -17,11 +18,18 @@ typedef struct RingBufferQueue {
     void* data;
 } RingBufferQueue;
 
+/* Intrusive nodes contain a void* link at nextOffset. */
 typedef struct ObjLinkedList {
     s16 count;
     s16 nextOffset;
-    uintptr_t head;
+    void* head;
 } ObjLinkedList;
+
+STATIC_ASSERT(offsetof(ObjLinkedList, count) == 0x00);
+STATIC_ASSERT(offsetof(ObjLinkedList, nextOffset) == 0x02);
+STATIC_ASSERT(offsetof(ObjLinkedList, head) == 0x04);
+STATIC_ASSERT(sizeof(ObjLinkedList) == 0x08);
+STATIC_ASSERT(sizeof(ptrdiff_t) == sizeof(void*));
 
 typedef struct ModelList {
     s16* entries;
@@ -116,8 +124,9 @@ void Stack_Push(RingBufferQueue* stack, void* src);
 void Stack_Free(RingBufferQueue* stack);
 RingBufferQueue* Queue_Alloc(int capacity, int elemSize);
 
-void objList_remove(ObjLinkedList* list, uintptr_t item);
-void objListAdd(ObjLinkedList* list, uintptr_t prev, uintptr_t item);
+/* Init preserves count; an insertion into an empty list preserves the node link. */
+void objList_remove(ObjLinkedList* list, void* item);
+void objListAdd(ObjLinkedList* list, void* prev, void* item);
 void objListInit(ObjLinkedList* list, s16 nextOffset);
 BOOL model_findIdxInModelList(ModelList* list, void* header, int* outIndex);
 BOOL ModelList_getHeader(ModelList* list, int index, void* outHeader);

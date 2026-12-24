@@ -2,7 +2,7 @@
 #include "dolphin/mtx.h"
 #include "main/audio/sfx.h"
 #include "main/audio/sfx_trigger_ids.h"
-#include "main/dll/baddie_state.h"
+#include "main/dll/obj_collision_state.h"
 #include "main/dll/partfx_interface.h"
 #include "main/dll/waterfx_interface.h"
 #include "sys/objects.h"
@@ -18,7 +18,7 @@
 #include "main/gametext_color.h"
 #include "main/gameloop.h"
 #include "main/frame_timing.h"
-#include "main/trig.h"
+#include "MSL_C/PPCEABI/bare/H/trig16.h"
 #include "main/camera.h"
 #include "main/track_dolphin.h"
 #include "main/vecmath.h"
@@ -42,24 +42,14 @@
 #include "track/intersect_depth_state.h"
 #include "track/intersect_internal.h"
 
-typedef struct
-{
-    s16 id;
-    s16 unk2;
-    s16 unk4;
-    f32 scale;
-    Vec pos;
-} SplashFxParams;
-
 
 typedef void (*GXSetAlphaCompareIntFn)(int comp0, int ref0, int op, int comp1, int ref1);
 
-void objAudioDispatchAnimEvents(GameObject* obj, ObjAnimEventList* events, u8 type, void* points, void* state,
-                                f32 unused, f32 scale)
-{
+void objAudioDispatchAnimEvents(GameObject* obj, ObjAnimEventList* events, u8 type, void* points,
+                                ObjCollisionState* collision, f32 speed, f32 scale) {
     Vec v;
-    SplashFxParams ps;
-    u8* tbl;
+    PartFxSpawnParams ps;
+    SurfaceSfxTable* tbl;
     u16* sfxTab;
     u8 flags;
     u8 i;
@@ -67,53 +57,45 @@ void objAudioDispatchAnimEvents(GameObject* obj, ObjAnimEventList* events, u8 ty
     u8 vecIdx;
     u8 cnt;
     f32* vec;
-    f32 waterDepth;
     int n;
-    int contactSfxFlags;
-    int contactSfxMuted;
-    int isPlayer;
     GameObject* desc;
-    CurvesCollisionState* collision;
 
-    tbl = gSurfaceSfxTable;
-    switch (type)
-    {
+    tbl = &gSurfaceSfxTable;
+    switch (type) {
     case 1:
-        sfxTab = (u16*)tbl;
+        sfxTab = tbl->triggers[0];
         break;
     case 3:
-        sfxTab = (u16*)(tbl + 0x14);
+        sfxTab = tbl->triggers[1];
         break;
     case 4:
-        sfxTab = (u16*)(tbl + 0x3C);
+        sfxTab = tbl->triggers[3];
         break;
     case 5:
-        sfxTab = (u16*)(tbl + 0x64);
+        sfxTab = tbl->triggers[5];
         break;
     case 6:
-        sfxTab = (u16*)(tbl + 0x50);
+        sfxTab = tbl->triggers[4];
         break;
     case 8:
-        sfxTab = (u16*)(tbl + 0x78);
+        sfxTab = tbl->triggers[6];
         break;
     case 10:
-        sfxTab = (u16*)(tbl + 0x8C);
+        sfxTab = tbl->triggers[7];
         break;
     case 9:
-        sfxTab = (u16*)(tbl + 0xA0);
+        sfxTab = tbl->triggers[8];
         break;
     case 7:
-        sfxTab = (u16*)(tbl + 0x28);
+        sfxTab = tbl->triggers[2];
         break;
     default:
-        sfxTab = (u16*)(tbl + 0x28);
+        sfxTab = tbl->triggers[2];
         break;
     }
     flags = 0;
-    for (i = 0; i < events->triggerCount; i++)
-    {
-        switch (events->triggeredIds[i])
-        {
+    for (i = 0; i < events->triggerCount; i++) {
+        switch (events->triggeredIds[i]) {
         case 1:
             flags |= 1;
             vecIdx = 0;
@@ -132,34 +114,22 @@ void objAudioDispatchAnimEvents(GameObject* obj, ObjAnimEventList* events, u8 ty
             break;
         }
     }
-    if (flags == 0)
-    {
+    if (flags == 0) {
         return;
     }
-    isPlayer = obj == Obj_GetPlayerObject();
-    collision = (CurvesCollisionState*)state;
-    contactSfxFlags = collision->surfaceFlags;
-    contactSfxMuted = collision->subtype;
-    n = (s8)collision->segmentHits.surfaceTypes[0];
-    desc = (GameObject*)collision->segmentHits.objects[0];
-    waterDepth = collision->resultWaterDepth;
-    if (!(contactSfxFlags & 0x10) && contactSfxMuted != 0)
-    {
+    if (!(collision->surfaceFlags & 0x10) && collision->subtype != OBJ_COLLISION_SUBTYPE_NONE) {
         return;
     }
-    if (n < 0 || n >= 0x23)
-    {
+    n = collision->segmentHits.surfaceTypes[0];
+    if (n < 0 || n >= SURFACE_SFX_SURFACE_TYPE_COUNT) {
         n = 0;
-    }
-    else
-    {
-        n = tbl[0xb4 + n];
+    } else {
+        n = tbl->surfaceColumns[n];
     }
     sfx = n;
-    if (desc != NULL)
-    {
-        switch (desc->anim.romDefNo)
-        {
+    desc = collision->segmentHits.objects[0];
+    if (desc != NULL) {
+        switch (desc->anim.romDefNo) {
         case 0x5d:
         case 0x99:
         case 0x1db:
@@ -167,70 +137,55 @@ void objAudioDispatchAnimEvents(GameObject* obj, ObjAnimEventList* events, u8 ty
             sfx = 4;
         }
     }
-    if (sfxTab != NULL)
-    {
+    if (sfxTab != NULL) {
         vec = (f32*)points + vecIdx * 3;
-        if (waterDepth > 0.0f)
-        {
-            (*gWaterfxInterface)->spawnImpactSurface((u8*)obj, flags, (f32*)points, waterDepth, unused);
+        if (collision->resultWaterDepth > 0.0f) {
+            (*gWaterfxInterface)->spawnImpactSurface(obj, flags, points, collision, speed);
             sfx = 5;
         }
-        if (isPlayer)
-        {
-            if (((PlayerState*)obj->extra)->characterId == 1)
-            {
+        if (obj == Obj_GetPlayerObject()) {
+            if (((PlayerState*)obj->extra)->characterId == 1) {
                 Sfx_PlayFromObject(0, SFXTRIG_foot_ice_scuff);
             }
-            Sfx_PlayFromObject(0, fhReadBE16(&sfxTab[sfx]));
-        }
-        else
-        {
-            Sfx_PlayAtPositionFromObject(obj, vec[0], vec[1], vec[2], fhReadBE16(&sfxTab[sfx]));
+            Sfx_PlayFromObject(0, sfxTab[sfx]);
+        } else {
+            Sfx_PlayAtPositionFromObject(obj, vec[0], vec[1], vec[2], sfxTab[sfx]);
         }
     }
-    if (i == 5)
-    {
+    if (i == 5) {
         return;
     }
     i = 0;
     scale = 0.5f * scale;
-    while (flags != 0)
-    {
+    while (flags != 0) {
         vec = (f32*)points + i * 3;
         v.x = vec[0];
         v.y = vec[1];
         v.z = vec[2];
-        if (flags & 1)
-        {
-            if (obj->anim.classId == 1 || obj->anim.romDefNo == 0x416)
-            {
+        if (flags & 1) {
+            if (obj->anim.classId == OBJECT_CLASS_PLAYER || obj->anim.romDefNo == 0x416) {
                 waterFxSpawnContactEffect((u8*)obj, (f32*)&v, i & 1, sfx);
             }
             ps.pos.x = vec[0];
             ps.pos.y = vec[1];
             ps.pos.z = vec[2];
             ps.scale = scale;
-            ps.id = sfx;
+            ps.arg0 = sfx;
             ps.unk4 = 0;
             ps.unk2 = 0;
             v.x = 0.25f * obj->anim.velocityX;
             v.y = 0.25f * obj->anim.velocityY;
             v.z = 0.25f * obj->anim.velocityZ;
-            if (sfx == 6 || sfx == 3)
-            {
+            if (sfx == 6 || sfx == 3) {
                 cnt = randomGetRange(2, 4);
-                while (cnt != 0)
-                {
-                    (*gPartfxInterface)->spawnObject(obj, 0x7e6, &ps, 0x200001, -1, &v);
+                while (cnt != 0) {
+                    (*gPartfxInterface)->spawnEffect(obj, 0x7e6, &ps, 0x200001, -1, &v);
                     cnt--;
                 }
-            }
-            else if (sfx == 2)
-            {
+            } else if (sfx == 2) {
                 cnt = randomGetRange(4, 8);
-                while (cnt != 0)
-                {
-                    (*gPartfxInterface)->spawnObject(obj, 0x7e6, &ps, 0x200001, -1, &v);
+                while (cnt != 0) {
+                    (*gPartfxInterface)->spawnEffect(obj, 0x7e6, &ps, 0x200001, -1, &v);
                     cnt--;
                 }
             }
@@ -240,31 +195,29 @@ void objAudioDispatchAnimEvents(GameObject* obj, ObjAnimEventList* events, u8 ty
     }
 }
 
-void* surfaceSfxGetRecord(u32 i)
-{
-    u8* base = gSurfaceSfxTable;
-    switch (i)
-    {
+u16* surfaceSfxGetRecord(u32 soundId) {
+    SurfaceSfxTable* table = &gSurfaceSfxTable;
+    switch (soundId) {
     case 1:
-        return base;
+        return table->triggers[0];
     case 3:
-        return base + 0x14;
+        return table->triggers[1];
     case 4:
-        return base + 0x3C;
+        return table->triggers[3];
     case 5:
-        return base + 0x64;
+        return table->triggers[5];
     case 6:
-        return base + 0x50;
+        return table->triggers[4];
     case 8:
-        return base + 0x78;
+        return table->triggers[6];
     case 10:
-        return base + 0x8C;
+        return table->triggers[7];
     case 9:
-        return base + 0xA0;
+        return table->triggers[8];
     case 7:
-        return base + 0x28;
+        return table->triggers[2];
     default:
-        return base + 0x28;
+        return table->triggers[2];
     }
 }
 
@@ -334,7 +287,6 @@ GXColor gScreenImageKColor3 = {0x80, 0, 0x80, 0};
 GXColor gWhirlpoolReflectionTintColor = {0xFF, 0xFF, 0xFF, 0x60};
 GXColor gWhirlpoolReflectionKColor = {0xA0, 0xA0, 0xA0, 0x80};
 static u32 sIntersectUnused1[1] = {0};
-
 
 
 /* Per-frame alpha decrement of the two water-effect pools. */
@@ -491,7 +443,6 @@ void waterFxDraw(void)
 }
 
 
-
 void waterFxSpawnContactEffect(u8* obj, f32* pos, u8 flip, u8 type)
 {
     f32 x, y, z;
@@ -504,7 +455,7 @@ void waterFxSpawnContactEffect(u8* obj, f32* pos, u8 flip, u8 type)
     Vec norm;
     f32 fscale;
 
-    if (((GameObject*)obj)->anim.classId == 1)
+    if (((GameObject*)obj)->anim.classId == OBJECT_CLASS_PLAYER)
     {
         gWaterFxBank = ((GameObject*)obj)->anim.bankIndex;
     }

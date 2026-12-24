@@ -9,14 +9,14 @@
 
 typedef struct Dll69EffectResourceView {
     ModgfxEffectVertex vertices[8];
-    s16 colors[4][3];
+    s16 triangleIndices[4][3];
     s16 allVertexIndices[8];
     s16 sequenceParams[7];
     u8 pad86[2];
 } Dll69EffectResourceView;
 
 STATIC_ASSERT(offsetof(Dll69EffectResourceView, vertices) == 0x00);
-STATIC_ASSERT(offsetof(Dll69EffectResourceView, colors) == 0x50);
+STATIC_ASSERT(offsetof(Dll69EffectResourceView, triangleIndices) == 0x50);
 STATIC_ASSERT(offsetof(Dll69EffectResourceView, allVertexIndices) == 0x68);
 STATIC_ASSERT(offsetof(Dll69EffectResourceView, sequenceParams) == 0x78);
 STATIC_ASSERT(sizeof(Dll69EffectResourceView) == 0x88);
@@ -35,8 +35,8 @@ u16 gDll69EffectResourceData[sizeof(Dll69EffectResourceView) / sizeof(u16)] = {
 s16 dll_69_spawnEffect(GameObject* sourceObj, int variant, void* spawnParams, u32 spawnFlags, int unusedArg4,
                        Dll69EffectParams* overrideParams) {
     ModgfxSpawnPacket packet;
-    GfxCmd* command;
-    GfxCmd* entries;
+    ModgfxCommand* command;
+    ModgfxCommand* entries;
     u8* resourceData = (u8*)gDll69EffectResourceData;
     if (spawnParams != NULL) {
         f32* fp = (f32*)spawnParams;
@@ -57,93 +57,93 @@ s16 dll_69_spawnEffect(GameObject* sourceObj, int variant, void* spawnParams, u3
         param2 = overrideParams->param2;
         param3 = overrideParams->param3;
     }
-    entries[0].layer = 0;
-    entries[0].flags = 8;
-    entries[0].tex = &resourceData[offsetof(Dll69EffectResourceView, allVertexIndices)];
-    entries[0].mode = 4;
-    entries[0].x = 0.0f;
-    entries[0].y = 0.0f;
-    entries[0].z = 0.0f;
-    entries[1].layer = 0;
-    entries[1].flags = 8;
-    entries[1].tex = &resourceData[offsetof(Dll69EffectResourceView, allVertexIndices)];
-    entries[1].mode = 2;
+    entries[0].stageIndex = 0;
+    entries[0].parameter = 8;
+    entries[0].vertexIndices = (s16*)&resourceData[offsetof(Dll69EffectResourceView, allVertexIndices)];
+    entries[0].flags = 4;
+    entries[0].valueX = 0.0f;
+    entries[0].valueY = 0.0f;
+    entries[0].valueZ = 0.0f;
+    entries[1].stageIndex = 0;
+    entries[1].parameter = 8;
+    entries[1].vertexIndices = (s16*)&resourceData[offsetof(Dll69EffectResourceView, allVertexIndices)];
+    entries[1].flags = 2;
     if (sourceObj != NULL) {
-        entries[1].x = 7.0f * sourceObj->anim.rootMotionScale;
-        entries[1].y = 6.0f * sourceObj->anim.rootMotionScale;
-        entries[1].z = 7.0f * sourceObj->anim.rootMotionScale;
+        entries[1].valueX = 7.0f * sourceObj->anim.rootMotionScale;
+        entries[1].valueY = 6.0f * sourceObj->anim.rootMotionScale;
+        entries[1].valueZ = 7.0f * sourceObj->anim.rootMotionScale;
     } else {
-        entries[1].x = 7.0f;
-        entries[1].y = 6.0f;
-        entries[1].z = 7.0f;
+        entries[1].valueX = 7.0f;
+        entries[1].valueY = 6.0f;
+        entries[1].valueZ = 7.0f;
     }
-    entries[2].layer = 0;
-    entries[2].flags = 0;
-    entries[2].tex = NULL;
-    entries[2].mode = 0x80;
-    entries[2].x = 0.0f;
-    entries[2].y = 0.0f;
+    entries[2].stageIndex = 0;
+    entries[2].parameter = 0;
+    entries[2].vertexIndices = NULL;
+    entries[2].flags = 0x80;
+    entries[2].valueX = 0.0f;
+    entries[2].valueY = 0.0f;
     if (sourceObj != NULL) {
-        entries[2].z = (f32) * (s16*)sourceObj;
+        entries[2].valueZ = (f32) * (s16*)sourceObj;
     } else {
-        entries[2].z = 0.0f;
+        entries[2].valueZ = 0.0f;
     }
-    entries[3].layer = 1;
-    entries[3].flags = 8;
-    entries[3].tex = &resourceData[offsetof(Dll69EffectResourceView, allVertexIndices)];
-    entries[3].mode = 4;
-    entries[3].x = 255.0f;
-    entries[3].y = 0.0f;
-    entries[3].z = 0.0f;
-    entries[4].layer = 1;
-    entries[4].flags = param3;
-    entries[4].tex = NULL;
-    entries[4].mode = 0x20000000;
-    entries[4].x = param0;
-    entries[4].y = param1;
-    entries[4].z = param2;
+    entries[3].stageIndex = 1;
+    entries[3].parameter = 8;
+    entries[3].vertexIndices = (s16*)&resourceData[offsetof(Dll69EffectResourceView, allVertexIndices)];
+    entries[3].flags = 4;
+    entries[3].valueX = 255.0f;
+    entries[3].valueY = 0.0f;
+    entries[3].valueZ = 0.0f;
+    entries[4].stageIndex = 1;
+    entries[4].parameter = param3;
+    entries[4].vertexIndices = NULL;
+    entries[4].flags = 0x20000000;
+    entries[4].valueX = param0;
+    entries[4].valueY = param1;
+    entries[4].valueZ = param2;
     command = &entries[5];
     if (variant == 0) {
-        command->layer = 2;
-        command->flags = 0x3b;
-        command->tex = NULL;
-        command->mode = 0x1800000;
-        command->x = 1.0f;
-        command->y = 0.0f;
-        command->z = 10.0f;
+        command->stageIndex = 2;
+        command->parameter = 0x3b;
+        command->vertexIndices = NULL;
+        command->flags = 0x1800000;
+        command->valueX = 1.0f;
+        command->valueY = 0.0f;
+        command->valueZ = 10.0f;
         command++;
     }
-    command[0].layer = 2;
-    command[0].flags = 0;
-    command[0].tex = NULL;
-    command[0].mode = 0x100;
-    command[0].x = 0.0f;
-    command[0].y = 0.0f;
-    command[0].z = 50.0f;
-    command[1].layer = 3;
-    command[1].flags = 1;
-    command[1].tex = NULL;
-    command[1].mode = 0x2000;
-    command[1].x = 0.0f;
-    command[1].y = 0.0f;
-    command[1].z = 0.0f;
-    command[2].layer = 4;
-    command[2].flags = 8;
-    command[2].tex = &resourceData[offsetof(Dll69EffectResourceView, allVertexIndices)];
-    command[2].mode = 4;
-    command[2].x = 0.0f;
-    command[2].y = 0.0f;
-    command[2].z = 0.0f;
-    command[3].layer = 4;
-    command[3].flags = 0;
-    command[3].tex = NULL;
-    command[3].mode = 0x20000000;
-    command[3].x = param0;
-    command[3].y = param1;
-    command[3].z = param2;
+    command[0].stageIndex = 2;
+    command[0].parameter = 0;
+    command[0].vertexIndices = NULL;
+    command[0].flags = 0x100;
+    command[0].valueX = 0.0f;
+    command[0].valueY = 0.0f;
+    command[0].valueZ = 50.0f;
+    command[1].stageIndex = 3;
+    command[1].parameter = 1;
+    command[1].vertexIndices = NULL;
+    command[1].flags = 0x2000;
+    command[1].valueX = 0.0f;
+    command[1].valueY = 0.0f;
+    command[1].valueZ = 0.0f;
+    command[2].stageIndex = 4;
+    command[2].parameter = 8;
+    command[2].vertexIndices = (s16*)&resourceData[offsetof(Dll69EffectResourceView, allVertexIndices)];
+    command[2].flags = 4;
+    command[2].valueX = 0.0f;
+    command[2].valueY = 0.0f;
+    command[2].valueZ = 0.0f;
+    command[3].stageIndex = 4;
+    command[3].parameter = 0;
+    command[3].vertexIndices = NULL;
+    command[3].flags = 0x20000000;
+    command[3].valueX = param0;
+    command[3].valueY = param1;
+    command[3].valueZ = param2;
     packet.context.modeByte = variant;
-    packet.context.attachedSource = sourceObj;
-    packet.context.sourceMode = variant;
+    packet.context.sourceObject = sourceObj;
+    packet.context.variant = variant;
     packet.context.position[0] = 0.0f;
     if (spawnParams != NULL) {
         packet.context.position[1] = ((PartFxSpawnParams*)spawnParams)->posY;
@@ -161,13 +161,13 @@ s16 dll_69_spawnEffect(GameObject* sourceObj, int variant, void* spawnParams, u3
     packet.context.byte5A = 0;
     packet.context.textureFrameTimer = 0x1e;
     packet.context.commandCount = (command + 4) - entries;
-    packet.context.sequenceParams[0] = *(s16*)&resourceData[offsetof(Dll69EffectResourceView, sequenceParams[0])];
-    packet.context.sequenceParams[1] = *(s16*)&resourceData[offsetof(Dll69EffectResourceView, sequenceParams[1])];
-    packet.context.sequenceParams[2] = *(s16*)&resourceData[offsetof(Dll69EffectResourceView, sequenceParams[2])];
-    packet.context.sequenceParams[3] = *(s16*)&resourceData[offsetof(Dll69EffectResourceView, sequenceParams[3])];
-    packet.context.sequenceParams[4] = *(s16*)&resourceData[offsetof(Dll69EffectResourceView, sequenceParams[4])];
-    packet.context.sequenceParams[5] = *(s16*)&resourceData[offsetof(Dll69EffectResourceView, sequenceParams[5])];
-    packet.context.sequenceParams[6] = *(s16*)&resourceData[offsetof(Dll69EffectResourceView, sequenceParams[6])];
+    packet.context.stageDurations[0] = *(s16*)&resourceData[offsetof(Dll69EffectResourceView, sequenceParams[0])];
+    packet.context.stageDurations[1] = *(s16*)&resourceData[offsetof(Dll69EffectResourceView, sequenceParams[1])];
+    packet.context.stageDurations[2] = *(s16*)&resourceData[offsetof(Dll69EffectResourceView, sequenceParams[2])];
+    packet.context.stageDurations[3] = *(s16*)&resourceData[offsetof(Dll69EffectResourceView, sequenceParams[3])];
+    packet.context.stageDurations[4] = *(s16*)&resourceData[offsetof(Dll69EffectResourceView, sequenceParams[4])];
+    packet.context.stageDurations[5] = *(s16*)&resourceData[offsetof(Dll69EffectResourceView, sequenceParams[5])];
+    packet.context.stageDurations[6] = *(s16*)&resourceData[offsetof(Dll69EffectResourceView, sequenceParams[6])];
     packet.context.commands = packet.entries;
     {
         u32 packetFlags = 0x4000000;
@@ -186,10 +186,10 @@ s16 dll_69_spawnEffect(GameObject* sourceObj, int variant, void* spawnParams, u3
         }
     }
     if ((packet.context.flags & 1) != 0) {
-        if (packet.context.attachedSource != NULL) {
-            packet.context.position[0] += packet.context.attachedSource->anim.worldPosX;
-            packet.context.position[1] += packet.context.attachedSource->anim.worldPosY;
-            packet.context.position[2] += packet.context.attachedSource->anim.worldPosZ;
+        if (packet.context.sourceObject != NULL) {
+            packet.context.position[0] += packet.context.sourceObject->anim.worldPosX;
+            packet.context.position[1] += packet.context.sourceObject->anim.worldPosY;
+            packet.context.position[2] += packet.context.sourceObject->anim.worldPosZ;
         } else {
             PartFxSpawnParams* params = (PartFxSpawnParams*)spawnParams;
 
@@ -199,8 +199,9 @@ s16 dll_69_spawnEffect(GameObject* sourceObj, int variant, void* spawnParams, u3
         }
     }
     return (*gModgfxInterface)
-        ->spawnEffect(&packet.context, 0, 8, (u8*)gDll69EffectResourceData, 4,
-                      &resourceData[offsetof(Dll69EffectResourceView, colors)], variant == 2 ? 0xc11 : 0x5e0, 0);
+        ->spawnEffect(&packet.context, 0, 8, (ModgfxEffectVertex*)gDll69EffectResourceData, 4,
+                      (s16*)(&resourceData[offsetof(Dll69EffectResourceView, triangleIndices)]),
+                      variant == 2 ? 0xc11 : 0x5e0, 0);
 }
 
 void dll_69_release(void) {

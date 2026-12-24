@@ -6,7 +6,7 @@
  */
 #include "dlls/objects/384_MMP_asteroi.h"
 
-#include "dolphin/math.h"
+#include "MSL_C/PPCEABI/bare/H/math_trig_api.h"
 #include "main/audio/sfx.h"
 #include "main/audio/sfx_trigger_ids.h"
 #include "main/camera_shake.h"
@@ -77,15 +77,15 @@ int mmpAsteroidRe_processAnimEvents(GameObject* obj, int unusedArg2, ObjSeqState
             obj->anim.alpha = 0xFF;
             break;
         case MMP_ASTEROID_RE_ANIM_EVENT_SWITCH_MODEL:
-            state->eventFlags = state->eventFlags & ~(MMP_ASTEROID_RE_FX_SMOKE | MMP_ASTEROID_RE_FX_DEBRIS);
-            state->eventFlags = state->eventFlags | (MMP_ASTEROID_RE_FX_EXPLODE | MMP_ASTEROID_RE_FX_IMPACT);
+            state->eventFlags &= ~(MMP_ASTEROID_RE_FX_SMOKE | MMP_ASTEROID_RE_FX_DEBRIS);
+            state->eventFlags |= (MMP_ASTEROID_RE_FX_EXPLODE | MMP_ASTEROID_RE_FX_IMPACT);
             ((ObjAnimComponent*)obj)->bankIndex = 1;
             break;
         case MMP_ASTEROID_RE_ANIM_EVENT_ARM_PERIODIC_FX: {
             int timer;
 
-            state->eventFlags = state->eventFlags & ~MMP_ASTEROID_RE_FX_IMPACT;
-            state->eventFlags = state->eventFlags | (MMP_ASTEROID_RE_FX_EXPLODE | MMP_ASTEROID_RE_FX_PERIODIC);
+            state->eventFlags &= ~MMP_ASTEROID_RE_FX_IMPACT;
+            state->eventFlags |= (MMP_ASTEROID_RE_FX_EXPLODE | MMP_ASTEROID_RE_FX_PERIODIC);
             timer = randomGetRange(10, 60);
             state->periodicFxTimer = timer;
             state->phase = MMP_ASTEROID_RE_PHASE_RISING;
@@ -129,10 +129,10 @@ void mmpAsteroidRe_update(GameObject* obj) {
     MMPAsteroidReState* state = obj->extra;
 
     if ((state->eventFlags & MMP_ASTEROID_RE_SEQ_TICK) == 0) {
-        if (mainGetBit(0xD52) != 0) {
+        if (mainGetBit(GAMEBIT_MMP_AsteroidForceIntensity) != 0) {
             state->intensity = 1;
         } else {
-            state->intensity = mainGetBit(0x88C);
+            state->intensity = mainGetBit(GAMEBIT_MMP_MoonRockPedestalCount);
         }
         state->phase = MMP_ASTEROID_RE_PHASE_RISEN;
         Sfx_KeepAliveLoopedObjectSound(obj, SFXTRIG_lwfl1_c);
@@ -171,32 +171,31 @@ void mmpAsteroidRe_update(GameObject* obj) {
             gMMPAsteroidDustSpawnParams.posZ = obj->anim.localPosZ;
             gMMPAsteroidDustHeightParam = (int)(obj->anim.localPosY - state->baseY);
             (*gPartfxInterface)
-                ->spawnObject((void*)obj, MMP_ASTEROID_RE_PARTICLE_DUST, NULL, 2, -1, &gMMPAsteroidDustHeightParam);
+                ->spawnEffect(obj, MMP_ASTEROID_RE_PARTICLE_DUST, NULL, 2, -1, &gMMPAsteroidDustHeightParam);
             (*gPartfxInterface)
-                ->spawnObject((void*)obj, MMP_ASTEROID_RE_PARTICLE_DUST_CLOUD, &gMMPAsteroidDustSpawnParams, 0x200001,
-                              -1, &gMMPAsteroidDustHeightParam);
+                ->spawnEffect(obj, MMP_ASTEROID_RE_PARTICLE_DUST_CLOUD, &gMMPAsteroidDustSpawnParams, 0x200001, -1,
+                              &gMMPAsteroidDustHeightParam);
             (*gPartfxInterface)
-                ->spawnObject((void*)obj, MMP_ASTEROID_RE_PARTICLE_DUST_CLOUD, &gMMPAsteroidDustSpawnParams, 0x200001,
-                              -1, &gMMPAsteroidDustHeightParam);
+                ->spawnEffect(obj, MMP_ASTEROID_RE_PARTICLE_DUST_CLOUD, &gMMPAsteroidDustSpawnParams, 0x200001, -1,
+                              &gMMPAsteroidDustHeightParam);
         }
     }
     if (state->eventFlags != 0) {
         if ((state->eventFlags & MMP_ASTEROID_RE_FX_SMOKE) != 0) {
-            (*gPartfxInterface)->spawnObject((void*)obj, MMP_ASTEROID_RE_PARTICLE_SMOKE, NULL, 1, -1, NULL);
-            (*gPartfxInterface)->spawnObject((void*)obj, MMP_ASTEROID_RE_PARTICLE_SMOKE, NULL, 1, -1, NULL);
-            (*gPartfxInterface)->spawnObject((void*)obj, MMP_ASTEROID_RE_PARTICLE_SMOKE, NULL, 1, -1, NULL);
+            (*gPartfxInterface)->spawnEffect(obj, MMP_ASTEROID_RE_PARTICLE_SMOKE, NULL, 1, -1, NULL);
+            (*gPartfxInterface)->spawnEffect(obj, MMP_ASTEROID_RE_PARTICLE_SMOKE, NULL, 1, -1, NULL);
+            (*gPartfxInterface)->spawnEffect(obj, MMP_ASTEROID_RE_PARTICLE_SMOKE, NULL, 1, -1, NULL);
         }
         if ((state->eventFlags & MMP_ASTEROID_RE_FX_DEBRIS) != 0) {
-            (*gPartfxInterface)->spawnObject((void*)obj, MMP_ASTEROID_RE_PARTICLE_DEBRIS, NULL, 2, -1, NULL);
+            (*gPartfxInterface)->spawnEffect(obj, MMP_ASTEROID_RE_PARTICLE_DEBRIS, NULL, 2, -1, NULL);
         }
         if ((state->eventFlags & MMP_ASTEROID_RE_FX_EXPLODE) != 0) {
             int count;
 
-            (*gPartfxInterface)->spawnObject((void*)obj, MMP_ASTEROID_RE_PARTICLE_EXPLOSION, NULL, 1, -1, NULL);
+            (*gPartfxInterface)->spawnEffect(obj, MMP_ASTEROID_RE_PARTICLE_EXPLOSION, NULL, 1, -1, NULL);
             count = MMP_ASTEROID_RE_EXPLOSION_CHUNK_COUNT;
             do {
-                (*gPartfxInterface)
-                    ->spawnObject((void*)obj, MMP_ASTEROID_RE_PARTICLE_EXPLOSION_CHUNK, NULL, 1, -1, NULL);
+                (*gPartfxInterface)->spawnEffect(obj, MMP_ASTEROID_RE_PARTICLE_EXPLOSION_CHUNK, NULL, 1, -1, NULL);
                 count--;
             } while (count != 0);
             spawnExplosion(obj, 100.0f, 1, 1, 0, 1, 0, 1, 0);
@@ -208,14 +207,14 @@ void mmpAsteroidRe_update(GameObject* obj) {
             state->eventFlags &= ~MMP_ASTEROID_RE_FX_EXPLODE;
         }
         if ((state->eventFlags & MMP_ASTEROID_RE_FX_IMPACT) != 0) {
-            (*gPartfxInterface)->spawnObject((void*)obj, MMP_ASTEROID_RE_PARTICLE_IMPACT, NULL, 1, -1, NULL);
-            (*gPartfxInterface)->spawnObject((void*)obj, MMP_ASTEROID_RE_PARTICLE_IMPACT, NULL, 1, -1, NULL);
+            (*gPartfxInterface)->spawnEffect(obj, MMP_ASTEROID_RE_PARTICLE_IMPACT, NULL, 1, -1, NULL);
+            (*gPartfxInterface)->spawnEffect(obj, MMP_ASTEROID_RE_PARTICLE_IMPACT, NULL, 1, -1, NULL);
         }
         if ((state->eventFlags & MMP_ASTEROID_RE_FX_PERIODIC) != 0) {
             state->periodicFxTimer -= timeDelta;
             if (state->periodicFxTimer < 0.0f) {
-                state->periodicFxTimer = (f32)randomGetRange(10, 0x3C);
-                (*gPartfxInterface)->spawnObject((void*)obj, MMP_ASTEROID_RE_PARTICLE_PERIODIC, NULL, 1, -1, NULL);
+                state->periodicFxTimer = randomGetRange(10, 0x3C);
+                (*gPartfxInterface)->spawnEffect(obj, MMP_ASTEROID_RE_PARTICLE_PERIODIC, NULL, 1, -1, NULL);
             }
         }
     }
@@ -226,7 +225,7 @@ void mmpAsteroidRe_update(GameObject* obj) {
         if (timer > zero) {
             state->gameBitClearTimer = timer - timeDelta;
             if (state->gameBitClearTimer <= zero) {
-                mainSetBits(0x88B, 0);
+                mainSetBits(GAMEBIT_MMP_AsteroidRelated088B, 0);
             }
         }
     }
@@ -239,7 +238,7 @@ void mmpAsteroidRe_init(GameObject* obj) {
     obj->objectFlags |= (OBJECT_OBJFLAG_HIDDEN | OBJECT_OBJFLAG_HITDETECT_DISABLED);
     obj->animEventCallback = mmpAsteroidRe_processAnimEvents;
     state->eventFlags = 0;
-    state->intensity = mainGetBit(0x88C);
+    state->intensity = mainGetBit(GAMEBIT_MMP_MoonRockPedestalCount);
     state->phase = mainGetBit(GAMEBIT_MMPAsteroidRelated087B);
     switch ((s32)state->phase) {
     case MMP_ASTEROID_RE_PHASE_HIDDEN:

@@ -1,6 +1,7 @@
+#define TRACK_BBOX_FLAGS_S8
 #include "dolphin/os/OSReport.h"
 #include "main/dll/rom_curve_def.h"
-#include "dolphin/math.h"
+#include "MSL_C/PPCEABI/bare/H/math_api.h"
 #include "main/dll/objfsa.h"
 #include "main/dll/Hcurves.h"
 #include "main/dll/rom_curve_interface.h"
@@ -19,16 +20,21 @@
 #include "string.h"
 #include "main/dll/objfsa_internal.h"
 
+#if !defined(VERSION_GSAE01_rev1) && !defined(VERSION_GSAP01_rev1)
 static int sObjfsaUnused0;
+#endif
 int gObjfsaPatchCount;
 int gObjfsaLastWalkGroupIndex;
 int gObjfsaBlockFlagsChecksum;
 
-extern char sObjfsaFoundNewWalkGroupPatch[];
-extern char sObjfsaIsPointWithinPatchGroupError[];
-
-extern char sObjfsaMissingPatchExitPoint0[];
-extern char sObjfsaMissingPatchExitPoint1[];
+u8 gObjfsaPrevBlockFlags[ROM_LIST_PAGE_COUNT] = {0};
+#if defined(VERSION_GSAE01_rev1) || defined(VERSION_GSAP01_rev1)
+char sObjfsaCornerTooFarOut[] = "Corner is too far out (%f)\n";
+#endif
+char sObjfsaFoundNewWalkGroupPatch[] = "Found new walk group patch from walkgroup %d\n";
+char sObjfsaIsPointWithinPatchGroupError[] = "Error in isPointWithinPatchGroup\n";
+char sObjfsaMissingPatchExitPoint0[] = "Unable to find exit point 0 on patch between walkgroup %d and %d\n";
+char sObjfsaMissingPatchExitPoint1[] = "Unable to find exit point 1 on patch between walkgroup %d and %d\n";
 
 #define OBJFSA_PHASE_LIMIT 1.0f
 
@@ -37,37 +43,18 @@ ObjfsaWalkGroup gObjfsaWalkGroups[0x1C48 / sizeof(ObjfsaWalkGroup)];
 u8 gObjfsaWalkGroupActive[0xB8];
 
 #define OBJFSA_CORNER(BASE, OFF, POSOFF) (f32)((f32) * (s8*)(OFF) * scale + *(f32*)((BASE) + (POSOFF)))
-#define OBJFSA_SET_PLANE(P, K, XA, ZA)                                                                                 \
-    len = sqrtf(dxn * dxn + dzn * dzn);                                                                                \
-    if (len) {                                                                                                         \
-        dxn = dxn / len;                                                                                               \
-        dzn = dzn / len;                                                                                               \
-    }                                                                                                                  \
-    (P).planes[K].normalX = (s16)(32767.0f * dxn);                                                                     \
-    (P).planes[K].normalZ = (s16)(32767.0f * dzn);                                                                     \
-    (P).planeOffsets[K] = -((f32)(P).planes[K].normalX * (XA) + (f32)(P).planes[K].normalZ * (ZA))
-#define OBJFSA_NEWPATCH (patchBase[0][gObjfsaPatchCount])
-#define OBJFSA_NEWPATCH_S16(F)                                                                                         \
-    (*(s16*)((gObjfsaPatchCount * sizeof(ObjfsaPatch) + offsetof(ObjfsaPatch, F)) + (uintptr_t)patchBase[0]))
-#define OBJFSA_SET_NEWPATCH_PLANE(K, DXE, DZE, XA, ZA)                                                                 \
-    pl = &OBJFSA_NEWPATCH.planes[K];                                                                                   \
-    po = &OBJFSA_NEWPATCH.planeOffsets[K];                                                                             \
-    dxn = (DXE);                                                                                                       \
-    dzn = (DZE);                                                                                                       \
-    len = sqrtf(dxn * dxn + dzn * dzn);                                                                                \
-    if (len) {                                                                                                         \
-        dxn = dxn / len;                                                                                               \
-        dzn = dzn / len;                                                                                               \
-    }                                                                                                                  \
-    pl->normalX = (s16)(32767.0f * dxn);                                                                               \
-    pl->normalZ = (s16)(32767.0f * dzn);                                                                               \
-    *(po) = -(pl->normalX * (XA) + pl->normalZ * (ZA))
+#define OBJFSA_NEWPATCH                  (patchBase[gObjfsaPatchCount])
+#define OBJFSA_NEWPATCH_S16(F)           (*(s16*)((char*)&patchBase->F + gObjfsaPatchCount * sizeof(ObjfsaPatch)))
 
-static inline f32 RomCurveNode_GetHermiteTangent(void** nodePtr, int angleOffset, int useCos);
+static inline f32 RomCurveNode_GetHermiteTangent(RomCurveDef** nodePtr, int angleOffset, int useCos);
 static inline f32 objfsaCorner(s8 ofs, f32 scl, f32* base);
 
 static inline ObjfsaPatch* Objfsa_GetPatch(int patchIndex) {
     return &gObjfsaPatches[patchIndex];
+}
+
+static inline ObjfsaStorage* Objfsa_GetStorage(ObjfsaPatch* patches) {
+    return (ObjfsaStorage*)patches;
 }
 
 static inline ObjfsaWalkGroup* Objfsa_GetWalkGroup(int groupIndex) {
@@ -124,8 +111,8 @@ static inline u16 Objfsa_GetLinkedWalkGroup(u16 patchGroupId, u32 currentWalkGro
 }
 
 void RomCurve_swapEndpointNodes(RomCurveWalker* p) {
-    u32* a = (u32*)&p->node9C;
-    u32* b = (u32*)&p->nodeA4;
+    u32* a = (u32*)&p->previousNode;
+    u32* b = (u32*)&p->nextNode;
     *a ^= *b;
     *b ^= *a;
     *a ^= *b;
@@ -219,18 +206,18 @@ static inline RomCurveDef* RomCurve_FindByIdWithLimit(u32 curveId, int lim) {
     return NULL;
 }
 
-static inline int Objfsa_RomCurveIsBlocked(RomCurveDef* c) {
+static inline int Objfsa_RomCurveIsForwardEnd(RomCurveDef* c) {
     int slot;
 
     for (slot = 0; slot < 4; slot++) {
-        if (c->linkIds[slot] != -1 && (c->blockedLinkMask & (1 << slot)) == 0) {
+        if (c->linkIds[slot] != -1 && (c->backwardLinkMask & (1 << slot)) == 0) {
             return 0;
         }
     }
     return 1;
 }
 
-static inline int RomCurve_CollectUnblockedLinks(RomCurveDef* curve, int* ids) {
+static inline int RomCurve_CollectForwardLinks(RomCurveDef* curve, int* ids) {
     int link;
     int count;
     u32 mask;
@@ -242,7 +229,7 @@ static inline int RomCurve_CollectUnblockedLinks(RomCurveDef* curve, int* ids) {
     lp = curve->linkIds;
     for (i = 0; i < ROMCURVE_LINK_COUNT; i++) {
         link = *lp++;
-        if ((link > -1) && ((curve->blockedLinkMask & mask) == 0) && (link != 0)) {
+        if ((link > -1) && ((curve->backwardLinkMask & mask) == 0) && (link != 0)) {
             ids[count++] = link;
         }
         mask = mask << 1;
@@ -250,7 +237,7 @@ static inline int RomCurve_CollectUnblockedLinks(RomCurveDef* curve, int* ids) {
     return count;
 }
 
-static inline int RomCurve_CollectBlockedLinks(RomCurveDef* curve, int* ids) {
+static inline int RomCurve_CollectBackwardLinks(RomCurveDef* curve, int* ids) {
     int link;
     int count;
     u32 mask;
@@ -262,7 +249,7 @@ static inline int RomCurve_CollectBlockedLinks(RomCurveDef* curve, int* ids) {
     lp = curve->linkIds;
     for (i = 0; i < ROMCURVE_LINK_COUNT; i++) {
         link = *lp++;
-        if ((link > -1) && ((curve->blockedLinkMask & mask) != 0) && (link != 0)) {
+        if ((link > -1) && ((curve->backwardLinkMask & mask) != 0) && (link != 0)) {
             ids[count++] = link;
         }
         mask = mask << 1;
@@ -270,12 +257,12 @@ static inline int RomCurve_CollectBlockedLinks(RomCurveDef* curve, int* ids) {
     return count;
 }
 
-int RomCurve_setSegmentEndNode(RomCurveWalker* walker, void* curve) {
-    RomCurveDef* B = (RomCurveDef*)curve;
-    if (walker->nodeA0 == NULL || walker->nodeA4 == NULL || curve == 0) {
+int RomCurve_setSegmentEndNode(RomCurveWalker* walker, RomCurveDef* curve) {
+    RomCurveDef* B = curve;
+    if (walker->currentNode == NULL || walker->nextNode == NULL || curve == 0) {
         return 1;
     }
-    walker->nodeA4 = curve;
+    walker->nextNode = curve;
     if (walker->curve.dir != 0) {
         walker->hermX[0] = B->x;
         walker->hermX[2] =
@@ -300,7 +287,7 @@ int RomCurve_setSegmentEndNode(RomCurveWalker* walker, void* curve) {
     return 0;
 }
 
-static inline f32 RomCurveNode_GetHermiteTangent(void** nodePtr, int angleOffset, int useCos) {
+static inline f32 RomCurveNode_GetHermiteTangent(RomCurveDef** nodePtr, int angleOffset, int useCos) {
     f32 angle;
     f32 trig;
 
@@ -314,37 +301,37 @@ static inline f32 RomCurveNode_GetHermiteTangent(void** nodePtr, int angleOffset
     return 2.0f * trig;
 }
 
-int RomCurve_advanceToNextSegment(RomCurveWalker* state, void* targetCurve) {
+int RomCurve_advanceToNextSegment(RomCurveWalker* state, RomCurveDef* targetCurve) {
     char* stateBytes;
 
     stateBytes = (char*)state;
-    if (state->nodeA0 == NULL || state->nodeA4 == NULL || targetCurve == NULL) {
+    if (state->currentNode == NULL || state->nextNode == NULL || targetCurve == NULL) {
         return 1;
     }
 
     if (state->curve.dir != 0) {
-        state->node9C = state->nodeA0;
-        state->nodeA0 = state->nodeA4;
-        state->nodeA4 = targetCurve;
+        state->previousNode = state->currentNode;
+        state->currentNode = state->nextNode;
+        state->nextNode = targetCurve;
 
         memcpy(state->hermX2, state->hermX, sizeof(state->hermX2));
         memcpy(state->hermY2, state->hermY, sizeof(state->hermY2));
         memcpy(state->hermZ2, state->hermZ, sizeof(state->hermZ2));
 
-        state->hermX[0] = ((RomCurveDef*)state->nodeA4)->x;
-        state->hermX[1] = ((RomCurveDef*)state->nodeA0)->x;
-        state->hermX[2] = RomCurveNode_GetHermiteTangent(&state->nodeA4, 0x2c, 0);
-        state->hermX[3] = RomCurveNode_GetHermiteTangent(&state->nodeA0, 0x2c, 0);
+        state->hermX[0] = ((RomCurveDef*)state->nextNode)->x;
+        state->hermX[1] = ((RomCurveDef*)state->currentNode)->x;
+        state->hermX[2] = RomCurveNode_GetHermiteTangent(&state->nextNode, 0x2c, 0);
+        state->hermX[3] = RomCurveNode_GetHermiteTangent(&state->currentNode, 0x2c, 0);
 
-        state->hermY[0] = ((RomCurveDef*)state->nodeA4)->y;
-        state->hermY[1] = ((RomCurveDef*)state->nodeA0)->y;
-        state->hermY[2] = RomCurveNode_GetHermiteTangent(&state->nodeA4, 0x2d, 0);
-        state->hermY[3] = RomCurveNode_GetHermiteTangent(&state->nodeA0, 0x2d, 0);
+        state->hermY[0] = ((RomCurveDef*)state->nextNode)->y;
+        state->hermY[1] = ((RomCurveDef*)state->currentNode)->y;
+        state->hermY[2] = RomCurveNode_GetHermiteTangent(&state->nextNode, 0x2d, 0);
+        state->hermY[3] = RomCurveNode_GetHermiteTangent(&state->currentNode, 0x2d, 0);
 
-        state->hermZ[0] = ((RomCurveDef*)state->nodeA4)->z;
-        state->hermZ[1] = ((RomCurveDef*)state->nodeA0)->z;
-        state->hermZ[2] = RomCurveNode_GetHermiteTangent(&state->nodeA4, 0x2c, 1);
-        state->hermZ[3] = RomCurveNode_GetHermiteTangent(&state->nodeA0, 0x2c, 1);
+        state->hermZ[0] = ((RomCurveDef*)state->nextNode)->z;
+        state->hermZ[1] = ((RomCurveDef*)state->currentNode)->z;
+        state->hermZ[2] = RomCurveNode_GetHermiteTangent(&state->nextNode, 0x2c, 1);
+        state->hermZ[3] = RomCurveNode_GetHermiteTangent(&state->currentNode, 0x2c, 1);
 
         if (state->curve.count != 0) {
             curvesSetupMoveNetworkCurve(&state->curve);
@@ -353,28 +340,28 @@ int RomCurve_advanceToNextSegment(RomCurveWalker* state, void* targetCurve) {
             }
         }
     } else {
-        state->node9C = state->nodeA0;
-        state->nodeA0 = state->nodeA4;
-        state->nodeA4 = targetCurve;
+        state->previousNode = state->currentNode;
+        state->currentNode = state->nextNode;
+        state->nextNode = targetCurve;
 
         memcpy(state->hermX, state->hermX2, sizeof(state->hermX));
         memcpy(state->hermY, state->hermY2, sizeof(state->hermY));
         memcpy(state->hermZ, state->hermZ2, sizeof(state->hermZ));
 
-        state->hermX2[0] = ((RomCurveDef*)state->nodeA0)->x;
-        state->hermX2[1] = ((RomCurveDef*)state->nodeA4)->x;
-        state->hermX2[2] = RomCurveNode_GetHermiteTangent(&state->nodeA0, 0x2c, 0);
-        state->hermX2[3] = RomCurveNode_GetHermiteTangent(&state->nodeA4, 0x2c, 0);
+        state->hermX2[0] = ((RomCurveDef*)state->currentNode)->x;
+        state->hermX2[1] = ((RomCurveDef*)state->nextNode)->x;
+        state->hermX2[2] = RomCurveNode_GetHermiteTangent(&state->currentNode, 0x2c, 0);
+        state->hermX2[3] = RomCurveNode_GetHermiteTangent(&state->nextNode, 0x2c, 0);
 
-        state->hermY2[0] = ((RomCurveDef*)state->nodeA0)->y;
-        state->hermY2[1] = ((RomCurveDef*)state->nodeA4)->y;
-        state->hermY2[2] = RomCurveNode_GetHermiteTangent(&state->nodeA0, 0x2d, 0);
-        state->hermY2[3] = RomCurveNode_GetHermiteTangent(&state->nodeA4, 0x2d, 0);
+        state->hermY2[0] = ((RomCurveDef*)state->currentNode)->y;
+        state->hermY2[1] = ((RomCurveDef*)state->nextNode)->y;
+        state->hermY2[2] = RomCurveNode_GetHermiteTangent(&state->currentNode, 0x2d, 0);
+        state->hermY2[3] = RomCurveNode_GetHermiteTangent(&state->nextNode, 0x2d, 0);
 
-        state->hermZ2[0] = ((RomCurveDef*)state->nodeA0)->z;
-        state->hermZ2[1] = ((RomCurveDef*)state->nodeA4)->z;
-        state->hermZ2[2] = RomCurveNode_GetHermiteTangent(&state->nodeA0, 0x2c, 1);
-        state->hermZ2[3] = RomCurveNode_GetHermiteTangent(&state->nodeA4, 0x2c, 1);
+        state->hermZ2[0] = ((RomCurveDef*)state->currentNode)->z;
+        state->hermZ2[1] = ((RomCurveDef*)state->nextNode)->z;
+        state->hermZ2[2] = RomCurveNode_GetHermiteTangent(&state->currentNode, 0x2c, 1);
+        state->hermZ2[3] = RomCurveNode_GetHermiteTangent(&state->nextNode, 0x2c, 1);
 
         if (state->curve.count != 0) {
             curvesSetupMoveNetworkCurve(&state->curve);
@@ -395,43 +382,44 @@ void RomCurve_stepClamped(RomCurveWalker* state, f32 dt) {
     Curve_AdvanceAlongPath(&state->curve, dt);
 }
 
-int RomCurve_setupHermiteSegment(RomCurveWalker* state, void* fromCurve, void* toCurve, void* targetCurve) {
+int RomCurve_setupHermiteSegment(RomCurveWalker* state, RomCurveDef* fromCurve, RomCurveDef* toCurve,
+                                 RomCurveDef* targetCurve) {
     if (state->curve.dir != 0) {
-        state->nodeA0 = fromCurve;
-        state->nodeA4 = toCurve;
+        state->currentNode = fromCurve;
+        state->nextNode = toCurve;
 
-        state->hermX[0] = ((RomCurveDef*)state->nodeA4)->x;
-        state->hermX[1] = ((RomCurveDef*)state->nodeA0)->x;
-        state->hermX[2] = RomCurveNode_GetHermiteTangent(&state->nodeA4, 0x2c, 0);
-        state->hermX[3] = RomCurveNode_GetHermiteTangent(&state->nodeA0, 0x2c, 0);
+        state->hermX[0] = ((RomCurveDef*)state->nextNode)->x;
+        state->hermX[1] = ((RomCurveDef*)state->currentNode)->x;
+        state->hermX[2] = RomCurveNode_GetHermiteTangent(&state->nextNode, 0x2c, 0);
+        state->hermX[3] = RomCurveNode_GetHermiteTangent(&state->currentNode, 0x2c, 0);
 
-        state->hermY[0] = ((RomCurveDef*)state->nodeA4)->y;
-        state->hermY[1] = ((RomCurveDef*)state->nodeA0)->y;
-        state->hermY[2] = RomCurveNode_GetHermiteTangent(&state->nodeA4, 0x2d, 0);
-        state->hermY[3] = RomCurveNode_GetHermiteTangent(&state->nodeA0, 0x2d, 0);
+        state->hermY[0] = ((RomCurveDef*)state->nextNode)->y;
+        state->hermY[1] = ((RomCurveDef*)state->currentNode)->y;
+        state->hermY[2] = RomCurveNode_GetHermiteTangent(&state->nextNode, 0x2d, 0);
+        state->hermY[3] = RomCurveNode_GetHermiteTangent(&state->currentNode, 0x2d, 0);
 
-        state->hermZ[0] = ((RomCurveDef*)state->nodeA4)->z;
-        state->hermZ[1] = ((RomCurveDef*)state->nodeA0)->z;
-        state->hermZ[2] = RomCurveNode_GetHermiteTangent(&state->nodeA4, 0x2c, 1);
-        state->hermZ[3] = RomCurveNode_GetHermiteTangent(&state->nodeA0, 0x2c, 1);
+        state->hermZ[0] = ((RomCurveDef*)state->nextNode)->z;
+        state->hermZ[1] = ((RomCurveDef*)state->currentNode)->z;
+        state->hermZ[2] = RomCurveNode_GetHermiteTangent(&state->nextNode, 0x2c, 1);
+        state->hermZ[3] = RomCurveNode_GetHermiteTangent(&state->currentNode, 0x2c, 1);
     } else {
-        state->nodeA0 = fromCurve;
-        state->nodeA4 = toCurve;
+        state->currentNode = fromCurve;
+        state->nextNode = toCurve;
 
-        state->hermX2[0] = ((RomCurveDef*)state->nodeA0)->x;
-        state->hermX2[1] = ((RomCurveDef*)state->nodeA4)->x;
-        state->hermX2[2] = RomCurveNode_GetHermiteTangent(&state->nodeA0, 0x2c, 0);
-        state->hermX2[3] = RomCurveNode_GetHermiteTangent(&state->nodeA4, 0x2c, 0);
+        state->hermX2[0] = ((RomCurveDef*)state->currentNode)->x;
+        state->hermX2[1] = ((RomCurveDef*)state->nextNode)->x;
+        state->hermX2[2] = RomCurveNode_GetHermiteTangent(&state->currentNode, 0x2c, 0);
+        state->hermX2[3] = RomCurveNode_GetHermiteTangent(&state->nextNode, 0x2c, 0);
 
-        state->hermY2[0] = ((RomCurveDef*)state->nodeA0)->y;
-        state->hermY2[1] = ((RomCurveDef*)state->nodeA4)->y;
-        state->hermY2[2] = RomCurveNode_GetHermiteTangent(&state->nodeA0, 0x2d, 0);
-        state->hermY2[3] = RomCurveNode_GetHermiteTangent(&state->nodeA4, 0x2d, 0);
+        state->hermY2[0] = ((RomCurveDef*)state->currentNode)->y;
+        state->hermY2[1] = ((RomCurveDef*)state->nextNode)->y;
+        state->hermY2[2] = RomCurveNode_GetHermiteTangent(&state->currentNode, 0x2d, 0);
+        state->hermY2[3] = RomCurveNode_GetHermiteTangent(&state->nextNode, 0x2d, 0);
 
-        state->hermZ2[0] = ((RomCurveDef*)state->nodeA0)->z;
-        state->hermZ2[1] = ((RomCurveDef*)state->nodeA4)->z;
-        state->hermZ2[2] = RomCurveNode_GetHermiteTangent(&state->nodeA0, 0x2c, 1);
-        state->hermZ2[3] = RomCurveNode_GetHermiteTangent(&state->nodeA4, 0x2c, 1);
+        state->hermZ2[0] = ((RomCurveDef*)state->currentNode)->z;
+        state->hermZ2[1] = ((RomCurveDef*)state->nextNode)->z;
+        state->hermZ2[2] = RomCurveNode_GetHermiteTangent(&state->currentNode, 0x2c, 1);
+        state->hermZ2[3] = RomCurveNode_GetHermiteTangent(&state->nextNode, 0x2c, 1);
     }
 
     if (RomCurve_advanceToNextSegment(state, targetCurve) != 0) {
@@ -448,7 +436,7 @@ int RomCurve_setupHermiteSegment(RomCurveWalker* state, void* fromCurve, void* t
     return 0;
 }
 
-void* Objfsa_FindNearestCurveType24(f32* pos, int p4_filter, int p5_filter) {
+RomCurveDef* Objfsa_FindNearestCurveType24(f32* pos, int walkGroupFilter, int subtypeFilter) {
     int count;
     RomCurveDef* hit;
     RomCurveDef* bestHit;
@@ -458,8 +446,9 @@ void* Objfsa_FindNearestCurveType24(f32* pos, int p4_filter, int p5_filter) {
     bestHit = 0;
     for (i = count; i > 0; i--) {
         hit = *list;
-        if (hit != 0 && hit->type == ROMCURVE_TYPE_TRICKY && (p4_filter == -1 || hit->walkGroup == p4_filter) &&
-            (p5_filter == -1 || hit->unk1A == p5_filter)) {
+        if (hit != 0 && hit->type == ROMCURVE_TYPE_TRICKY &&
+            (walkGroupFilter == -1 || hit->walkGroup == walkGroupFilter) &&
+            (subtypeFilter == -1 || hit->subtype == subtypeFilter)) {
             f32 dx = pos[0] - hit->x;
             f32 dy = pos[1] - hit->y;
             f32 d;
@@ -477,7 +466,7 @@ void* Objfsa_FindNearestCurveType24(f32* pos, int p4_filter, int p5_filter) {
     return bestHit;
 }
 
-void* Objfsa_FindNearestEnabledCurveType24(f32* pos, int p4_filter, int p5_filter) {
+RomCurveDef* Objfsa_FindNearestEnabledCurveType24(f32* pos, int walkGroupFilter, int subtypeFilter) {
     int count;
     RomCurveDef** list;
     int i;
@@ -492,8 +481,9 @@ void* Objfsa_FindNearestEnabledCurveType24(f32* pos, int p4_filter, int p5_filte
     list = tmp;
     for (; i < count; i++) {
         hit = *list;
-        if (hit != 0 && hit->type == ROMCURVE_TYPE_TRICKY && (p4_filter == -1 || hit->walkGroup == p4_filter) &&
-            (p5_filter == -1 || hit->unk1A == p5_filter)) {
+        if (hit != 0 && hit->type == ROMCURVE_TYPE_TRICKY &&
+            (walkGroupFilter == -1 || hit->walkGroup == walkGroupFilter) &&
+            (subtypeFilter == -1 || hit->subtype == subtypeFilter)) {
             gbId = fhReadBES16(&hit->requiredBit);
             if (gbId == -1 || mainGetBit(gbId) != 0) {
                 gbId = fhReadBES16(&hit->forbiddenBit);
@@ -517,10 +507,10 @@ void* Objfsa_FindNearestEnabledCurveType24(f32* pos, int p4_filter, int p5_filte
     return bestHit;
 }
 
-void walkPath_writeU16LE(u32 v, u8* dst) {
-    v = v & 0xffff;
-    dst[0] = v;
-    dst[1] = (u8)((s32)v >> 8);
+void walkPath_writeU16LE(u16 value, u8* outBytes) {
+    int word = value;
+    outBytes[0] = word;
+    outBytes[1] = word >> 8;
 }
 
 #define WALKGROUP_TRY_RETURN(idx)                                                                                      \
@@ -544,12 +534,12 @@ void walkPath_writeU16LE(u32 v, u8* dst) {
         }                                                                                                              \
     }
 
-int Objfsa_GetNearestPatchExit(f32* point, f32* outVec, u16 id) {
+int Objfsa_GetNearestPatchExit(f32* point, f32* outVec, u16 patchGroupId) {
     u8 i;
     f32 d1;
 
     for (i = 0; i < 256; i++) {
-        if (gObjfsaPatches[i].groupId == id) {
+        if (gObjfsaPatches[i].groupId == patchGroupId) {
             break;
         }
     }
@@ -791,73 +781,81 @@ int isInWalkGroupOrPatch(float* point) {
     return 0;
 }
 int Objfsa_GetWalkGroupIndexAtPoint(float* point, ObjfsaWalkGroupPatchInfo* patchInfo) {
-    u32 wgi;
-    ObjfsaWalkGroup* wg;
-    u8 k;
-    u8 mask;
-    u32 pidx;
-    u8 i = 0;
-    u8 j;
+    u32 walkGroupIndex;
+    ObjfsaWalkGroup* walkGroup;
+    u8 patchSlot;
+    u8 patchBit;
+    u32 patchIndex;
+    u8 planeIndex = 0;
+    u8 normalComponentIndex;
     ObjfsaPatch* patch;
     f32 y;
 
-    wgi = (u8)Objfsa_FindWalkGroupIndexAtPoint(point);
-    if (patchInfo != NULL && wgi != 0) {
-        patchInfo->walkGroupIndex = wgi;
+    walkGroupIndex = (u8)Objfsa_FindWalkGroupIndexAtPoint(point);
+    if (patchInfo != NULL && walkGroupIndex != 0) {
+        patchInfo->walkGroupIndex = walkGroupIndex;
         patchInfo->patchMask = 0;
-        k = 0;
-        mask = 1;
-        wg = &gObjfsaWalkGroups[wgi];
-        for (; k < 4; k++, mask <<= 1) {
-            pidx = wg->patchIndices[k];
-            if (pidx != 0) {
-                patch = &gObjfsaPatches[pidx];
-                patchInfo->patchGroupIds[k] = patch->groupId;
+        patchSlot = 0;
+        patchBit = 1;
+        walkGroup = &gObjfsaWalkGroups[walkGroupIndex];
+        for (; patchSlot < OBJFSA_PATCHGROUP_PATCH_COUNT; patchSlot++, patchBit <<= 1) {
+            patchIndex = walkGroup->patchIndices[patchSlot];
+            if (patchIndex != 0) {
+                patch = &gObjfsaPatches[patchIndex];
+                patchInfo->patchGroupIds[patchSlot] = patch->groupId;
                 y = point[1];
                 if (y < patch->maxY && y > patch->minY) {
-                    i = 0;
-                    j = 0;
-                    for (; i < 4; i++, j += 2) {
-                        if (patch->planeOffsets[i] +
-                                (point[0] * (f32)((s16*)patch)[j] + point[2] * (f32)((s16*)patch)[j + 1]) >
+                    planeIndex = 0;
+                    normalComponentIndex = 0;
+                    for (; planeIndex < OBJFSA_PATCHGROUP_PATCH_COUNT; planeIndex++, normalComponentIndex += 2) {
+                        if (patch->planeOffsets[planeIndex] +
+                                (point[0] * (f32)patch->normalComponents[normalComponentIndex] +
+                                 point[2] * (f32)patch->normalComponents[normalComponentIndex + 1]) >
                             0.0f) {
                             break;
                         }
                     }
                 }
-                if (i == 4) {
-                    patchInfo->patchMask |= mask;
+                /* Retail leaves planeIndex uninitialized or stale when Y is rejected. */
+                if (planeIndex == OBJFSA_PATCHGROUP_PATCH_COUNT) {
+                    patchInfo->patchMask |= patchBit;
                 }
             } else {
-                patchInfo->patchGroupIds[k] = 0;
+                patchInfo->patchGroupIds[patchSlot] = 0;
             }
         }
     }
-    return wgi;
+    return walkGroupIndex;
 }
+/* Returns the first rejecting X/Z plane, or the plane count when all contain the point. */
+static inline u8 objfsaFindRejectingPatchPlane(ObjfsaPatch* patch, float* point) {
+    f32 z;
+    f32 x;
+    u8 planeIndex;
+    u8 normalComponentIndex;
+    z = point[2];
+    x = point[0];
+    planeIndex = 0;
+    normalComponentIndex = planeIndex;
+    for (; planeIndex < OBJFSA_PATCHGROUP_PATCH_COUNT; planeIndex++, normalComponentIndex += 2) {
+        if (patch->planeOffsets[planeIndex] + (x * (f32)patch->normalComponents[normalComponentIndex] +
+                                               z * (f32)patch->normalComponents[normalComponentIndex + 1]) >
+            0.0f) {
+            break;
+        }
+    }
+    return planeIndex;
+}
+
 int Objfsa_GetPatchGroupIdAtPoint(float* point) {
-    int n;
+    int patchIndex;
     ObjfsaPatch* patch;
 
-    for (n = 0; n < gObjfsaPatchCount; n++) {
+    for (patchIndex = 0; patchIndex < gObjfsaPatchCount; patchIndex++) {
         f32 y = point[1];
-        patch = &gObjfsaPatches[n];
+        patch = &gObjfsaPatches[patchIndex];
         if (y < patch->maxY && y > patch->minY) {
-            f32 x;
-            f32 z;
-            u8 i[1];
-            u8 j[1];
-            z = point[2];
-            x = point[0];
-            i[0] = (j[0] = 0);
-            j[0] = 0;
-            for (; i[0] < 4; i[0]++, j[0] += 2) {
-                if (patch->planeOffsets[i[0]] + (x * (f32)((s16*)patch)[j[0]] + z * (f32)((s16*)patch)[j[0] + 1]) >
-                    0.0f) {
-                    break;
-                }
-            }
-            if (i[0] == 4) {
+            if (objfsaFindRejectingPatchPlane(patch, point) == OBJFSA_PATCHGROUP_PATCH_COUNT) {
                 return patch->groupId;
             }
         }
@@ -993,80 +991,95 @@ static inline int objfsaExitOutside(ObjfsaWalkGroup* g, s16 ex, s16 ez) {
     return edge != 4;
 }
 
-static void objfsaSetPlaneNormal(ObjfsaPatchPlane* pl, f32 dxn, f32 dzn) {
-    pl->normalX = (s16)(32767.0f * dxn);
-    pl->normalZ = (s16)(32767.0f * dzn);
+static s16 Objfsa_PackPlaneNormal(f32 normal) {
+    return 32767.0f * normal;
+}
+
+static inline void Objfsa_SetPatchPlane(ObjfsaPatchPlane* plane, f32* planeOffset, f32 startX, f32 startZ, f32 endX,
+                                        f32 endZ) {
+    f32 normalX;
+    f32 normalZ;
+    f32 normalLength;
+
+    normalX = endZ - startZ;
+    normalZ = startX - endX;
+    normalLength = sqrtf(normalX * normalX + normalZ * normalZ);
+    if (normalLength) {
+        normalX = normalX / normalLength;
+        normalZ = normalZ / normalLength;
+    }
+    plane->normalX = Objfsa_PackPlaneNormal(normalX);
+    plane->normalZ = Objfsa_PackPlaneNormal(normalZ);
+    *planeOffset = -(plane->normalX * startX + plane->normalZ * startZ);
 }
 
 void Objfsa_UpdateWalkGroupPatches(void) {
-    static u8 rev1BlockFlags[0x78];
-    char* slotPtr;
-    u8 blockFlags[0x78];
-    u8 pairs[364];
+    char* edgeSlotCursor;
+    u8 loadedBlockFlags[ROM_LIST_PAGE_COUNT];
+    u8 patchWalkGroupPairs[364];
     f32 z1;
     f32 x1;
-    ObjfsaPatch* np;
     s8* edgeCoords;
     u8 groupB;
-    ObjfsaPatch* p;
+    ObjfsaPatch* patch;
     int flagIndex;
-    int found;
+    int matchingPatchIndex;
     int curveCount;
-    ObjfsaPatch* patchBase[1];
-    ObjfsaWalkCurveDef** listWalk;
-    u8* pp;
-    int listIndex;
-    int back;
-    int slot;
+    ObjfsaPatch* patchBase;
+    ObjfsaWalkCurveDef** curveCursor;
+    ObjfsaPatch* newPatch;
+    u8* groupPair;
+    int curveIndex;
+    int returnEdgeIndex;
+    int edgeIndex;
     ObjfsaWalkCurveDef* curve;
-    ObjfsaWalkCurveDef* linked;
-    int iter;
-    int pi;
-    u8 gi;
+    ObjfsaWalkCurveDef* linkedCurve;
+    int exitMoveCount;
+    int patchIndex;
+    u8 walkGroupIndex;
     u8 groupA;
-    int pairId;
-    u16 pairGid;
+    int packedGroupId;
+    u16 storedGroupId;
     u32 checksum;
-    int searchCount;
-    ObjfsaPatchPlane* pl;
-    f32* po;
-    ObjfsaPatch* pC;
+    ObjfsaPatch* exitPatch;
     ObjfsaWalkCurveDef** curveList;
-    ObjfsaPatch* sp;
-    f32 fdx;
-    f32 fdz;
-    f32 div;
-    f32 scale;
-    f32 dxn;
-    f32 dzn;
-    f32 len;
+    ObjfsaPatch* patchCursor;
+    f32 exitDeltaX;
+    f32 exitDeltaZ;
+    f32 exitStepDivisor;
+    f32 cornerScale;
     f32 x0;
     f32 z0;
-    ObjfsaPatch* pB;
+    ObjfsaPatch* exitSourcePatch;
     f32 x2;
     f32 z2;
     f32 x3;
     f32 z3;
-    f32 fy0;
-    f32 fy1;
-    s16 fyv;
-    ObjfsaWalkGroup* wg;
-    ObjfsaWalkGroup* wgT;
-    ObjfsaWalkGroup* wgBT;
+    f32 curveHeight;
+    f32 linkedCurveHeight;
+    s16 patchHeight;
+    ObjfsaWalkGroup* walkGroup;
+    ObjfsaWalkGroup* firstWalkGroup;
+    ObjfsaWalkGroup* secondWalkGroup;
     s32* linkId;
-    ObjfsaPatch* ep;
-    patchBase[0] = gObjfsaPatches;
-    mapGetLoadedMapFlags(blockFlags);
+    ObjfsaPatch* exitRecord;
+    mapGetLoadedMapFlags(loadedBlockFlags);
 
     if (fhConfigRevision() == 1) {
-        if (memcmp(rev1BlockFlags, blockFlags, sizeof(blockFlags)) == 0) {
+        for (flagIndex = 0; flagIndex < ROM_LIST_PAGE_COUNT; flagIndex++) {
+            if (loadedBlockFlags[flagIndex] != gObjfsaPrevBlockFlags[flagIndex]) {
+                break;
+            }
+        }
+
+        if (flagIndex == ROM_LIST_PAGE_COUNT) {
             return;
         }
-        memcpy(rev1BlockFlags, blockFlags, sizeof(blockFlags));
+        memcpy(gObjfsaPrevBlockFlags, loadedBlockFlags, ROM_LIST_PAGE_COUNT);
     } else {
         checksum = 1;
-        for (flagIndex = 0; flagIndex < 120; flagIndex++) {
-            if (blockFlags[flagIndex] != 0) {
+        for (flagIndex = 0; flagIndex < ROM_LIST_PAGE_COUNT; flagIndex++) {
+            if (loadedBlockFlags[flagIndex] != 0) {
                 checksum *= flagIndex;
             }
         }
@@ -1079,172 +1092,171 @@ void Objfsa_UpdateWalkGroupPatches(void) {
     }
 
     {
-        if (blockFlags[2] != 0 || blockFlags[0x34] != 0) {
-            scale = 14.0f;
+        if (loadedBlockFlags[2] != 0 || loadedBlockFlags[0x34] != 0) {
+            cornerScale = 14.0f;
         } else {
-            scale = 10.0f;
+            cornerScale = 10.0f;
         }
 
         curveList = (ObjfsaWalkCurveDef**)(*gRomCurveInterface)->getCurves(&curveCount);
+        patchBase = gObjfsaPatches;
         memset(gObjfsaWalkGroupActive, 0, OBJFSA_WALKGROUP_COUNT);
-        sp = patchBase[0];
-        for (pi = 0; pi < 256; pi++) {
-            sp->groupId = 0;
-            sp++;
+        patchCursor = patchBase;
+        for (patchIndex = 0; patchIndex < 256; patchIndex++) {
+            patchCursor->groupId = 0;
+            patchCursor++;
         }
 
         gObjfsaPatchCount = 1;
-        for (listIndex = 0, listWalk = curveList; listIndex < curveCount; listIndex++) {
-            curve = *listWalk;
+        for (curveIndex = 0, curveCursor = curveList; curveIndex < curveCount; curveIndex++) {
+            curve = *curveCursor;
             if (curve->type == 0x26) {
-                gi = curve->walkGroup;
-                wg = &gObjfsaWalkGroups[gi];
-                gObjfsaWalkGroupActive[gi] = 1;
+                walkGroupIndex = curve->walkGroup;
+                walkGroup = &gObjfsaWalkGroups[walkGroupIndex];
+                gObjfsaWalkGroupActive[walkGroupIndex] = 1;
 
-                x0 = objfsaCorner(curve->firstEdge[0], scale, &curve->x);
-                z0 = objfsaCorner(curve->firstEdge[1], scale, &curve->z);
-                x1 = objfsaCorner(curve->firstEdge[2], scale, &curve->x);
-                z1 = objfsaCorner(curve->firstEdge[3], scale, &curve->z);
+                x0 = objfsaCorner(curve->firstEdge[0], cornerScale, &curve->x);
+                z0 = objfsaCorner(curve->firstEdge[1], cornerScale, &curve->z);
+                x1 = objfsaCorner(curve->firstEdge[2], cornerScale, &curve->x);
+                z1 = objfsaCorner(curve->firstEdge[3], cornerScale, &curve->z);
 
-                dxn = z1 - z0;
-                dzn = x0 - x1;
-                OBJFSA_SET_PLANE(*wg, 0, x0, z0);
+                Objfsa_SetPatchPlane(&walkGroup->planes[0], &walkGroup->planeOffsets[0], x0, z0, x1, z1);
 
-                x2 = objfsaCorner(curve->secondEdge[0], scale, &curve->x);
-                z2 = objfsaCorner(curve->secondEdge[1], scale, &curve->z);
-                dxn = z2 - z1;
-                dzn = x1 - x2;
-                OBJFSA_SET_PLANE(*wg, 1, x1, z1);
+                x2 = objfsaCorner(curve->secondEdge[0], cornerScale, &curve->x);
+                z2 = objfsaCorner(curve->secondEdge[1], cornerScale, &curve->z);
+                Objfsa_SetPatchPlane(&walkGroup->planes[1], &walkGroup->planeOffsets[1], x1, z1, x2, z2);
 
-                x3 = objfsaCorner(curve->secondEdge[2], scale, &curve->x);
-                z3 = objfsaCorner(curve->secondEdge[3], scale, &curve->z);
-                dxn = z3 - z2;
-                dzn = x2 - x3;
-                OBJFSA_SET_PLANE(*wg, 2, x2, z2);
+                x3 = objfsaCorner(curve->secondEdge[2], cornerScale, &curve->x);
+                z3 = objfsaCorner(curve->secondEdge[3], cornerScale, &curve->z);
+                Objfsa_SetPatchPlane(&walkGroup->planes[2], &walkGroup->planeOffsets[2], x2, z2, x3, z3);
 
-                dxn = objfsaCorner(curve->firstEdge[1], scale, &curve->z) - z3;
-                dzn = x3 - objfsaCorner(curve->firstEdge[0], scale, &curve->x);
-                OBJFSA_SET_PLANE(*wg, 3, x3, z3);
+                z0 = objfsaCorner(curve->firstEdge[1], cornerScale, &curve->z);
+                x0 = objfsaCorner(curve->firstEdge[0], cornerScale, &curve->x);
+                Objfsa_SetPatchPlane(&walkGroup->planes[3], &walkGroup->planeOffsets[3], x3, z3, x0, z0);
 
-                wg->maxY = (s16)(2.0f * curve->maxYExtent + curve->y);
-                wg->minY = (s16) - (2.0f * curve->minYExtent - curve->y);
+                walkGroup->maxY = (s16)(2.0f * curve->maxYExtent + curve->y);
+                walkGroup->minY = (s16) - (2.0f * curve->minYExtent - curve->y);
 
-                for (slot = 0, slotPtr = (char*)curve; slot < 4; slot++) {
-                    wg->patchIndices[slot] = 0;
-                    linkId = (s32*)(slotPtr + 0x1c);
-                    if (*linkId > -1 && (linked = (ObjfsaWalkCurveDef*)(*gRomCurveInterface)->getById(*linkId)) != 0) {
+                for (edgeIndex = 0, edgeSlotCursor = (char*)curve; edgeIndex < OBJFSA_PATCHGROUP_PATCH_COUNT;
+                     edgeIndex++) {
+                    walkGroup->patchIndices[edgeIndex] = 0;
+                    linkId = (s32*)(edgeSlotCursor + offsetof(ObjfsaWalkCurveDef, linkIds));
+                    if (*linkId > -1 &&
+                        (linkedCurve = (ObjfsaWalkCurveDef*)(*gRomCurveInterface)->getById(*linkId)) != 0) {
                         groupA = curve->walkGroup;
-                        groupB = linked->walkGroup;
+                        groupB = linkedCurve->walkGroup;
                         if (groupA < groupB) {
-                            pairId = groupA | (groupB << 8);
+                            packedGroupId = groupA | (groupB << 8);
                         } else {
-                            pairId = (groupA << 8) | groupB;
+                            packedGroupId = (groupA << 8) | groupB;
                         }
 
-                        found = 1;
-                        sp = &patchBase[0][1];
-                        for (searchCount = 1; searchCount < gObjfsaPatchCount; searchCount++) {
-                            if (pairId == sp->groupId) {
-                                wg->patchIndices[slot] = (u8)found;
+                        for (matchingPatchIndex = 1; matchingPatchIndex < gObjfsaPatchCount; matchingPatchIndex++) {
+                            if (packedGroupId == patchBase[matchingPatchIndex].groupId) {
+                                walkGroup->patchIndices[edgeIndex] = (u8)matchingPatchIndex;
                                 break;
                             }
-                            sp++;
-                            found++;
                         }
 
-                        if (wg->patchIndices[slot] == 0) {
-                            back = 0;
-                            if (curve->id != linked->linkIds[0] && (back = 1, curve->id != linked->linkIds[1]) &&
-                                (back = 2, curve->id != linked->linkIds[2]) &&
-                                (back = 3, curve->id != linked->linkIds[3])) {
-                                back = 4;
+                        if (walkGroup->patchIndices[edgeIndex] == 0) {
+                            for (returnEdgeIndex = 0; returnEdgeIndex < 4; returnEdgeIndex++) {
+                                if (linkedCurve->linkIds[returnEdgeIndex] == curve->id) {
+                                    break;
+                                }
                             }
-                            wg->patchIndices[slot] = gObjfsaPatchCount;
-                            (np = &patchBase[0][gObjfsaPatchCount])->groupId = (pairGid = pairId);
-                            pairs[gObjfsaPatchCount * 2] = curve->walkGroup;
-                            pairs[gObjfsaPatchCount * 2 + 1] = linked->walkGroup;
+                            walkGroup->patchIndices[edgeIndex] = gObjfsaPatchCount;
+                            (newPatch = &patchBase[gObjfsaPatchCount])->groupId = (storedGroupId = packedGroupId);
+                            patchWalkGroupPairs[gObjfsaPatchCount * 2] = curve->walkGroup;
+                            patchWalkGroupPairs[gObjfsaPatchCount * 2 + 1] = linkedCurve->walkGroup;
 
-                            edgeCoords = (s8*)(slotPtr + 0x34);
-                            x0 = objfsaCorner(edgeCoords[0], scale, &curve->x);
-                            z0 = objfsaCorner(edgeCoords[1], scale, &curve->z);
-                            x1 = objfsaCorner(edgeCoords[2], scale, &curve->x);
-                            z1 = objfsaCorner(edgeCoords[3], scale, &curve->z);
-                            np->exit0X = (s16)((x0 + x1) / 2.0f);
-                            np->exit0Z = (s16)((z0 + z1) / 2.0f);
+                            edgeCoords = (s8*)(edgeSlotCursor + offsetof(ObjfsaWalkCurveDef, linkEdges));
+                            x0 = objfsaCorner(edgeCoords[0], cornerScale, &curve->x);
+                            z0 = objfsaCorner(edgeCoords[1], cornerScale, &curve->z);
+                            x1 = objfsaCorner(edgeCoords[2], cornerScale, &curve->x);
+                            z1 = objfsaCorner(edgeCoords[3], cornerScale, &curve->z);
+                            newPatch->exit0X = (s16)((x0 + x1) / 2.0f);
+                            newPatch->exit0Z = (s16)((z0 + z1) / 2.0f);
 
-                            OBJFSA_SET_NEWPATCH_PLANE(0, z1 - z0, x0 - x1, x0, z0);
+                            Objfsa_SetPatchPlane(&OBJFSA_NEWPATCH.planes[0], &OBJFSA_NEWPATCH.planeOffsets[0], x0, z0,
+                                                 x1, z1);
 
-                            edgeCoords = (s8*)linked + back * 4;
-                            x2 = objfsaCorner(edgeCoords[0x34], scale, &linked->x);
-                            z2 = objfsaCorner(edgeCoords[0x35], scale, &linked->z);
-                            OBJFSA_SET_NEWPATCH_PLANE(1, z2 - z1, x1 - x2, x1, z1);
+                            edgeCoords = (s8*)linkedCurve + returnEdgeIndex * sizeof(linkedCurve->linkEdges[0]);
+                            x2 = objfsaCorner(edgeCoords[0x34], cornerScale, &linkedCurve->x);
+                            z2 = objfsaCorner(edgeCoords[0x35], cornerScale, &linkedCurve->z);
+                            Objfsa_SetPatchPlane(&OBJFSA_NEWPATCH.planes[1], &OBJFSA_NEWPATCH.planeOffsets[1], x1, z1,
+                                                 x2, z2);
 
-                            x3 = objfsaCorner(edgeCoords[0x36], scale, &linked->x);
-                            z3 = objfsaCorner(edgeCoords[0x37], scale, &linked->z);
-                            (ep = &OBJFSA_NEWPATCH)->exit1X = (s16)((x2 + x3) / 2.0f);
-                            ep->exit1Z = (s16)((z2 + z3) / 2.0f);
+                            x3 = objfsaCorner(edgeCoords[0x36], cornerScale, &linkedCurve->x);
+                            z3 = objfsaCorner(edgeCoords[0x37], cornerScale, &linkedCurve->z);
+                            (exitRecord = &OBJFSA_NEWPATCH)->exit1X = (s16)((x2 + x3) / 2.0f);
+                            exitRecord->exit1Z = (s16)((z2 + z3) / 2.0f);
 
-                            OBJFSA_SET_NEWPATCH_PLANE(2, z3 - z2, x2 - x3, x2, z2);
+                            Objfsa_SetPatchPlane(&OBJFSA_NEWPATCH.planes[2], &OBJFSA_NEWPATCH.planeOffsets[2], x2, z2,
+                                                 x3, z3);
 
-                            edgeCoords = (s8*)(slotPtr + 0x34);
-                            z0 = objfsaCorner(edgeCoords[1], scale, &curve->z);
-                            x0 = objfsaCorner(edgeCoords[0], scale, &curve->x);
-                            OBJFSA_SET_NEWPATCH_PLANE(3, z0 - z3, x3 - x0, x3, z3);
+                            edgeCoords = (s8*)(edgeSlotCursor + offsetof(ObjfsaWalkCurveDef, linkEdges));
+                            z0 = objfsaCorner(edgeCoords[1], cornerScale, &curve->z);
+                            x0 = objfsaCorner(edgeCoords[0], cornerScale, &curve->x);
+                            Objfsa_SetPatchPlane(&OBJFSA_NEWPATCH.planes[3], &OBJFSA_NEWPATCH.planeOffsets[3], x3, z3,
+                                                 x0, z0);
 
-                            fy0 = 2.0f * curve->maxYExtent + curve->y;
-                            fy1 = 2.0f * linked->maxYExtent + linked->y;
-                            if (fy0 > fy1) {
-                                fyv = fy0;
-                                OBJFSA_NEWPATCH_S16(maxY) = fyv;
+                            curveHeight = 2.0f * curve->maxYExtent + curve->y;
+                            linkedCurveHeight = 2.0f * linkedCurve->maxYExtent + linkedCurve->y;
+                            if (curveHeight > linkedCurveHeight) {
+                                patchHeight = curveHeight;
+                                OBJFSA_NEWPATCH_S16(maxY) = patchHeight;
                             } else {
-                                fyv = fy1;
-                                OBJFSA_NEWPATCH_S16(maxY) = fyv;
+                                patchHeight = linkedCurveHeight;
+                                OBJFSA_NEWPATCH_S16(maxY) = patchHeight;
                             }
-                            fy0 = -(2.0f * curve->minYExtent - curve->y);
-                            fy1 = -(2.0f * linked->minYExtent - linked->y);
-                            if (fy0 < fy1) {
-                                fyv = fy0;
-                                OBJFSA_NEWPATCH_S16(minY) = fyv;
+                            curveHeight = -(2.0f * curve->minYExtent - curve->y);
+                            linkedCurveHeight = -(2.0f * linkedCurve->minYExtent - linkedCurve->y);
+                            if (curveHeight < linkedCurveHeight) {
+                                patchHeight = curveHeight;
+                                OBJFSA_NEWPATCH_S16(minY) = patchHeight;
                             } else {
-                                fyv = fy1;
-                                OBJFSA_NEWPATCH_S16(minY) = fyv;
+                                patchHeight = linkedCurveHeight;
+                                OBJFSA_NEWPATCH_S16(minY) = patchHeight;
                             }
                             gObjfsaPatchCount++;
                         }
                     }
-                    slotPtr += 4;
+                    edgeSlotCursor += sizeof(curve->linkIds[0]);
                 }
             }
-            listWalk++;
+            curveCursor++;
         }
 
-        pi = 1;
-        pp = &pairs[2];
-        div = 20.0f;
-        p = &patchBase[0][1];
-        for (; pi < gObjfsaPatchCount; pp += 2, p++, pi++) {
-            wgT = &gObjfsaWalkGroups[pp[0]];
-            wgBT = &gObjfsaWalkGroups[pp[1]];
-            fdx = p->exit1X - p->exit0X;
-            fdz = p->exit1Z - p->exit0Z;
+        /* Keep each exit inside at least one of its two linked walk groups. */
+        patchIndex = 1;
+        groupPair = &patchWalkGroupPairs[2];
+        exitStepDivisor = 20.0f;
+        patch = &patchBase[1];
+        for (; patchIndex < gObjfsaPatchCount; groupPair += 2, patch++, patchIndex++) {
+            firstWalkGroup = &gObjfsaWalkGroups[groupPair[0]];
+            secondWalkGroup = &gObjfsaWalkGroups[groupPair[1]];
+            exitDeltaX = patch->exit1X - patch->exit0X;
+            exitDeltaZ = patch->exit1Z - patch->exit0Z;
 
-            iter = 0;
-            pB = pC = p;
-            while (objfsaExitOutside(wgT, pC->exit0X, pC->exit0Z) && objfsaExitOutside(wgBT, pC->exit0X, pC->exit0Z)) {
-                p->exit0X = (s16)(p->exit0X + fdx / div);
-                p->exit0Z = (s16)(p->exit0Z + fdz / div);
-                if (iter++ == 100) {
-                    OSReport(sObjfsaMissingPatchExitPoint0, p->groupId & 0xff, p->groupId >> 8);
+            exitMoveCount = 0;
+            exitSourcePatch = exitPatch = patch;
+            while (objfsaExitOutside(firstWalkGroup, exitPatch->exit0X, exitPatch->exit0Z) &&
+                   objfsaExitOutside(secondWalkGroup, exitPatch->exit0X, exitPatch->exit0Z)) {
+                patch->exit0X = (s16)(patch->exit0X + exitDeltaX / exitStepDivisor);
+                patch->exit0Z = (s16)(patch->exit0Z + exitDeltaZ / exitStepDivisor);
+                if (exitMoveCount++ == 100) {
+                    OSReport(sObjfsaMissingPatchExitPoint0, patch->groupId & 0xff, patch->groupId >> 8);
                     break;
                 }
             }
 
-            iter = 0;
-            while (objfsaExitOutside(wgT, pC->exit1X, pC->exit1Z) && objfsaExitOutside(wgBT, pC->exit1X, pC->exit1Z)) {
-                pC->exit1X = (s16)(pB->exit1X - fdx / div);
-                pC->exit1Z = (s16)(pC->exit1Z - fdz / div);
-                if (iter++ == 100) {
-                    OSReport(sObjfsaMissingPatchExitPoint1, pC->groupId & 0xff, pC->groupId >> 8);
+            exitMoveCount = 0;
+            while (objfsaExitOutside(firstWalkGroup, exitPatch->exit1X, exitPatch->exit1Z) &&
+                   objfsaExitOutside(secondWalkGroup, exitPatch->exit1X, exitPatch->exit1Z)) {
+                exitPatch->exit1X = (s16)(exitSourcePatch->exit1X - exitDeltaX / exitStepDivisor);
+                exitPatch->exit1Z = (s16)(exitPatch->exit1Z - exitDeltaZ / exitStepDivisor);
+                if (exitMoveCount++ == 100) {
+                    OSReport(sObjfsaMissingPatchExitPoint1, exitPatch->groupId & 0xff, exitPatch->groupId >> 8);
                     break;
                 }
             }
@@ -1256,8 +1268,3 @@ void doNothing_onTrickyFree(void) {
 
 void doNothing_onTrickyInit(void) {
 }
-
-char sObjfsaFoundNewWalkGroupPatch[] = "Found new walk group patch from walkgroup %d\n";
-char sObjfsaIsPointWithinPatchGroupError[] = "Error in isPointWithinPatchGroup\n";
-char sObjfsaMissingPatchExitPoint0[] = "Unable to find exit point 0 on patch between walkgroup %d and %d\n";
-char sObjfsaMissingPatchExitPoint1[] = "Unable to find exit point 1 on patch between walkgroup %d and %d\n";

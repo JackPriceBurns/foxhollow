@@ -60,7 +60,7 @@ int VFP_Ladders_getObjectTypeId(void)
 
 void VFP_Ladders_free(GameObject* obj)
 {
-    (*gExpgfxInterface)->freeSource2((uintptr_t)obj);
+    (*gExpgfxInterface)->freeSource2(obj);
 }
 
 void VFP_Ladders_render(GameObject* obj, int p2, int p3, int p4, int p5, s8 visible)
@@ -76,8 +76,7 @@ void VFP_Ladders_update(GameObject* obj)
     const VfpLaddersPlacement* placement = (const VfpLaddersPlacement*)obj->anim.placementData;
     VfpLaddersState* state = obj->extra;
 
-    if (obj->anim.romDefNo == VFP_LADDERS_SEQUENCE_TRIGGER)
-    {
+    if (obj->anim.romDefNo == VFP_LADDERS_SEQUENCE_TRIGGER) {
         if (mainGetBit(state->triggerGameBit) != 0 && mainGetBit(state->baseGameBit) == 0)
         {
             (*gObjectTriggerInterface)->runSequence(0, obj, -1);
@@ -86,9 +85,7 @@ void VFP_Ladders_update(GameObject* obj)
         {
             (*gObjectTriggerInterface)->runSequence(1, obj, -1);
         }
-    }
-    else
-    {
+    } else {
         if (state->delayTimer != 0)
         {
             state->delayTimer -= (s16)timeDelta;

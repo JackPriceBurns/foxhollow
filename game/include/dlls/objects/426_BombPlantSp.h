@@ -5,4 +5,4 @@
 
 extern ObjectDescriptor10WithPadding gBombPlantSporeObjDescriptor;
 
-#endif
+#endif /* DLLS_OBJECTS_426_BOMB_PLANT_SP_H_ */

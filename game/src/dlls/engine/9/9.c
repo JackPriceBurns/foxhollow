@@ -1,4 +1,5 @@
 #include "main/dll/cloudaction.h"
+#include "main/render_envfx.h"
 #include "main/rcp_dolphin.h"
 #include "main/texture.h"
 #include "main/dll/ppcwgpipe_struct.h"
@@ -27,7 +28,6 @@
 #include "main/camera.h"
 #include "dolphin/gx/GXEnum.h"
 #include "main/resource.h"
-#include "PowerPC_EABI_Support/Msl/MSL_C/MSL_Common/critical_regions.gamecube.h"
 #include "sys/objects/lifecycle.h"
 #include "main/gx_scissor.h"
 #include "main/pi_dolphin.h"
@@ -36,7 +36,7 @@
 
 CloudActionRuntime gCloudActionRuntime;
 
-GameObject* lbl_803DD1F0[2];
+GameObject* gCloudOverrideObjectStorage[2];
 u8 gCloudOverridePositionValid;
 f32 gCloudOverridePositionX;
 f32 gCloudOverridePositionY;
@@ -79,7 +79,7 @@ void* cloudGetLayerTexture(f32* out1, f32* out2) {
             *out1 = d;
             *out2 = d;
         }
-        return textureIdxToPtr((uintptr_t)layer->texture);
+        return textureIdxToPtr(layer->textureReference);
     }
     {
         f32 d = 0.0f;
@@ -89,13 +89,13 @@ void* cloudGetLayerTexture(f32* out1, f32* out2) {
     return NULL;
 }
 
-void __kill_critical_regions(f32 a, f32 b) {
+void cloudaction_func12_nop(f32 a, f32 b) {
 }
 
-void __begin_critical_region(int value) {
+void cloudaction_func11_nop(int value) {
 }
 
-void __end_critical_region(int value) {
+void cloudaction_func10_nop(int value) {
 }
 
 void cloudaction_func08_nop(f32 x, f32 y, f32 z, int intensity) {
@@ -216,11 +216,11 @@ void renderClouds(int a, int b, int c, int d) {
         if (clipW > 0 && clipH > 0) {
             GXGetScissor(&savedClipX, &savedClipY, &savedClipW, &savedClipH);
             GXSetScissor(clipX, clipY, clipW, clipH);
-            model->file->flags = model->file->flags | 0x2000;
+            model->file->flags |= 0x2000;
             objSetAlphaCompareThreshold(0x80);
             GXSetColorUpdate(GX_FALSE);
             objRender(a, b, c, d, gCloudActionRuntime.mainCloudObj, 1);
-            model->file->flags = model->file->flags & ~0x2000;
+            model->file->flags &= ~0x2000;
             objSetAlphaCompareThreshold(0);
             GXSetColorUpdate(GX_TRUE);
             GXSetScissor(savedClipX, savedClipY, savedClipW, savedClipH);
@@ -262,10 +262,10 @@ void renderClouds(int a, int b, int c, int d) {
         GXPos3f32(v, v, c0);
         GXTex2f32(c0, c0);
         v = -gCloudActionGlareQuadSize[0];
-        GXPos3f32(gCloudActionGlareQuadSize[0], v, c0);
+        GXPos3f32(((const f32*)gCloudActionGlareQuadSize)[0], v, c0);
         GXTex2f32(c1, c0);
         v = gCloudActionGlareQuadSize[0];
-        GXPos3f32(gCloudActionGlareQuadSize[0], v, c0);
+        GXPos3f32(((const f32*)gCloudActionGlareQuadSize)[0], v, c0);
         GXTex2f32(c1, c1);
         v = gCloudActionGlareQuadSize[0];
         GXPos3f32(-v, v, c0);
@@ -341,8 +341,8 @@ void cloudaction_update(void* p1, void* p2, void* state, int p4, u16 val) {
     if ((cfg->flags2 & 1) == 0) {
         return;
     }
-    lbl_803DB618[0] = lbl_803DB618[1];
-    lbl_803DB618[1] = (u16)val;
+    gCloudActionEnvfxActIndices[0] = gCloudActionEnvfxActIndices[1];
+    gCloudActionEnvfxActIndices[1] = (u16)val;
     gCloudActionRuntime.textureScrollStep = fhReadBEF32(&cfg->scrollSpeed) / 3.0f;
     gCloudActionRuntime.pad19 = 0;
     if ((cfg->flags2 & 4) != 0) {
@@ -410,8 +410,8 @@ void cloudaction_release(void) {
 }
 
 void cloudaction_initialise(void) {
-    lbl_803DB618[0] = -1;
-    lbl_803DB618[1] = -1;
+    gCloudActionEnvfxActIndices[0] = -1;
+    gCloudActionEnvfxActIndices[1] = -1;
     gCloudOverrideObject = NULL;
 }
 
@@ -444,9 +444,9 @@ CloudActionResourceDescriptor cloudaction_funcs = {
         cloudaction_free,
         cloudaction_func08_nop,
         cloudaction_func09_nop,
-        __end_critical_region,
-        __begin_critical_region,
-        __kill_critical_regions,
+        cloudaction_func10_nop,
+        cloudaction_func11_nop,
+        cloudaction_func12_nop,
     },
     NULL,
 };

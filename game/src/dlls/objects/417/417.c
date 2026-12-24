@@ -1,15 +1,15 @@
 #include "dlls/objects/417_NW_mammoth.h"
 
-#include "dolphin/math.h"
+#include "MSL_C/PPCEABI/bare/H/math_api.h"
 #include "dlls/objects/209_TumbleWeedB.h"
 #include "main/audio/sfx.h"
 #include "main/audio/sfx_trigger_ids.h"
 #include "main/curve.h"
 #include "main/dll/dll_0000_gameui.h"
-#include "main/dll/dll_00C4_tricky.h"
-#include "main/dll/dll_00C9_enemy.h"
+#include "dlls/objects/196_Tricky.h"
+#include "dlls/objects/201_Baddie.h"
 #include "main/dll/partfx_interface.h"
-#include "main/dll/path_control_interface.h"
+#include "main/dll/obj_collision.h"
 #include "main/dll/player_target.h"
 #include "main/dll/rom_curve_interface.h"
 #include "main/frame_timing.h"
@@ -34,31 +34,31 @@
 #include "main/objprint_character.h"
 
 typedef struct NwMammothPathParams {
-    u8 values[4];
+    s8 values[4];
 } NwMammothPathParams;
 
 static const NwMammothPathParams sNwMammothPathParams = {{1, 1, 1, 1}};
 
-u8 gNwMammothFeedState0TriggerList[4] = {1, 0, 0, 0};
-u8 gNwMammothFeedState1TriggerList[4] = {1, 1, 0, 0};
-u8 gNwMammothFeedState2TriggerList[4] = {1, 3, 0, 0};
-u8 gNwMammothFeedState3TriggerList[4] = {1, 5, 0, 0};
+u8 gNwMammothFeedIntroTriggerList[4] = {1, 0, 0, 0};
+u8 gNwMammothFeedFirstRootTriggerList[4] = {1, 1, 0, 0};
+u8 gNwMammothFeedSecondRootTriggerList[4] = {1, 3, 0, 0};
+u8 gNwMammothFeedSatisfiedTriggerList[4] = {1, 5, 0, 0};
 u8 gNwMammothMode1DefaultTriggerList[4] = {2, 0, 1, 0};
-u8 gNwMammothMode1Bit9ETriggerList[4] = {2, 3, 4, 0};
+u8 gNwMammothMode1TrickyDistractTriggerList[4] = {2, 3, 4, 0};
 u8 gNwMammothMode1RescuedTriggerList[4] = {3, 2, 3, 4};
 u8 gNwMammothMode1ArtifactObtainedTriggerList[4] = {2, 5, 6, 0};
 u8 gNwMammothMode1ArtifactCompleteTriggerList[4] = {1, 7, 0, 0};
 u8 gNwMammothPatrolDefaultTriggerList[4] = {2, 8, 9, 0};
-u8 gNwMammothPatrolBit9ETriggerList[4] = {3, 0x0A, 0x0B, 0x0C};
+u8 gNwMammothPatrolTrickyDistractTriggerList[4] = {3, 0x0A, 0x0B, 0x0C};
 u8 gNwMammothPatrolRescuedTriggerList[4] = {2, 0x0B, 0x0C, 0};
 u8 gNwMammothPatrolArtifactObtainedTriggerList[4] = {2, 0x0D, 0x0E, 0};
 u8 gNwMammothPatrolArtifactCompleteTriggerList[4] = {1, 0x0F, 0, 0};
 u8 gNwMammothGatekeeperCollectionTriggerList[4] = {2, 0, 1, 0};
 u8 gNwMammothGatekeeperDefaultTriggerList[4] = {2, 2, 3, 0};
 u8 gNwMammothGatekeeperBit224TriggerList[4] = {1, 4, 0, 0};
-u8 gNwMammothArtifactState4TriggerList[4] = {1, 0, 0, 0};
-u8 gNwMammothArtifactState5TriggerList[4] = {1, 1, 0, 0};
-u8 gNwMammothArtifactState6TriggerList[4] = {1, 2, 0, 0};
+u8 gNwMammothArtifactPromptTriggerList[4] = {1, 0, 0, 0};
+u8 gNwMammothArtifactCollectedTriggerList[4] = {1, 1, 0, 0};
+u8 gNwMammothArtifactCompleteTriggerList[4] = {1, 2, 0, 0};
 
 #define NW_MAMMOTH_PARTFX                 0x7F0
 #define NW_MAMMOTH_TARGET_OBJECT_GROUP    0xF
@@ -68,9 +68,6 @@ u8 gNwMammothArtifactState6TriggerList[4] = {1, 2, 0, 0};
 #define NW_MAMMOTH_PATH_SETUP_POINT_COUNT 4
 #define NW_MAMMOTH_TRIGGER_RANDOM_MIN     1
 #define NW_MAMMOTH_CURVE_PARAM            0x19
-
-#define NW_MAMMOTH_TRICKY_COMMAND_KIND 1
-#define NW_MAMMOTH_TRICKY_COMMAND_TYPE 1
 
 typedef struct NwMammothTumbleweedInterface {
     void* pad00[11];
@@ -90,18 +87,26 @@ enum NwMammothRuntimeFlag {
     NW_MAMMOTH_RUNTIME_UI_MESSAGE = 0x40,
 };
 
+enum NwMammothStateFlag {
+    NW_MAMMOTH_STATE_FLAG_PATH_CONTROL = 0x01,
+    NW_MAMMOTH_STATE_FLAG_HEAVY_HIT_REACT = 0x02,
+    NW_MAMMOTH_STATE_FLAG_TRIGGER_REFRESH = 0x04,
+    NW_MAMMOTH_STATE_FLAG_SKIP_HIT_REACT = 0x08,
+    NW_MAMMOTH_STATE_FLAG_MENU_ACTION = 0x10,
+    NW_MAMMOTH_STATE_FLAG_SOLID = 0x20,
+};
+
 ObjHitReactEntry gNwMammothHitReactEntries[2] = {
     {0x2DA, 0x375, 0x30, -1, 0, {0, 0, 0}, 0.012f, {0, 0, 0, 0}},
     {0x2DA, 0x375, 0x31, -1, 0, {0, 0, 0}, 0.012f, {0, 0, 0, 0}},
 };
 
-s16 gNwMammothStateMoveIds[24] = {0, 0, 0, 0, 0, 0, 0, 0, 3, 0x25, 0x24, 0x23,
-                                      0x23, 0x23, 0x23, 0x29, 0x23, 0x23, 0x23, 0, 4, 5, 6, 0};
+s16 gNwMammothStateMoveIds[NW_MAMMOTH_STATE_COUNT] = {0,    0,    0,    0,    0,    0,    0,    0, 3, 0x25, 0x24, 0x23,
+                                                      0x23, 0x23, 0x23, 0x29, 0x23, 0x23, 0x23, 0, 4, 5,    6,    0};
 
-f32 gNwMammothStateMoveStepScales[23] = {
-    0.005f, 0.005f, 0.005f, 0.005f, 0.005f, 0.005f, 0.005f, 0.005f,
-    0.0f,   0.005f, -0.01f, 0.005f, 0.005f, 0.005f, 0.005f, 0.008f,
-    0.005f, 0.005f, 0.005f, 0.005f, 0.006f, 0.003f, 0.006f,
+f32 gNwMammothStateMoveStepScales[0x17] = {
+    0.005f, 0.005f, 0.005f, 0.005f, 0.005f, 0.005f, 0.005f, 0.005f, 0.0f,   0.005f, -0.01f, 0.005f,
+    0.005f, 0.005f, 0.005f, 0.008f, 0.005f, 0.005f, 0.005f, 0.005f, 0.006f, 0.003f, 0.006f,
 };
 
 f32 gNwMammothPathSetupDataA[12] = {-12.0f, 0.0f, -20.0f, 12.0f, 0.0f, -20.0f, 12.0f, 0.0f, 20.0f, -12.0f, 0.0f, 20.0f};
@@ -118,17 +123,43 @@ u8 gNwMammothPathSetupDataB[] = {
     0x3B, 0xC4, 0x9B, 0xA6, 0x3B, 0x44, 0x9B, 0xA6, 0x3B, 0xC4, 0x9B, 0xA6,
 };
 
-u8 gNwMammothStateFlags[24] = {0x04, 0x14, 0x14, 0x04, 0x14, 0x04, 0x04, 0x04, 0x00, 0x29, 0x29, 0x28,
-                               0x28, 0x28, 0x29, 0x29, 0x29, 0x29, 0x29, 0x04, 0x09, 0x03, 0x09, 0x00};
-int gNwMammothBushObjectIds[4] = {0x4ABDA, 0x4ABDB, 0x4ABDC, 0x4ABDD};
-int gNwMammothBushGameBits[4] = {
-    GAMEBIT_NW_MammothBush1,
-    GAMEBIT_NW_MammothBush2,
-    GAMEBIT_NW_MammothBush3,
-    GAMEBIT_NW_MammothBush4,
+u8 gNwMammothStateFlags[NW_MAMMOTH_STATE_COUNT] = {0x04, 0x14, 0x14, 0x04, 0x14, 0x04, 0x04, 0x04,
+                                                   0x00, 0x29, 0x29, 0x28, 0x28, 0x28, 0x29, 0x29,
+                                                   0x29, 0x29, 0x29, 0x04, 0x09, 0x03, 0x09, 0x00};
+int gNwMammothRescueBushObjectIds[4] = {0x4ABDA, 0x4ABDB, 0x4ABDC, 0x4ABDD};
+int gNwMammothRescueBushClearedGameBits[4] = {
+    GAMEBIT_NW_RescueBush1Cleared,
+    GAMEBIT_NW_RescueBush2Cleared,
+    GAMEBIT_NW_RescueBush3Cleared,
+    GAMEBIT_NW_RescueBush4Cleared,
 };
 
+OBJECT_INIT_ADAPTER(gNW_mammothObjDescriptorInitAdapter, NW_mammoth_init, obj, placement, flags)
+OBJECT_UPDATE_ADAPTER(gNW_mammothObjDescriptorUpdateAdapter, NW_mammoth_update, obj, 0)
+OBJECT_RENDER_ADAPTER(gNW_mammothObjDescriptorRenderAdapter, NW_mammoth_render, obj, arg2, arg3, arg4, arg5, visible)
+OBJECT_FREE_ADAPTER(gNW_mammothObjDescriptorFreeAdapter, NW_mammoth_free, obj)
+OBJECT_EXTRA_SIZE_ADAPTER(gNW_mammothObjDescriptorExtraSizeAdapter, NW_mammoth_getExtraSize)
 
+ObjectDescriptor gNW_mammothObjDescriptor = {
+    {
+        {
+            0,
+            0,
+            0,
+            OBJECT_DESCRIPTOR_FLAGS_10_SLOTS,
+        },
+        0,
+        0,
+    },
+    0,
+    gNW_mammothObjDescriptorInitAdapter,
+    gNW_mammothObjDescriptorUpdateAdapter,
+    0,
+    gNW_mammothObjDescriptorRenderAdapter,
+    gNW_mammothObjDescriptorFreeAdapter,
+    0,
+    gNW_mammothObjDescriptorExtraSizeAdapter,
+};
 
 f32* NW_mammoth_getSpawnPosition(GameObject* obj) {
     return &((NwMammothState*)obj->extra)->spawnPosX;
@@ -136,30 +167,24 @@ f32* NW_mammoth_getSpawnPosition(GameObject* obj) {
 
 int NW_mammoth_processAnimEvents(GameObject* obj, int unusedArg, ObjSeqState* animUpdate) {
     NwMammothState* state;
-    void* audioEvents;
-    void* audioPoints;
-    void* audioScratch;
 
     (void)unusedArg;
-    state = (NwMammothState*)obj->extra;
+    state = obj->extra;
     if ((state->runtimeFlags & NW_MAMMOTH_RUNTIME_RESET_PATH) == 0) {
         Sfx_StopObjectChannel(obj, 0x7f);
         state->pathSpeed = 0.0f;
-        state->runtimeFlags = state->runtimeFlags & ~NW_MAMMOTH_RUNTIME_MENU_LOCK;
-        state->runtimeFlags = state->runtimeFlags | NW_MAMMOTH_RUNTIME_RESET_PATH;
+        state->runtimeFlags &= ~NW_MAMMOTH_RUNTIME_MENU_LOCK;
+        state->runtimeFlags |= NW_MAMMOTH_RUNTIME_RESET_PATH;
     }
     if ((state->runtimeFlags & NW_MAMMOTH_RUNTIME_TRIGGER_REFRESH) != 0) {
         state->playerDistanceSq = 0.0f;
-        animUpdate->flags = animUpdate->flags & ~8;
-        animUpdate->flags = animUpdate->flags & ~0x40;
+        animUpdate->flags &= ~8;
+        animUpdate->flags &= ~0x40;
         NW_mammoth_updateEyeTracking(obj, state, 1);
     }
-    audioEvents = &state->animEvents;
-    audioPoints = state->pathPoints;
-    audioScratch = &state->pathState;
-    objAudioDispatchAnimEvents(obj, (ObjAnimEventList*)audioEvents, 8, audioPoints, audioScratch, 1.0f, 1.0f);
+    objAudioDispatchAnimEvents(obj, &state->animEvents, 8, state->pathPoints, &state->pathState, 1.0f, 1.0f);
     if (animUpdate->eventCount != 0) {
-        obj->objectFlags = (u16)(obj->objectFlags & ~OBJECT_OBJFLAG_SHADOW_DISABLED);
+        obj->objectFlags &= ~OBJECT_OBJFLAG_SHADOW_DISABLED;
         obj->anim.modelState->flags |= OBJ_MODEL_STATE_SHADOW_VISIBLE;
     }
     return 0;
@@ -174,7 +199,7 @@ void NW_mammoth_updateEyeTracking(GameObject* obj, NwMammothState* state, int en
     } else {
         state->eyeAnim.lookAtActive = 0;
     }
-    if ((gNwMammothStateFlags[state->stateIndex] & 0x2) != 0) {
+    if ((gNwMammothStateFlags[state->stateIndex] & NW_MAMMOTH_STATE_FLAG_HEAVY_HIT_REACT) != 0) {
         characterHeadLookRelax(obj, &state->eyeAnim);
         characterCloseEyes(obj, &state->eyeAnim);
     } else {
@@ -201,34 +226,34 @@ int NW_mammoth_updateSleepCycle(GameObject* obj, NwMammothState* state) {
     } else {
         animCue = 0;
     }
-    if (state->stateIndex < 0x14) {
+    if (state->stateIndex < NW_MAMMOTH_STATE_SLEEP_START) {
         if (night != 0) {
             if (state->pathSpeed > 0.0f) {
                 return -1;
             }
             state->daytimeStateIndex = state->stateIndex;
-            state->stateIndex = 0x14;
+            state->stateIndex = NW_MAMMOTH_STATE_SLEEP_START;
         } else {
             return 0;
         }
     }
     switch (state->stateIndex) {
-    case 0x14:
+    case NW_MAMMOTH_STATE_SLEEP_START:
         if (animCue != 0) {
             Sfx_PlayFromObject(obj, SFXTRIG_id_14b);
         }
         if (state->runtimeFlags & NW_MAMMOTH_RUNTIME_ANIM_ENDED) {
-            state->stateIndex = 0x15;
+            state->stateIndex = NW_MAMMOTH_STATE_SLEEPING;
             state->stateTimer = (f32)(s32)randomGetRange(0, 300);
         }
         break;
-    case 0x15:
+    case NW_MAMMOTH_STATE_SLEEPING:
         if (animCue != 0) {
             Sfx_PlayFromObject(obj, SFXTRIG_sa_off);
         }
         state->stateTimer -= timeDelta;
         if (night == 0 && state->stateTimer <= 0.0f) {
-            state->stateIndex = 0x16;
+            state->stateIndex = NW_MAMMOTH_STATE_WAKE_UP;
         }
         {
             f32 t = state->partfxTimer - timeDelta;
@@ -238,13 +263,13 @@ int NW_mammoth_updateSleepCycle(GameObject* obj, NwMammothState* state) {
                     partfxBlock.posX = state->spawnPosX;
                     partfxBlock.posY = state->spawnPosY;
                     partfxBlock.posZ = state->spawnPosZ;
-                    (*gPartfxInterface)->spawnObject(obj, NW_MAMMOTH_PARTFX, &partfxBlock, 0x200001, -1, NULL);
+                    (*gPartfxInterface)->spawnEffect(obj, NW_MAMMOTH_PARTFX, &partfxBlock, 0x200001, -1, NULL);
                 }
                 state->partfxTimer = 30.0f;
             }
         }
         break;
-    case 0x16:
+    case NW_MAMMOTH_STATE_WAKE_UP:
         if (animCue != 0) {
             Sfx_PlayFromObject(obj, SFXTRIG_id_14d);
         }
@@ -262,69 +287,71 @@ void NW_mammoth_updateGatekeeper(GameObject* obj, NwMammothState* state, NwMammo
     GameObject* nearestObj = objGetNearestTypeTo(NW_MAMMOTH_TARGET_OBJECT_GROUP, obj, 0);
 
     switch (state->stateIndex) {
-    case 9:
+    case NW_MAMMOTH_STATE_GATEKEEPER_IDLE:
         state->sfxTimer += timeDelta;
         if (state->sfxTimer > 900.0f) {
             Sfx_PlayFromObject(obj, SFXTRIG_skeep_mumb);
             state->sfxTimer -= 900.0f;
         }
-        if (state->playerDistanceSq < (f32)(s32)(ObjAnim_ReadPlacementS16(&obj->anim, &(placement->triggerDistance)) * ObjAnim_ReadPlacementS16(&obj->anim, &(placement->triggerDistance)))) {
-            state->stateIndex = 0xa;
+        if (state->playerDistanceSq < (f32)(s32)(ObjAnim_ReadPlacementS16(&obj->anim, &placement->triggerDistance) *
+                                                 ObjAnim_ReadPlacementS16(&obj->anim, &placement->triggerDistance))) {
+            state->stateIndex = NW_MAMMOTH_STATE_GATEKEEPER_ALERT;
         }
         break;
-    case 0xa:
+    case NW_MAMMOTH_STATE_GATEKEEPER_ALERT:
         if (state->runtimeFlags & NW_MAMMOTH_RUNTIME_ANIM_ENDED) {
-            state->stateIndex = 0xb;
+            state->stateIndex = NW_MAMMOTH_STATE_GATEKEEPER_PROMPT;
         }
         break;
-    case 0xb:
+    case NW_MAMMOTH_STATE_GATEKEEPER_PROMPT:
         state->sfxTimer += timeDelta;
         if (state->sfxTimer > 900.0f) {
             Sfx_PlayFromObject(obj, SFXTRIG_skeep_mumb);
             state->sfxTimer -= 900.0f;
         }
         if (ObjTrigger_IsSet(obj) != 0) {
-            (*gObjectTriggerInterface)->runSequence(3, (void*)nearestObj, -1);
-            state->runtimeFlags = state->runtimeFlags | NW_MAMMOTH_RUNTIME_MENU_LOCK;
-            state->stateIndex = 0xd;
+            (*gObjectTriggerInterface)->runSequence(3, nearestObj, -1);
+            state->runtimeFlags |= NW_MAMMOTH_RUNTIME_MENU_LOCK;
+            state->stateIndex = NW_MAMMOTH_STATE_GATEKEEPER_COLLECTING;
             mainSetBits(GAMEBIT_NW_ReturnedTo, 1);
-            mainSetBits(0xd32, 1);
+            mainSetBits(GAMEBIT_NW_GateKeeperAirMeterActive, 1);
         }
         break;
-    case 0xc:
-        (*gObjectTriggerInterface)->preempt((uintptr_t)nearestObj, 0x5aa);
-        (*gObjectTriggerInterface)->runSequence(3, (void*)nearestObj, 0x30);
-        state->stateIndex = 0xd;
+    case NW_MAMMOTH_STATE_GATEKEEPER_RESUME_RESCUE:
+        (*gObjectTriggerInterface)->preempt(nearestObj, 0x5aa);
+        (*gObjectTriggerInterface)->runSequence(3, nearestObj, 0x30);
+        state->stateIndex = NW_MAMMOTH_STATE_GATEKEEPER_COLLECTING;
         break;
-    case 0xd: {
+    case NW_MAMMOTH_STATE_GATEKEEPER_COLLECTING: {
         int n = 4;
-        if (mainGetBit(0x120) == 0) {
+        if (mainGetBit(GAMEBIT_NW_ClawDead120) == 0) {
             n = 3;
         }
-        if (mainGetBit(0x121) == 0) {
+        if (mainGetBit(GAMEBIT_NW_ClawDead121) == 0) {
             n -= 1;
         }
         {
             int i = 0;
             for (; i < n; i++) {
-                if (mainGetBit(gNwMammothBushGameBits[i]) != 0) {
-                    mainSetBits(gNwMammothBushGameBits[i], 0);
+                if (mainGetBit(gNwMammothRescueBushClearedGameBits[i]) != 0) {
+                    mainSetBits(gNwMammothRescueBushClearedGameBits[i], 0);
                 }
                 {
-                    int* o2 = (int*)ObjList_FindObjectById(gNwMammothBushObjectIds[i]);
-                    if ((int*)playerGetTargetObject((GameObject*)state->playerObject) == o2) {
-                        enemy_setTrackedObj((GameObject*)o2, state->playerObject);
+                    GameObject* rescueBush = ObjList_FindObjectById(gNwMammothRescueBushObjectIds[i]);
+                    if (playerGetTargetObject(state->playerObject) == rescueBush) {
+                        enemy_setTrackedObj(rescueBush, state->playerObject);
                     } else {
-                        tw = tumbleweedbush_findNearestActive(&((GameObject*)o2)->anim.worldPosX);
-                        if (tw == NULL || vec3f_distanceSquared(&tw->anim.worldPosX, (f32*)&o2[6]) >= 250000.0f) {
-                            if (vec3f_distanceSquared(&((GameObject*)state->playerObject)->anim.worldPosX,
-                                                      (f32*)&o2[6]) >= 250000.0f) {
-                                enemy_setTrackedObj((GameObject*)o2, obj);
+                        tw = tumbleweedbush_findNearestActive(&rescueBush->anim.worldPosX);
+                        if (tw == NULL ||
+                            vec3f_distanceSquared(&tw->anim.worldPosX, &rescueBush->anim.worldPosX) >= 250000.0f) {
+                            if (vec3f_distanceSquared(&state->playerObject->anim.worldPosX,
+                                                      &rescueBush->anim.worldPosX) >= 250000.0f) {
+                                enemy_setTrackedObj(rescueBush, obj);
                             } else {
-                                enemy_setTrackedObj((GameObject*)o2, state->playerObject);
+                                enemy_setTrackedObj(rescueBush, state->playerObject);
                             }
                         } else {
-                            enemy_setTrackedObj((GameObject*)o2, tw);
+                            enemy_setTrackedObj(rescueBush, tw);
                         }
                     }
                 }
@@ -334,23 +361,23 @@ void NW_mammoth_updateGatekeeper(GameObject* obj, NwMammothState* state, NwMammo
             tw2 = tumbleweedbush_findNearestActive(&state->spawnPosX);
             if (tw2 != NULL) {
                 GameObject* tk = getTrickyObject();
-                TRICKY_INTERFACE(tk)->sideCommandEnable(tk, obj, NW_MAMMOTH_TRICKY_COMMAND_KIND,
-                                                       NW_MAMMOTH_TRICKY_COMMAND_TYPE);
+                TRICKY_INTERFACE(tk)->sideCommandEnable(tk, obj, TRICKY_COMMAND_KIND_PRIORITY,
+                                                        TRICKY_COMMAND_TYPE_FIND_SECRET);
             }
             state->triggerList = gNwMammothGatekeeperCollectionTriggerList;
             if (state->trackedObject == NULL) {
                 NwMammothPlacement* setup = (NwMammothPlacement*)obj->anim.placementData;
-                if (tw2 != NULL && tw2->anim.romDefNo == 0x3fb) {
+                if (tw2 != NULL && tw2->anim.romDefNo == TUMBLEWEED_BUSH_SIBLING_B) {
                     if (getXZDistanceSquared(&obj->anim.worldPosX, &tw2->anim.worldPosX) <
-                        (f32)(s32)(ObjAnim_ReadPlacementS16(&obj->anim, &(setup->triggerDistance)) * ObjAnim_ReadPlacementS16(&obj->anim, &(setup->triggerDistance)))) {
+                        (f32)(s32)(ObjAnim_ReadPlacementS16(&obj->anim, &setup->triggerDistance) *
+                                   ObjAnim_ReadPlacementS16(&obj->anim, &setup->triggerDistance))) {
                         if (Sfx_IsPlayingFromObjectChannel(obj, 0x10) == 0) {
                             Sfx_PlayFromObject(obj, SFXTRIG_mammoth_snowstep);
                         }
                         if ((*(NwMammothTumbleweedInterface**)tw2->anim.dll)->isHoming(tw2) == 0) {
-                            (*(NwMammothTumbleweedInterface**)tw2->anim.dll)
-                                ->startHoming(tw2, &state->spawnPosX);
+                            (*(NwMammothTumbleweedInterface**)tw2->anim.dll)->startHoming(tw2, &state->spawnPosX);
                             state->trackedObject = tw2;
-                            state->stateIndex = 0xe;
+                            state->stateIndex = NW_MAMMOTH_STATE_GATEKEEPER_HOMING_TUMBLEWEED;
                         }
                     }
                 }
@@ -358,18 +385,18 @@ void NW_mammoth_updateGatekeeper(GameObject* obj, NwMammothState* state, NwMammo
         }
         if (!(state->runtimeFlags & NW_MAMMOTH_RUNTIME_UI_MESSAGE)) {
             (*gGameUIInterface)->initAirMeter(NW_MAMMOTH_AIR_METER_MAX_VALUE, NW_MAMMOTH_AIR_METER_BG_TEXTURE);
-            state->runtimeFlags = state->runtimeFlags | NW_MAMMOTH_RUNTIME_UI_MESSAGE;
+            state->runtimeFlags |= NW_MAMMOTH_RUNTIME_UI_MESSAGE;
         }
         break;
     }
-    case 0xe:
+    case NW_MAMMOTH_STATE_GATEKEEPER_HOMING_TUMBLEWEED:
         if (getXZDistanceSquared(&state->spawnPosX, &state->trackedObject->anim.worldPosX) < 6.25f) {
             Sfx_PlayFromObject(obj, SFXTRIG_mammoth_annoyed);
             tumbleweedbush_activatePiece(state->trackedObject);
-            state->stateIndex = 0xf;
+            state->stateIndex = NW_MAMMOTH_STATE_GATEKEEPER_BREAK_TUMBLEWEED;
         }
         break;
-    case 0xf:
+    case NW_MAMMOTH_STATE_GATEKEEPER_BREAK_TUMBLEWEED:
         if (state->runtimeFlags & NW_MAMMOTH_RUNTIME_ANIM_ENDED) {
             Obj_FreeObject(state->trackedObject);
             state->trackedObject = NULL;
@@ -378,47 +405,47 @@ void NW_mammoth_updateGatekeeper(GameObject* obj, NwMammothState* state, NwMammo
             }
             mainSetBits(GAMEBIT_NW_MammothTumbleweedCount, state->uiMessageCount);
             if (state->uiMessageCount >= 3) {
-                state->stateIndex = 0x11;
+                state->stateIndex = NW_MAMMOTH_STATE_GATEKEEPER_RESCUE_COMPLETE;
             } else {
                 if (state->uiMessageCount % 2 == 0) {
                     Sfx_PlayFromObject(obj, SFXTRIG_id_14f);
                 }
-                state->stateIndex = 0xd;
+                state->stateIndex = NW_MAMMOTH_STATE_GATEKEEPER_COLLECTING;
             }
         }
         break;
-    case 0x10:
-        (*gObjectTriggerInterface)->preempt((uintptr_t)nearestObj, 0x157c);
-        (*gObjectTriggerInterface)->runSequence(1, (void*)nearestObj, 2);
-        state->stateIndex = 0x13;
+    case NW_MAMMOTH_STATE_GATEKEEPER_RESCUED_SEQUENCE:
+        (*gObjectTriggerInterface)->preempt(nearestObj, 0x157c);
+        (*gObjectTriggerInterface)->runSequence(1, nearestObj, 2);
+        state->stateIndex = NW_MAMMOTH_STATE_GATEKEEPER_POST_RESCUE;
         break;
-    case 0x11:
+    case NW_MAMMOTH_STATE_GATEKEEPER_RESCUE_COMPLETE:
         if (!(state->playerObject->objectFlags & OBJECT_OBJFLAG_PARENT_SLACK) &&
             state->airMeterValue >= NW_MAMMOTH_AIR_METER_MAX_VALUE) {
             Sfx_PlayFromObject(obj, SFXTRIG_menuups16k);
             (*gScreenTransitionInterface)->start(0x14, SCREEN_TRANSITION_BLACK);
-            state->stateIndex = 0x12;
-            mainSetBits(0xd32, 0);
-            state->runtimeFlags = state->runtimeFlags & ~NW_MAMMOTH_RUNTIME_UI_MESSAGE;
+            state->stateIndex = NW_MAMMOTH_STATE_GATEKEEPER_TRANSITION;
+            mainSetBits(GAMEBIT_NW_GateKeeperAirMeterActive, 0);
+            state->runtimeFlags &= ~NW_MAMMOTH_RUNTIME_UI_MESSAGE;
             (*gGameUIInterface)->airMeterSetShutdown();
         }
         break;
-    case 0x12:
+    case NW_MAMMOTH_STATE_GATEKEEPER_TRANSITION:
         if (!(state->playerObject->objectFlags & OBJECT_OBJFLAG_PARENT_SLACK)) {
             if ((*gScreenTransitionInterface)->isFinished() != 0) {
                 mainSetBits(GAMEBIT_NW_RescuedSnowHornGateKeeper, 1);
-                (*gObjectTriggerInterface)->runSequence(1, (void*)nearestObj, -1);
-                state->stateIndex = 0x13;
+                (*gObjectTriggerInterface)->runSequence(1, nearestObj, -1);
+                state->stateIndex = NW_MAMMOTH_STATE_GATEKEEPER_POST_RESCUE;
             }
         }
         break;
-    case 0x13:
+    case NW_MAMMOTH_STATE_GATEKEEPER_POST_RESCUE:
     default:
-        if (mainGetBit(0x224) != 0) {
+        if (mainGetBit(GAMEBIT_MammothVariantZero0224) != 0) {
             state->triggerList = gNwMammothGatekeeperBit224TriggerList;
         } else {
-            if (mainGetBit(0xea7) == 0) {
-                mainSetBits(0xea7, 1);
+            if (mainGetBit(GAMEBIT_NW_GateKeeperCommsPlayed) == 0) {
+                mainSetBits(GAMEBIT_NW_GateKeeperCommsPlayed, 1);
                 mainSetBits(GAMEBIT_IncomingCommunication, 1);
             }
             state->triggerList = gNwMammothGatekeeperDefaultTriggerList;
@@ -463,7 +490,7 @@ void NW_mammoth_updatePatrol(GameObject* obj, NwMammothState* state, NwMammothPl
         return;
     }
     switch (state->stateIndex) {
-    case 8: {
+    case NW_MAMMOTH_STATE_PATROL_MOVING: {
         Curve* curve = &state->curveState.curve;
         if (Curve_AdvanceAlongPath(curve, state->pathSpeed) != 0 || curve->idx != 0) {
             (*gRomCurveInterface)->goNextPoint(curve);
@@ -471,32 +498,32 @@ void NW_mammoth_updatePatrol(GameObject* obj, NwMammothState* state, NwMammothPl
         {
             f32 dx = curve->sample[0] - obj->anim.localPosX;
             f32 dz = curve->sample[2] - obj->anim.localPosZ;
-            ObjAnim_SampleRootCurvePhase((ObjAnimComponent*)obj, oneOverTimeDelta * sqrtf(dx * dx + dz * dz),
+            ObjAnim_SampleRootCurvePhase(obj, oneOverTimeDelta * sqrtf(dx * dx + dz * dz),
                                          &state->animStepScale);
         }
         obj->anim.rotX = (s16)(getAngle(curve->tangent[0], curve->tangent[2]) + 0x8000);
         obj->anim.localPosX = curve->sample[0];
         obj->anim.localPosZ = curve->sample[2];
         if (state->pathSpeed <= 0.0f) {
-            state->stateIndex = 7;
+            state->stateIndex = NW_MAMMOTH_STATE_PATROL_PAUSED;
         }
         break;
     }
-    case 7:
+    case NW_MAMMOTH_STATE_PATROL_PAUSED:
         if (state->pathSpeed > 0.1f) {
-            state->stateIndex = 8;
+            state->stateIndex = NW_MAMMOTH_STATE_PATROL_MOVING;
         }
         break;
     }
-    if (placement->behaviorMode == 1) {
+    if (placement->behaviorMode == NW_MAMMOTH_BEHAVIOR_MODE1_PATROL) {
         if (mainGetBit(GAMEBIT_SnowHornArtifact19D) != 0) {
             state->triggerList = gNwMammothMode1ArtifactCompleteTriggerList;
         } else if (mainGetBit(GAMEBIT_ITEM_NWSnowHornArtifact_Got) != 0) {
             state->triggerList = gNwMammothMode1ArtifactObtainedTriggerList;
         } else if (mainGetBit(GAMEBIT_NW_RescuedSnowHornGateKeeper) != 0) {
             state->triggerList = gNwMammothMode1RescuedTriggerList;
-        } else if (mainGetBit(0x9e) != 0) {
-            state->triggerList = gNwMammothMode1Bit9ETriggerList;
+        } else if (mainGetBit(GAMEBIT_Tricky_Learned_Distract) != 0) {
+            state->triggerList = gNwMammothMode1TrickyDistractTriggerList;
         } else {
             state->triggerList = gNwMammothMode1DefaultTriggerList;
         }
@@ -506,8 +533,8 @@ void NW_mammoth_updatePatrol(GameObject* obj, NwMammothState* state, NwMammothPl
         state->triggerList = gNwMammothPatrolArtifactObtainedTriggerList;
     } else if (mainGetBit(GAMEBIT_NW_RescuedSnowHornGateKeeper) != 0) {
         state->triggerList = gNwMammothPatrolRescuedTriggerList;
-    } else if (mainGetBit(0x9e) != 0) {
-        state->triggerList = gNwMammothPatrolBit9ETriggerList;
+    } else if (mainGetBit(GAMEBIT_Tricky_Learned_Distract) != 0) {
+        state->triggerList = gNwMammothPatrolTrickyDistractTriggerList;
     } else {
         state->triggerList = gNwMammothPatrolDefaultTriggerList;
     }
@@ -516,25 +543,25 @@ void NW_mammoth_updatePatrol(GameObject* obj, NwMammothState* state, NwMammothPl
 void NW_mammoth_updateArtifactQuest(GameObject* obj, NwMammothState* state, NwMammothPlacement* placement) {
     (void)placement;
     switch (state->stateIndex) {
-    case 4:
-        state->triggerList = gNwMammothArtifactState4TriggerList;
+    case NW_MAMMOTH_STATE_ARTIFACT_PROMPT:
+        state->triggerList = gNwMammothArtifactPromptTriggerList;
         if (ObjTrigger_IsSetById(obj, 418) != 0) {
-            state->runtimeFlags = state->runtimeFlags | NW_MAMMOTH_RUNTIME_MENU_LOCK;
+            state->runtimeFlags |= NW_MAMMOTH_RUNTIME_MENU_LOCK;
             mainSetBits(GAMEBIT_SnowHornArtifact19D, 1);
             mainSetBits(GAMEBIT_ITEM_NWSnowHornArtifact_Used, 1);
             mainSetBits(GAMEBIT_ITEM_SnowHornArtifactEE5, 1);
             mainSetBits(GAMEBIT_ITEM_SnowHornArtifactEE6, 1);
-            state->stateIndex = 5;
+            state->stateIndex = NW_MAMMOTH_STATE_ARTIFACT_COLLECTED;
         }
         break;
-    case 5:
-        state->triggerList = gNwMammothArtifactState5TriggerList;
+    case NW_MAMMOTH_STATE_ARTIFACT_COLLECTED:
+        state->triggerList = gNwMammothArtifactCollectedTriggerList;
         if (mainGetBit(GAMEBIT_SnowHornArtifact19F) != 0) {
-            state->stateIndex = 6;
+            state->stateIndex = NW_MAMMOTH_STATE_ARTIFACT_COMPLETE;
         }
         break;
-    case 6:
-        state->triggerList = gNwMammothArtifactState6TriggerList;
+    case NW_MAMMOTH_STATE_ARTIFACT_COMPLETE:
+        state->triggerList = gNwMammothArtifactCompleteTriggerList;
         break;
     }
 }
@@ -546,44 +573,44 @@ void NW_mammoth_updateFeedQuest(GameObject* obj, NwMammothState* state, NwMammot
     }
 
     switch (state->stateIndex) {
-    case 0:
-        state->triggerList = gNwMammothFeedState0TriggerList;
-        if (mainGetBit(211) != 0) {
-            state->stateIndex = 1;
+    case NW_MAMMOTH_STATE_FEED_INTRO:
+        state->triggerList = gNwMammothFeedIntroTriggerList;
+        if (mainGetBit(GAMEBIT_NW_ClawDead0D3) != 0) {
+            state->stateIndex = NW_MAMMOTH_STATE_FEED_FIRST_ROOT;
         }
         break;
-    case 1:
-        state->triggerList = gNwMammothFeedState1TriggerList;
+    case NW_MAMMOTH_STATE_FEED_FIRST_ROOT:
+        state->triggerList = gNwMammothFeedFirstRootTriggerList;
         switch (mainGetBit(GAMEBIT_ITEM_AlpineRoot_Used)) {
         case 0:
             if (ObjTrigger_IsSetById(obj, 1398) != 0) {
                 mainSetBits(GAMEBIT_ITEM_AlpineRoot_Used, 1);
                 gameBitDecrement(GAMEBIT_ITEM_IMAlpineRoot_Count);
                 (*gObjectTriggerInterface)->runSequence(2, obj, -1);
-                state->runtimeFlags = state->runtimeFlags | NW_MAMMOTH_RUNTIME_MENU_LOCK;
-                state->stateIndex = 2;
+                state->runtimeFlags |= NW_MAMMOTH_RUNTIME_MENU_LOCK;
+                state->stateIndex = NW_MAMMOTH_STATE_FEED_SECOND_ROOT;
             }
             break;
         case 1:
-            state->stateIndex = 2;
+            state->stateIndex = NW_MAMMOTH_STATE_FEED_SECOND_ROOT;
             break;
         default:
-            state->stateIndex = 3;
+            state->stateIndex = NW_MAMMOTH_STATE_FEED_SATISFIED;
             break;
         }
         break;
-    case 2:
-        state->triggerList = gNwMammothFeedState2TriggerList;
+    case NW_MAMMOTH_STATE_FEED_SECOND_ROOT:
+        state->triggerList = gNwMammothFeedSecondRootTriggerList;
         if (ObjTrigger_IsSetById(obj, 1398) != 0) {
             mainSetBits(GAMEBIT_ITEM_AlpineRoot_Used, 2);
             gameBitDecrement(GAMEBIT_ITEM_IMAlpineRoot_Count);
             (*gObjectTriggerInterface)->runSequence(4, obj, -1);
-            state->stateIndex = 3;
-            state->runtimeFlags = state->runtimeFlags | NW_MAMMOTH_RUNTIME_MENU_LOCK;
+            state->stateIndex = NW_MAMMOTH_STATE_FEED_SATISFIED;
+            state->runtimeFlags |= NW_MAMMOTH_RUNTIME_MENU_LOCK;
         }
         break;
-    case 3:
-        state->triggerList = gNwMammothFeedState3TriggerList;
+    case NW_MAMMOTH_STATE_FEED_SATISFIED:
+        state->triggerList = gNwMammothFeedSatisfiedTriggerList;
         break;
     }
 }
@@ -595,7 +622,7 @@ int NW_mammoth_getExtraSize(void) {
 void NW_mammoth_free(GameObject* obj) {
     NwMammothState* state;
 
-    state = (NwMammothState*)obj->extra;
+    state = obj->extra;
     objFreeObjectType(obj, NW_MAMMOTH_GROUP_ID);
     if ((state->runtimeFlags & NW_MAMMOTH_RUNTIME_UI_MESSAGE) != 0) {
         (*gGameUIInterface)->airMeterSetShutdown();
@@ -607,7 +634,7 @@ void NW_mammoth_render(GameObject* obj, u32 p2, u32 p3, u32 p4, u32 p5, char unu
     NwMammothState* state;
 
     (void)unusedVisible;
-    state = (NwMammothState*)obj->extra;
+    state = obj->extra;
     objRenderModelAndHitVolumes(obj, p2, p3, p4, p5, 1.0f);
     for (i = 0; i < NW_MAMMOTH_PATH_POINT_COUNT; i++) {
         ObjPath_GetPointWorldPosition(obj, i, &state->pathPoints[i].x, &state->pathPoints[i].y, &state->pathPoints[i].z,
@@ -616,15 +643,6 @@ void NW_mammoth_render(GameObject* obj, u32 p2, u32 p3, u32 p4, u32 p5, char unu
     ObjPath_GetPointWorldPosition(obj, NW_MAMMOTH_PATH_POINT_COUNT, &state->spawnPosX, &state->spawnPosY,
                                   &state->spawnPosZ, 0);
 }
-
-enum NwMammothStateFlag {
-    NW_MAMMOTH_STATE_FLAG_PATH_CONTROL = 0x01,
-    NW_MAMMOTH_STATE_FLAG_HEAVY_HIT_REACT = 0x02,
-    NW_MAMMOTH_STATE_FLAG_TRIGGER_REFRESH = 0x04,
-    NW_MAMMOTH_STATE_FLAG_SKIP_HIT_REACT = 0x08,
-    NW_MAMMOTH_STATE_FLAG_MENU_ACTION = 0x10,
-    NW_MAMMOTH_STATE_FLAG_SOLID = 0x20,
-};
 
 void NW_mammoth_update(GameObject* obj, int unusedArg) {
     int triggerIndex;
@@ -637,13 +655,13 @@ void NW_mammoth_update(GameObject* obj, int unusedArg) {
     NwMammothPlacement* placement;
 
     (void)unusedArg;
-    state = (NwMammothState*)obj->extra;
+    state = obj->extra;
     placement = (NwMammothPlacement*)obj->anim.placementData;
     if ((state->runtimeFlags & NW_MAMMOTH_RUNTIME_RESET_PATH) != 0) {
         if (fhConfigRevision() == 1) {
-            (*gPathControlInterface)->attachObject(obj, &state->pathState);
+            (*gObjCollisionInterface)->reset(obj, &state->pathState);
         }
-        state->runtimeFlags = state->runtimeFlags & ~NW_MAMMOTH_RUNTIME_RESET_PATH;
+        state->runtimeFlags &= ~NW_MAMMOTH_RUNTIME_RESET_PATH;
     }
     state->playerObject = Obj_GetPlayerObject();
     if (state->playerObject == NULL) {
@@ -652,11 +670,11 @@ void NW_mammoth_update(GameObject* obj, int unusedArg) {
     stateIndex = state->stateIndex;
     stateFlags = gNwMammothStateFlags[stateIndex];
     if ((stateFlags & NW_MAMMOTH_STATE_FLAG_SOLID) != 0) {
-        obj->objectFlags = (u16)(obj->objectFlags | OBJECT_OBJFLAG_SHADOW_DISABLED);
-        obj->anim.modelState->flags = obj->anim.modelState->flags & ~(u64)OBJ_MODEL_STATE_SHADOW_VISIBLE;
+        obj->objectFlags |= OBJECT_OBJFLAG_SHADOW_DISABLED;
+        obj->anim.modelState->flags &= ~OBJ_MODEL_STATE_SHADOW_VISIBLE;
     } else {
-        obj->objectFlags = (u16)(obj->objectFlags & ~OBJECT_OBJFLAG_SHADOW_DISABLED);
-        obj->anim.modelState->flags = obj->anim.modelState->flags | OBJ_MODEL_STATE_SHADOW_VISIBLE;
+        obj->objectFlags &= ~OBJECT_OBJFLAG_SHADOW_DISABLED;
+        obj->anim.modelState->flags |= OBJ_MODEL_STATE_SHADOW_VISIBLE;
     }
     stateFlags = gNwMammothStateFlags[state->stateIndex];
     if ((stateFlags & NW_MAMMOTH_STATE_FLAG_SKIP_HIT_REACT) == 0) {
@@ -675,24 +693,24 @@ void NW_mammoth_update(GameObject* obj, int unusedArg) {
     }
     state->playerDistanceSq = vec3f_distanceSquared(&obj->anim.worldPosX, &state->playerObject->anim.worldPosX);
     switch (placement->behaviorMode) {
-    case 0:
+    case NW_MAMMOTH_BEHAVIOR_FEED_QUEST:
         NW_mammoth_updateFeedQuest(obj, state, placement);
         break;
-    case 2:
+    case NW_MAMMOTH_BEHAVIOR_ARTIFACT_QUEST:
         NW_mammoth_updateArtifactQuest(obj, state, placement);
         break;
-    case 1:
-    case 3:
+    case NW_MAMMOTH_BEHAVIOR_MODE1_PATROL:
+    case NW_MAMMOTH_BEHAVIOR_PATROL:
         NW_mammoth_updatePatrol(obj, state, placement);
         break;
-    case 4:
+    case NW_MAMMOTH_BEHAVIOR_GATEKEEPER:
         NW_mammoth_updateGatekeeper(obj, state, placement);
         break;
     }
     if ((gNwMammothStateFlags[state->stateIndex] & NW_MAMMOTH_STATE_FLAG_PATH_CONTROL) != 0) {
-        obj->anim.resetHitboxFlags = obj->anim.resetHitboxFlags | INTERACT_FLAG_PROMPT_SUPPRESSED;
+        obj->anim.resetHitboxFlags |= INTERACT_FLAG_PROMPT_SUPPRESSED;
     } else {
-        obj->anim.resetHitboxFlags = obj->anim.resetHitboxFlags & ~INTERACT_FLAG_PROMPT_SUPPRESSED;
+        obj->anim.resetHitboxFlags &= ~INTERACT_FLAG_PROMPT_SUPPRESSED;
         if (((gNwMammothStateFlags[state->stateIndex] & NW_MAMMOTH_STATE_FLAG_MENU_ACTION) != 0) &&
             (cMenuGetSelectedItem() != -1)) {
             Obj_SetActiveHitVolumeBounds(obj, 0, 0, 0, 0, 4);
@@ -711,30 +729,29 @@ void NW_mammoth_update(GameObject* obj, int unusedArg) {
         state->animStepScale = gNwMammothStateMoveStepScales[state->stateIndex];
     }
     if (ObjAnim_AdvanceCurrentMove(obj, state->animStepScale, timeDelta, &state->animEvents) != 0) {
-        state->runtimeFlags = state->runtimeFlags | NW_MAMMOTH_RUNTIME_ANIM_ENDED;
+        state->runtimeFlags |= NW_MAMMOTH_RUNTIME_ANIM_ENDED;
     } else {
-        state->runtimeFlags = state->runtimeFlags & ~NW_MAMMOTH_RUNTIME_ANIM_ENDED;
+        state->runtimeFlags &= ~NW_MAMMOTH_RUNTIME_ANIM_ENDED;
     }
-    objAudioDispatchAnimEvents(obj, &state->animEvents, 8, state->pathPoints, &state->pathState, 1.0f,
-                               1.0f);
+    objAudioDispatchAnimEvents(obj, &state->animEvents, 8, state->pathPoints, &state->pathState, 1.0f, 1.0f);
     NW_mammoth_updateEyeTracking(obj, state,
                                  gNwMammothStateFlags[state->stateIndex] & NW_MAMMOTH_STATE_FLAG_TRIGGER_REFRESH);
-    state->runtimeFlags = state->runtimeFlags & ~NW_MAMMOTH_RUNTIME_TRIGGER_REFRESH;
+    state->runtimeFlags &= ~NW_MAMMOTH_RUNTIME_TRIGGER_REFRESH;
     if (((state->runtimeFlags & NW_MAMMOTH_RUNTIME_MENU_LOCK) == 0) && (ObjTrigger_IsSet(obj) != 0)) {
         triggerIndex = randomGetRange(NW_MAMMOTH_TRIGGER_RANDOM_MIN, *state->triggerList);
-        state->runtimeFlags = state->runtimeFlags | NW_MAMMOTH_RUNTIME_TRIGGER_REFRESH;
+        state->runtimeFlags |= NW_MAMMOTH_RUNTIME_TRIGGER_REFRESH;
         (*gObjectTriggerInterface)->runSequence(state->triggerList[triggerIndex], obj, -1);
     }
     if ((state->runtimeFlags & NW_MAMMOTH_RUNTIME_PATH_CONTROL) != 0) {
-        (*gPathControlInterface)->update(obj, &state->pathState, timeDelta);
-        (*gPathControlInterface)->apply(obj, &state->pathState);
-        (*gPathControlInterface)->advance(obj, &state->pathState, timeDelta);
+        (*gObjCollisionInterface)->updateQueryBounds(obj, &state->pathState, timeDelta);
+        (*gObjCollisionInterface)->gatherTrackTriangles(obj, &state->pathState);
+        (*gObjCollisionInterface)->resolve(obj, &state->pathState, timeDelta);
     }
 }
 
 void NW_mammoth_init(GameObject* obj, NwMammothPlacement* placement, int isReload) {
     extern const f32 gNwMammothDefaultAnimStepScale;
-    NwMammothState* state = (NwMammothState*)obj->extra;
+    NwMammothState* state = obj->extra;
     NwMammothPathParams pathParam = sNwMammothPathParams;
     int curveParam;
 
@@ -745,82 +762,55 @@ void NW_mammoth_init(GameObject* obj, NwMammothPlacement* placement, int isReloa
     }
     state->animStepScale = gNwMammothDefaultAnimStepScale;
     switch (placement->behaviorMode) {
-    case 0:
-        state->runtimeFlags = state->runtimeFlags | NW_MAMMOTH_RUNTIME_PATH_CONTROL;
+    case NW_MAMMOTH_BEHAVIOR_FEED_QUEST:
+        state->runtimeFlags |= NW_MAMMOTH_RUNTIME_PATH_CONTROL;
         break;
-    case 2:
-        state->runtimeFlags = state->runtimeFlags | NW_MAMMOTH_RUNTIME_PATH_CONTROL;
+    case NW_MAMMOTH_BEHAVIOR_ARTIFACT_QUEST:
+        state->runtimeFlags |= NW_MAMMOTH_RUNTIME_PATH_CONTROL;
         if (mainGetBit(GAMEBIT_SnowHornArtifact19F) != 0) {
-            state->stateIndex = 6;
+            state->stateIndex = NW_MAMMOTH_STATE_ARTIFACT_COMPLETE;
         } else if (mainGetBit(GAMEBIT_SnowHornArtifact19D) != 0) {
-            state->stateIndex = 5;
+            state->stateIndex = NW_MAMMOTH_STATE_ARTIFACT_COLLECTED;
         } else {
-            state->stateIndex = 4;
+            state->stateIndex = NW_MAMMOTH_STATE_ARTIFACT_PROMPT;
         }
         break;
-    case 1:
-    case 3:
+    case NW_MAMMOTH_BEHAVIOR_MODE1_PATROL:
+    case NW_MAMMOTH_BEHAVIOR_PATROL:
         curveParam = NW_MAMMOTH_CURVE_PARAM;
-        state->runtimeFlags = state->runtimeFlags | NW_MAMMOTH_RUNTIME_PATH_CONTROL;
+        state->runtimeFlags |= NW_MAMMOTH_RUNTIME_PATH_CONTROL;
         if ((u8)(*gRomCurveInterface)->initCurve(&state->curveState.curve, obj, 1000.0f, &curveParam, -1) == 0) {
             obj->anim.localPosX = state->curveState.curve.sample[0];
             obj->anim.localPosZ = state->curveState.curve.sample[2];
-            state->stateIndex = 8;
+            state->stateIndex = NW_MAMMOTH_STATE_PATROL_MOVING;
             state->pathSpeed = 0.5f;
         }
         break;
-    case 4:
+    case NW_MAMMOTH_BEHAVIOR_GATEKEEPER:
         state->uiMessageCount = mainGetBit(GAMEBIT_NW_MammothTumbleweedCount);
         if (mainGetBit(GAMEBIT_NW_RescuedSnowHornGateKeeper) != 0) {
-            state->stateIndex = 0x10;
+            state->stateIndex = NW_MAMMOTH_STATE_GATEKEEPER_RESCUED_SEQUENCE;
         } else if (mainGetBit(GAMEBIT_NW_ReturnedTo) != 0) {
-            state->stateIndex = 0xc;
+            state->stateIndex = NW_MAMMOTH_STATE_GATEKEEPER_RESUME_RESCUE;
             if (state->uiMessageCount >= 3) {
                 (*gGameUIInterface)->initAirMeter(NW_MAMMOTH_AIR_METER_MAX_VALUE, NW_MAMMOTH_AIR_METER_BG_TEXTURE);
-                state->runtimeFlags = state->runtimeFlags | NW_MAMMOTH_RUNTIME_UI_MESSAGE;
-                state->stateIndex = 0x11;
+                state->runtimeFlags |= NW_MAMMOTH_RUNTIME_UI_MESSAGE;
+                state->stateIndex = NW_MAMMOTH_STATE_GATEKEEPER_RESCUE_COMPLETE;
             }
         } else {
-            state->stateIndex = 9;
+            state->stateIndex = NW_MAMMOTH_STATE_GATEKEEPER_IDLE;
         }
         break;
     }
     if ((state->runtimeFlags & NW_MAMMOTH_RUNTIME_PATH_CONTROL) != 0) {
-        CurvesCollisionState* path = &state->pathState;
-        (*gPathControlInterface)->init(path, 3, 2, 1);
-        (*gPathControlInterface)
-            ->setup(path, NW_MAMMOTH_PATH_SETUP_POINT_COUNT, gNwMammothPathSetupDataA, gNwMammothPathSetupDataB,
-                    pathParam.values);
-        (*gPathControlInterface)->attachObject(obj, path);
+        ObjCollisionState* path = &state->pathState;
+        (*gObjCollisionInterface)->init(path, 3, 2, 1);
+        (*gObjCollisionInterface)
+            ->setSegments(path, NW_MAMMOTH_PATH_SETUP_POINT_COUNT, gNwMammothPathSetupDataA,
+                          (f32*)gNwMammothPathSetupDataB, pathParam.values);
+        (*gObjCollisionInterface)->reset(obj, path);
     }
     objAddObjectType(obj, NW_MAMMOTH_GROUP_ID);
 }
 
 const f32 gNwMammothDefaultAnimStepScale = 0.005f;
-
-OBJECT_INIT_ADAPTER(gNW_mammothObjDescriptorInitAdapter, NW_mammoth_init, obj, placement, flags)
-OBJECT_UPDATE_ADAPTER(gNW_mammothObjDescriptorUpdateAdapter, NW_mammoth_update, obj, 0)
-OBJECT_RENDER_ADAPTER(gNW_mammothObjDescriptorRenderAdapter, NW_mammoth_render, obj, arg2, arg3, arg4, arg5, visible)
-OBJECT_FREE_ADAPTER(gNW_mammothObjDescriptorFreeAdapter, NW_mammoth_free, obj)
-OBJECT_EXTRA_SIZE_ADAPTER(gNW_mammothObjDescriptorExtraSizeAdapter, NW_mammoth_getExtraSize)
-
-ObjectDescriptor gNW_mammothObjDescriptor = {
-    {
-        {
-            0,
-            0,
-            0,
-            OBJECT_DESCRIPTOR_FLAGS_10_SLOTS,
-        },
-        0,
-        0,
-    },
-    0,
-    gNW_mammothObjDescriptorInitAdapter,
-    gNW_mammothObjDescriptorUpdateAdapter,
-    0,
-    gNW_mammothObjDescriptorRenderAdapter,
-    gNW_mammothObjDescriptorFreeAdapter,
-    0,
-    gNW_mammothObjDescriptorExtraSizeAdapter,
-};

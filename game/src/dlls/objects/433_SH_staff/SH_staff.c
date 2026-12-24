@@ -110,7 +110,7 @@ STATIC_ASSERT(sizeof(ShStaffState) == 0xA0);
 static void sh_staff_deactivate(GameObject* obj, ShStaffState* state, int clearChildren);
 
 static GameObject* shStaff_spawnHaze(GameObject* obj) {
-    if (Obj_IsLoadingLocked() == 0) {
+    if (Obj_CanSetupObject() == 0) {
         return NULL;
     }
 
@@ -406,7 +406,7 @@ static void sh_staff_update(GameObject* obj) {
                 sh_staff_deactivate(obj, state, 0);
             } else {
                 staffToggle(player, 0);
-                ObjAnim_SetMoveProgress(&obj->anim, 1.0f);
+                ObjAnim_SetMoveProgress(obj, 1.0f);
                 obj->anim.rotY = (s16)((u16)placement->initialRotationY * 0x100);
                 obj->anim.rotZ = (s16)((u16)placement->initialRotationZ * 0x100);
                 obj->animEventCallback = sh_staff_sequenceCallback;

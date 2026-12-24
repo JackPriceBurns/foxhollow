@@ -22,10 +22,10 @@ typedef struct BreakableCarryablePlacement {
 } BreakableCarryablePlacement;
 
 typedef struct BreakableCarryableState {
-    CarryableState carryable;
-    u8 phase;         /* 0x0A: BreakableCarryablePhase */
-    u8 pad0B;         /* 0x0B */
-    f32 respawnTimer; /* 0x0C */
+    CarryableState carryable; /* 0x00 */
+    u8 phase;                 /* 0x0A: BreakableCarryablePhase */
+    u8 pad0B;                 /* 0x0B */
+    f32 respawnTimer;         /* 0x0C */
 } BreakableCarryableState;
 
 STATIC_ASSERT(offsetof(BreakableCarryablePlacement, base) == 0x0);

@@ -89,10 +89,6 @@ s16 gKaldachomMoves[6] = {0, 0, 1, 1, 2, 0};
 
 f32 gKaldachomMoveSpeeds[5] = {0.004f, 0.006f, 0.01f, 0.01f, 0.01f};
 
-static KaldachomControl* kaldachom_getControl(KaldachomState* state) {
-    return state->ground.control;
-}
-
 
 int kaldachom_stateHandlerB05(GameObject* obj, GroundBaddieState* state) {
     KaldachomState* objectState;
@@ -100,7 +96,7 @@ int kaldachom_stateHandlerB05(GameObject* obj, GroundBaddieState* state) {
     KaldachomPlacement* placement;
 
     objectState = obj->extra;
-    control = kaldachom_getControl(objectState);
+    control = ((KaldachomControl*)objectState->ground.control);
     if (state->baddie.controlMode == KALDACHOM_CONTROL_MODE_PULLUP) {
         control->pullupSfxTimer -= timeDelta;
         if (control->pullupSfxTimer <= 0.0f) {
@@ -113,10 +109,10 @@ int kaldachom_stateHandlerB05(GameObject* obj, GroundBaddieState* state) {
         }
         placement = (KaldachomPlacement*)obj->anim.placementData;
         if (randomGetRange(0, KALDACHOM_AGGRO_CHANCE_RANGE) < (int)placement->aggroChance) {
-            (*gPlayerInterface)->setState(obj, state, 3);
+            (*gPlayerInterface)->setState(obj, &state->baddie, 3);
         } else {
-            control->pullupSfxTimer = (f32)randomGetRange(300, 600);
-            (*gPlayerInterface)->setState(obj, state, 2);
+            control->pullupSfxTimer = randomGetRange(300, 600);
+            (*gPlayerInterface)->setState(obj, &state->baddie, 2);
         }
     }
     return 0;
@@ -124,7 +120,7 @@ int kaldachom_stateHandlerB05(GameObject* obj, GroundBaddieState* state) {
 
 int kaldachom_stateHandlerB04(GameObject* obj, GroundBaddieState* state) {
     if (state->baddie.moveJustStartedB != 0) {
-        (*gPlayerInterface)->setState(obj, state, 1);
+        (*gPlayerInterface)->setState(obj, &state->baddie, 1);
     }
     return 0;
 }
@@ -143,8 +139,8 @@ int kaldachom_stateHandlerB02(GameObject* obj, GroundBaddieState* state) {
     KaldachomState* objectState = obj->extra;
 
     if ((s32)state->baddie.moveJustStartedB != 0) {
-        kaldachom_getControl(objectState)->soundFlags = 0;
-        (*gPlayerInterface)->setState(obj, state, 7);
+        ((KaldachomControl*)objectState->ground.control)->soundFlags = 0;
+        (*gPlayerInterface)->setState(obj, &state->baddie, 7);
         ObjHits_DisableObject(obj);
         obj->anim.resetHitboxFlags |= INTERACT_FLAG_DISABLED;
         objectState->ground.flags400 |= 0x20;
@@ -161,7 +157,7 @@ int kaldachom_stateHandlerB02(GameObject* obj, GroundBaddieState* state) {
 }
 
 int kaldachom_stateHandlerB01(GameObject* obj, GroundBaddieState* state) {
-    KaldachomControl* control = kaldachom_getControl(obj->extra);
+    KaldachomControl* control = ((KaldachomControl*)((KaldachomState*)obj->extra)->ground.control);
     if (state->baddie.controlMode == KALDACHOM_CONTROL_MODE_RETURN) {
         f32 zero;
         f32 timer;
@@ -192,7 +188,7 @@ int kaldachom_stateHandlerB00(GameObject* obj, GroundBaddieState* state) {
             f32 zeroSpeed = 0.0f;
             state->baddie.animSpeedB = zeroSpeed;
             state->baddie.animSpeedA = zeroSpeed;
-            (*gPlayerInterface)->setState(obj, state, 0);
+            (*gPlayerInterface)->setState(obj, &state->baddie, 0);
         } else if (state->baddie.moveDone != 0) {
             return 6;
         }
@@ -223,7 +219,7 @@ int kaldachom_stateHandlerA07(GameObject* obj, GroundBaddieState* state) {
             kaldachomme_setLinkedMouthMode(obj, KALDACHOMME_LINKED_MODE_MOVE_1);
         }
     }
-    control = kaldachom_getControl(objectState);
+    control = ((KaldachomControl*)objectState->ground.control);
     if ((control->soundFlags & KALDACHOM_SOUND_FLAG_PULLUP_BURST) == 0) {
         Sfx_PlayFromObject(obj, SFXTRIG_mn_impyflap16);
         Sfx_PlayFromObject(obj, SFXTRIG_dn_boar1_c_277);
@@ -268,7 +264,7 @@ int kaldachom_stateHandlerA06(GameObject* obj, GroundBaddieState* state) {
 }
 
 int kaldachom_stateHandlerA05(GameObject* obj, GroundBaddieState* state) {
-    KaldachomControl* control = kaldachom_getControl(obj->extra);
+    KaldachomControl* control = ((KaldachomControl*)((KaldachomState*)obj->extra)->ground.control);
 
     if ((s32)state->baddie.moveJustStartedA != 0) {
         if ((s32)state->baddie.moveJustStartedA != 0) {
@@ -310,7 +306,7 @@ int kaldachom_stateHandlerA03(GameObject* obj, GroundBaddieState* state) {
 }
 
 int kaldachom_stateHandlerA02(GameObject* obj, GroundBaddieState* state) {
-    KaldachomControl* control = kaldachom_getControl(obj->extra);
+    KaldachomControl* control = ((KaldachomControl*)((KaldachomState*)obj->extra)->ground.control);
 
     if ((s32)state->baddie.moveJustStartedA != 0) {
         if ((s32)state->baddie.moveJustStartedA != 0) {
@@ -386,11 +382,10 @@ void kaldachom_spawnDustEffects(GameObject* obj, KaldachomControl* control) {
     Sfx_PlayFromObject(obj, SFXTRIG_wp_beamgenlp16_276);
     work = 40;
     do {
-        (*gPartfxInterface)
-            ->spawnObject((void*)obj, KALDACHOM_PARTFX_DUST, 0, 4, 0xffffffff, &gKaldachomDustSpawnScratch);
+        (*gPartfxInterface)->spawnEffect(obj, KALDACHOM_PARTFX_DUST, 0, 4, 0xffffffff, &gKaldachomDustSpawnScratch);
         work--;
     } while (work != 0);
-    if ((control->spawnedDustObj == NULL) && (loadLocked = Obj_IsLoadingLocked(), loadLocked != '\0')) {
+    if ((control->spawnedDustObj == NULL) && (loadLocked = Obj_CanSetupObject(), loadLocked != '\0')) {
         setup = Obj_AllocObjectSetup(0x24, KALDACHOM_CHILD_OBJ_DUST);
         setup->posX = obj->anim.localPosX;
         setup->posY = 10.0f + obj->anim.localPosY;
@@ -401,7 +396,7 @@ void kaldachom_spawnDustEffects(GameObject* obj, KaldachomControl* control) {
         setup->color[3] = placement->base.color[3];
         dustObj = objSetupObject(setup, 5, 0xffffffff, 0xffffffff, 0);
         control->spawnedDustObj = dustObj;
-        dustObj->anim.rootMotionScale = gKaldachomDustSpawnScratch;
+        control->spawnedDustObj->anim.rootMotionScale = gKaldachomDustSpawnScratch;
     }
 }
 
@@ -414,10 +409,12 @@ void kaldachom_spawnMouthProjectile(GameObject* obj, KaldachomState* state, u8 u
     f32 travelTime;
     f32 heightOffset;
     f32 mouthY;
+    u8 canSetupObject;
 
-    control = kaldachom_getControl(state);
+    control = ((KaldachomControl*)state->ground.control);
     placement = (KaldachomPlacement*)obj->anim.placementData;
-    if (Obj_IsLoadingLocked() != 0) {
+    canSetupObject = Obj_CanSetupObject();
+    if (canSetupObject > 0) {
         heightOffset = 0.5f + (f32)(s32)placement->scale / 15.0f;
         setup = Obj_AllocObjectSetup(0x24, KALDACHOM_CHILD_OBJ_MOUTH_PROJECTILE);
         if (useUpperMouthPoint != 0) {
@@ -446,7 +443,7 @@ void kaldachom_spawnMouthProjectile(GameObject* obj, KaldachomState* state, u8 u
 }
 
 void kaldachom_handleAnimEvents(GameObject* obj, KaldachomState* objectState, GroundBaddieState* state) {
-    KaldachomControl* control = kaldachom_getControl(objectState);
+    KaldachomControl* control = ((KaldachomControl*)objectState->ground.control);
     int spawnCount;
 
     gKaldachomMouthSpawnScratch =
@@ -461,8 +458,7 @@ void kaldachom_handleAnimEvents(GameObject* obj, KaldachomState* objectState, Gr
         state->baddie.eventFlags &= ~KALDACHOM_EVENT_CLIMB_FX;
         Sfx_PlayFromObject(obj, SFXTRIG_mn_impyflap16);
         for (spawnCount = (2 - control->climbFxIndex) * 10; spawnCount != 0; spawnCount--) {
-            (*gPartfxInterface)
-                ->spawnObject((void*)obj, KALDACHOM_PARTFX_CLIMB, 0, 4, -1, &gKaldachomMouthSpawnScratch);
+            (*gPartfxInterface)->spawnEffect(obj, KALDACHOM_PARTFX_CLIMB, 0, 4, -1, &gKaldachomMouthSpawnScratch);
         }
     }
     if (((s32)state->baddie.eventFlags & KALDACHOM_EVENT_LOWER_PROJECTILE) != 0) {
@@ -481,17 +477,16 @@ void kaldachom_handleAnimEvents(GameObject* obj, KaldachomState* objectState, Gr
         control->climbFxIndex = 3;
         spawnCount = 10;
         do {
-            (*gPartfxInterface)
-                ->spawnObject((void*)obj, KALDACHOM_PARTFX_ATTACK, 0, 4, -1, &gKaldachomMouthSpawnScratch);
+            (*gPartfxInterface)->spawnEffect(obj, KALDACHOM_PARTFX_ATTACK, 0, 4, -1, &gKaldachomMouthSpawnScratch);
             spawnCount--;
         } while (spawnCount != 0);
         state->baddie.eventFlags &= ~KALDACHOM_EVENT_ATTACK_FX;
     }
 }
 
-const f32 gKaldachomTextureIdScale[1] = {127.0f};
-const f32 gKaldachomPi[1] = {3.1415927f};
-const f32 gKaldachomAngleUnitScale[1] = {32768.0f};
+const f32 gKaldachomTextureIdScale[] = {127.0f};
+const f32 gKaldachomPi[] = {3.1415927f};
+const f32 gKaldachomAngleUnitScale[] = {32768.0f};
 
 void kaldachom_updateCombat(GameObject* obj, GroundBaddieState* objectStateAddress, GroundBaddieState* stateAddress) {
     KaldachomControl* control;
@@ -503,7 +498,7 @@ void kaldachom_updateCombat(GameObject* obj, GroundBaddieState* objectStateAddre
     u16 hitAux1;
     u16 hitAux2;
 
-    control = kaldachom_getControl((KaldachomState*)objectStateAddress);
+    control = ((KaldachomControl*)((KaldachomState*)objectStateAddress)->ground.control);
     stack.params = gKaldachomCombatParams;
     playerObj = Obj_GetPlayerObject();
     if (stateAddress->baddie.targetObj != NULL) {
@@ -525,8 +520,8 @@ void kaldachom_updateCombat(GameObject* obj, GroundBaddieState* objectStateAddre
                                             &gKaldachomHitLightWork);
         if (hitResult != 0) {
             if ((hitResult != 0x10) && (hitResult != 0x11)) {
-                objDoHitParticleFx((void*)obj, 0.014f, &gKaldachomHitLightWork, 3, 0);
-                (*gPlayerInterface)->setState(obj, stateAddress, 4);
+                objDoHitParticleFx(obj, 0.014f, &gKaldachomHitLightWork, 3, 0);
+                (*gPlayerInterface)->setState(obj, &stateAddress->baddie, 4);
                 stateAddress->baddie.hitPoints -= 1;
                 Obj_SetModelColorFadeRecursive(obj, 0xf, 200, 0, 0, 1);
                 Sfx_PlayFromObject(obj, SFXTRIG_stftest);
@@ -552,17 +547,17 @@ void kaldachom_updateCombat(GameObject* obj, GroundBaddieState* objectStateAddre
                         ->spawn(NULL, 1, &gKaldachomHitLightWork, 0x401, -1,
                                 (StaffCollisionColorArgs*)&stack.params);
                     playerSetHitReactionVariant(playerObj, 2);
-                    (*gPlayerInterface)->setState(obj, stateAddress, 5);
-                    objDoHitParticleFx((void*)obj, 0.014f, &gKaldachomHitLightWork, 4, 0);
+                    (*gPlayerInterface)->setState(obj, &stateAddress->baddie, 5);
+                    objDoHitParticleFx(obj, 0.014f, &gKaldachomHitLightWork, 4, 0);
                     Sfx_PlayFromObject(obj, SFXTRIG_swdout1);
                 }
             } else {
                 if (stateAddress->baddie.substate != 1) {
-                    (*gPlayerInterface)->setState(obj, stateAddress, 6);
+                    (*gPlayerInterface)->setState(obj, &stateAddress->baddie, 6);
                     stateAddress->baddie.moveJustStartedB = 1;
                     stateAddress->baddie.moveJustStartedA = 1;
                     stateAddress->baddie.substate = 1;
-                    objDoHitParticleFx((void*)obj, 0.014f, &gKaldachomHitLightWork, 1, 0);
+                    objDoHitParticleFx(obj, 0.014f, &gKaldachomHitLightWork, 1, 0);
                     Sfx_PlayFromObject(obj, SFXTRIG_stftest);
                     Sfx_PlayFromObject(obj, SFXTRIG_baddie_rach_call3);
                 }
@@ -627,7 +622,7 @@ void kaldachom_render(GameObject* obj, int fwdArg2, int fwdArg3, int fwdArg4, in
             if ((state->ground.flags400 & 0x60) != 0) {
                 objDoParticleFx(obj, 1.0f, 3, state->ground.glowAlpha, 0);
             }
-            control = kaldachom_getControl(state);
+            control = ((KaldachomControl*)state->ground.control);
             ObjPath_GetPointWorldPosition(obj, 2, &control->upperMouthPosX, &control->upperMouthPosY,
                                           &control->upperMouthPosZ, 0);
             ObjPath_GetPointWorldPosition(obj, 1, &control->lowerMouthPosX, &control->lowerMouthPosY,
@@ -671,16 +666,16 @@ void kaldachom_update(GameObject* obj) {
         } else {
             kaldachom_updateCombat(obj, (GroundBaddieState*)objectState, (GroundBaddieState*)objectState);
             if (objectState->ground.targetState == 0) {
-                control = kaldachom_getControl(objectState);
+                control = ((KaldachomControl*)objectState->ground.control);
                 control->pullupSfxTimer -= timeDelta;
                 if (control->pullupSfxTimer <= 0.0f) {
                     Sfx_PlayFromObject(obj, SFXTRIG_mn_lummy111);
-                    control->pullupSfxTimer = (f32)randomGetRange(300, 600);
+                    control->pullupSfxTimer = randomGetRange(300, 600);
                 }
                 player = Obj_GetPlayerObject();
                 objectState->ground.baddie.targetObj = player;
                 if (objectState->ground.baddie.controlMode != KALDACHOM_CONTROL_MODE_RETURN) {
-                    (*gPlayerInterface)->rotateTowardTarget(obj, objectState, timeDelta, 5);
+                    (*gPlayerInterface)->rotateTowardTarget(obj, &objectState->ground.baddie, timeDelta, 5);
                 }
                 if ((*gBaddieControlInterface)
                         ->findAggroTarget(obj, objectState, (f32)(u32)objectState->ground.aggroRange, 0x8000) != NULL) {
@@ -691,24 +686,24 @@ void kaldachom_update(GameObject* obj) {
                     objectState->ground.targetState = 1;
                 }
             } else {
-                control = kaldachom_getControl(objectState);
+                control = ((KaldachomControl*)objectState->ground.control);
                 texture = objFindTexture(obj, 0, 0);
                 control->textureScrollAngle += 0x1000;
                 scrollPhase =
                     mathSinf((gKaldachomPi[0] * (f32)(s32)control->textureScrollAngle) / gKaldachomAngleUnitScale[0]);
                 scrollPhase = 1.0f + scrollPhase;
-                texture->textureId = (int)(gKaldachomTextureIdScale[0] * scrollPhase);
+                texture->frameFixed = (int)(gKaldachomTextureIdScale[0] * scrollPhase);
                 player = Obj_GetPlayerObject();
                 objectState->ground.baddie.targetObj = player;
                 kaldachom_handleAnimEvents(obj, objectState, &objectState->ground);
                 (*gBaddieControlInterface)->updateGravity(obj, objectState, 0.0f, -1);
                 if (objectState->ground.baddie.controlMode != KALDACHOM_CONTROL_MODE_RETURN) {
-                    (*gPlayerInterface)->rotateTowardTarget(obj, objectState, timeDelta, 5);
+                    (*gPlayerInterface)->rotateTowardTarget(obj, &objectState->ground.baddie, timeDelta, 5);
                 }
                 objectState->ground.savedPendingParentObj = obj->pendingParentObj;
                 obj->pendingParentObj = 0;
                 (*gPlayerInterface)
-                    ->update(obj, objectState, timeDelta, timeDelta, &gKaldachomStateHandlersA,
+                    ->update(obj, &objectState->ground.baddie, timeDelta, timeDelta, &gKaldachomStateHandlersA,
                              &gKaldachomStateHandlersB);
                 obj->pendingParentObj = objectState->ground.savedPendingParentObj;
             }
@@ -731,11 +726,11 @@ void kaldachom_init(GameObject* obj, KaldachomPlacement* placement, int flags) {
     }
     (*gBaddieControlInterface)->initGroundBaddie(obj, (u8*)placement, (u8*)state, 8, 6, 0, initMode, 20.0f);
     obj->animEventCallback = NULL;
-    control = kaldachom_getControl(state);
+    control = ((KaldachomControl*)state->ground.control);
     ObjAnim_SetCurrentMove(obj, 4, 0.0f, OBJANIM_MOVE_CONTROL_SKIP_EVENT_COUNTDOWN);
     obj->anim.currentMoveProgress = 0.01f;
     obj->anim.resetHitboxFlags |= INTERACT_FLAG_DISABLED;
-    (*gPlayerInterface)->setState(obj, state, 0);
+    (*gPlayerInterface)->setState(obj, &state->ground.baddie, 0);
     *(u16*)&state->ground.baddie.substate = 0;
     state->ground.baddie.moveSpeed = 0.01f;
     state->ground.baddie.animSpeedA = 0.0f;
@@ -743,8 +738,8 @@ void kaldachom_init(GameObject* obj, KaldachomPlacement* placement, int flags) {
     state->ground.baddie.targetObj = player;
     state->ground.baddie.physicsActive = 0;
     ObjHits_DisableObject(obj);
-    control->pullupSfxTimer = (f32)randomGetRange(300, 600);
-    control->idleAnimTimer = (f32)randomGetRange(0, 499);
+    control->pullupSfxTimer = randomGetRange(300, 600);
+    control->idleAnimTimer = randomGetRange(0, 499);
     control->unk3C = 0.0f;
     control->spawnedDustObj = NULL;
     obj->objectFlags |= OBJECT_OBJFLAG_HITDETECT_DISABLED;

@@ -5,6 +5,8 @@
 #include "dolphin/mtx/vec_types.h"
 #include "game/objects/object.h"
 
+#define SFX_OBJECT_CHANNEL_MASK_ALL 0x7f
+
 int Sfx_IsPlayingFromObjectChannel(GameObject* obj, int channel);
 void Sfx_SetObjectChannelVolume(GameObject* obj, u32 channel, u8 volume, f32 volumeScale);
 void Sfx_KeepAliveLoopedObjectSound(GameObject* obj, u16 sfxId);

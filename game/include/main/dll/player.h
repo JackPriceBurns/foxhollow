@@ -10,13 +10,12 @@ int playerUpdateAirborneMotion(GameObject* obj, struct PlayerState* inner, struc
 void playerUpdate(GameObject* obj);
 void playerProcessMessages(GameObject* obj, struct PlayerState* inner, struct PlayerState* state);
 void playerProcessHitResponse(GameObject* obj, struct PlayerState* inner, struct PlayerState* state);
-struct GameObject;
-void playerDoHitDetection(struct GameObject* obj);
+void playerDoHitDetection(GameObject* obj);
 int playerCheckCommonTransitions(GameObject* obj, struct PlayerState* state, struct PlayerState* inner, f32 fv);
 
 int playerCheckIfClimbingOntoWall(GameObject* obj, struct PlayerState* state, struct PlayerState* state2, void* out,
                                   f32 fv, u32 mask);
-int playerStateMoving(GameObject* obj, struct PlayerState* state, f32 fv);
+int playerStateMoving(GameObject* obj, void* state, f32 fv);
 int playerStateOnLadder(GameObject* obj, struct PlayerState* state);
 int playerStateClimbWall(GameObject* obj, struct PlayerState* state);
 int playerStateAimStaff(GameObject* obj, struct PlayerState* state, f32 fv);
@@ -31,6 +30,14 @@ int playerState08(GameObject* obj, struct PlayerState* state, f32 fv);
 #include "main/dll/player_staff.h"
 
 #define PLAYER_STATE_FLAG_CAN_PLACE_CARRYABLE 0x4000
+
+/* Direction the object moves, opposite the surface normal at contact. */
+enum PlayerPushDirection {
+    PLAYER_PUSH_POS_X = 0,
+    PLAYER_PUSH_NEG_X = 1,
+    PLAYER_PUSH_POS_Z = 2,
+    PLAYER_PUSH_NEG_Z = 3,
+};
 
 int playerIsInNormalControlUndisguisedOnLand(GameObject* player);
 int playerIsInNormalControl(GameObject* obj);

@@ -15,9 +15,10 @@
 #include "dlls/objects/504_WM_Galleon.h"
 
 #include "game/objects/object.h"
-#include "main/dll/WM/dll_0211_wmwallcrawler.h"
+#include "dlls/objects/529.h"
 #include "main/dll/partfx_interface.h"
 #include "main/frame_timing.h"
+#include "main/gamebit_ids.h"
 #include "main/gamebits.h"
 #include "main/object_render.h"
 #include "main/objtype.h"
@@ -39,14 +40,6 @@ typedef struct WMRockSpawnSetup {
 STATIC_ASSERT(offsetof(WMRockSpawnSetup, yawByte) == 0x18);
 STATIC_ASSERT(offsetof(WMRockSpawnSetup, unknown1E) == 0x1E);
 STATIC_ASSERT(sizeof(WMRockSpawnSetup) == 0x24);
-
-typedef struct WMWallCrawlerSpawnSetup {
-    WmwallcrawlerMapData base;
-    u8 unknown20[4];
-} WMWallCrawlerSpawnSetup;
-
-STATIC_ASSERT(offsetof(WMWallCrawlerSpawnSetup, base) == 0x00);
-STATIC_ASSERT(sizeof(WMWallCrawlerSpawnSetup) == 0x24);
 
 typedef struct HoodedZyckSpawnSetup {
     ObjPlacement base;
@@ -105,9 +98,7 @@ void WM_ObjCreator_free(void) {
 }
 
 void WM_ObjCreator_render(GameObject* obj, int renderArg2, int renderArg3, int renderArg4, int renderArg5, s8 visible) {
-    s32 visibleFlag = visible;
-
-    if (visibleFlag != 0) {
+    if (visible != 0) {
         objRenderModelAndHitVolumes(obj, renderArg2, renderArg3, renderArg4, renderArg5, 1.0f);
     }
 }
@@ -126,7 +117,7 @@ void WM_ObjCreator_update(GameObject* obj) {
 
     placement = (WMObjCreatorPlacementView*)obj->anim.placementData;
     state = obj->extra;
-    if (Obj_IsLoadingLocked() != 0) {
+    if ((u8)Obj_CanSetupObject() != 0) {
         switch (ObjAnim_ReadPlacementS16(&obj->anim, &(placement->spawnMode))) {
         /* Spawn one WM_Galleon at the placement, unless one is already alive. */
         case WMOBJCREATOR_MODE_GALLEON: {
@@ -139,13 +130,10 @@ void WM_ObjCreator_update(GameObject* obj) {
                     state = NULL;
                 }
                 groupObjects = objGetAllOfType(3, &objectCount);
-                objectIndex = 0;
-                while (objectIndex < objectCount && state != NULL) {
-                    if ((*groupObjects)->anim.romDefNo == WM_GALLEON_OBJECT_ID) {
+                for (objectIndex = 0; objectIndex < objectCount && state != NULL; objectIndex++) {
+                    if (groupObjects[objectIndex]->anim.romDefNo == WM_GALLEON_OBJECT_ID) {
                         state = NULL;
                     }
-                    groupObjects++;
-                    objectIndex++;
                 }
             }
             if (state != NULL) {
@@ -186,7 +174,7 @@ void WM_ObjCreator_update(GameObject* obj) {
                 ((LFXEmitterPlacement*)setup)->spinYaw = randomGetRange(-500, 500) + 0x5dc;
                 spawned = objSetupObject(setup, 5, obj->anim.mapEventSlot, -1, obj->anim.parent);
                 if (spawned != NULL) {
-                    spawned->anim.velocityX = 10.0f + (f32)randomGetRange(0, 10);
+                    spawned->anim.velocityX = 10.0f + randomGetRange(0, 10);
                 }
                 state->spawnTimer = state->spawnPeriod + randomGetRange(0, state->spawnJitter);
             }
@@ -196,9 +184,9 @@ void WM_ObjCreator_update(GameObject* obj) {
                 (state->spawnTimer -= framesThisStep, state->spawnTimer <= 0)) {
                 setup = Obj_AllocObjectSetup(sizeof(WMWallCrawlerSpawnSetup), WMOBJCREATOR_SPAWN_WM_WALLCRAWLER);
                 ((WMWallCrawlerSpawnSetup*)setup)->base.rotXByte = randomGetRange(-0x7f, 0x7e);
-                setup->posX = obj->anim.localPosX + (f32)randomGetRange(-100, 100);
+                setup->posX = obj->anim.localPosX + randomGetRange(-100, 100);
                 setup->posY = obj->anim.localPosY;
-                setup->posZ = obj->anim.localPosZ + (f32)randomGetRange(-100, 100);
+                setup->posZ = obj->anim.localPosZ + randomGetRange(-100, 100);
                 ((WMWallCrawlerSpawnSetup*)setup)->base.triggerRadius = 0x31;
                 ((WMWallCrawlerSpawnSetup*)setup)->base.heightOffset = 200;
                 spawned = objSetupObject(setup, 5, obj->anim.mapEventSlot, -1, obj->anim.parent);
@@ -221,8 +209,7 @@ void WM_ObjCreator_update(GameObject* obj) {
                 ((HoodedZyckSpawnSetup*)setup)->droppedItemId = 1;
                 spawned = objSetupObject(setup, 5, obj->anim.mapEventSlot, -1, obj->anim.parent);
                 if (spawned != NULL) {
-                    (*gPartfxInterface)
-                        ->spawnObject((void*)obj, WMOBJCREATOR_PARTFX_HOODED_ZYCK_SPAWN, NULL, 2, -1, NULL);
+                    (*gPartfxInterface)->spawnEffect(obj, WMOBJCREATOR_PARTFX_HOODED_ZYCK_SPAWN, NULL, 2, -1, NULL);
                 }
                 state->spawnTimer = state->spawnPeriod + randomGetRange(0, state->spawnJitter);
             }
@@ -234,8 +221,8 @@ void WM_ObjCreator_update(GameObject* obj) {
                 setup->color[0] = 4;
                 setup->color[1] = 2;
                 setup->posX = placement->base.posX;
-                setup->posY = placement->base.posY + (f32)randomGetRange(-0x28, 0x28);
-                setup->posZ = placement->base.posZ + (f32)randomGetRange(-0x28, 0x28);
+                setup->posY = placement->base.posY + randomGetRange(-0x28, 0x28);
+                setup->posZ = placement->base.posZ + randomGetRange(-0x28, 0x28);
                 ((LFXEmitterPlacement*)setup)->lifeTimer = 100;
                 ((LFXEmitterPlacement*)setup)->actionIndex = 0x10f;
                 ((LFXEmitterPlacement*)setup)->enableGameBit = 0xffff;
@@ -243,7 +230,7 @@ void WM_ObjCreator_update(GameObject* obj) {
                 ((LFXEmitterPlacement*)setup)->spinYaw = randomGetRange(-500, 500) + 0x5dc;
                 spawned = objSetupObject(setup, 5, obj->anim.mapEventSlot, -1, obj->anim.parent);
                 if (spawned != NULL) {
-                    spawned->anim.velocityX = -30.0f - (f32)randomGetRange(0, 10);
+                    spawned->anim.velocityX = -30.0f - randomGetRange(0, 10);
                 }
                 state->spawnTimer = state->spawnPeriod + randomGetRange(0, state->spawnJitter);
             }
@@ -263,7 +250,7 @@ void WM_ObjCreator_update(GameObject* obj) {
                     setup->posZ = obj->anim.localPosZ;
                     ((LFXEmitterPlacement*)setup)->lifeTimer = 400;
                     ((LFXEmitterPlacement*)setup)->actionIndex = 0xf;
-                    ((LFXEmitterPlacement*)setup)->enableGameBit = 0x222;
+                    ((LFXEmitterPlacement*)setup)->enableGameBit = GAMEBIT_WM_CrystalRiseStage6;
                     ((LFXEmitterPlacement*)setup)->spinRoll = 0;
                     ((LFXEmitterPlacement*)setup)->spinPitch = 0;
                     ((LFXEmitterPlacement*)setup)->spinYaw = 0;
@@ -271,8 +258,8 @@ void WM_ObjCreator_update(GameObject* obj) {
                     spawned = objSetupObject(setup, 5, obj->anim.mapEventSlot, -1, obj->anim.parent);
                     if (spawned != NULL) {
                         ((LFXEmitterState*)spawned->extra)->flags |= LFXEMITTER_FLAG_DAMP_Y_VELOCITY;
-                        spawned->anim.velocityX = 0.1f * (f32)randomGetRange(-0x23, 0x23);
-                        spawned->anim.velocityZ = 0.1f * (f32)randomGetRange(-0x23, 0x23);
+                        spawned->anim.velocityX = 0.1f * randomGetRange(-0x23, 0x23);
+                        spawned->anim.velocityZ = 0.1f * randomGetRange(-0x23, 0x23);
                         spawned->anim.velocityY = 0.0f;
                         particleArgs.scale = 1.0f;
                         particleArgs.rotX = 0;
@@ -282,8 +269,7 @@ void WM_ObjCreator_update(GameObject* obj) {
                         particleArgs.posZ = spawned->anim.velocityZ;
                         particleArgs.posY = 0.0f;
                         (*gPartfxInterface)
-                            ->spawnObject((void*)spawned, WMOBJCREATOR_PARTFX_SCATTER_TRAIL, &particleArgs, 0x10000, -1,
-                                          NULL);
+                            ->spawnEffect(spawned, WMOBJCREATOR_PARTFX_SCATTER_TRAIL, &particleArgs, 0x10000, -1, NULL);
                     }
                 } while (remainingCount != 0);
                 mainSetBits(state->gameBit, 0);
@@ -295,9 +281,9 @@ void WM_ObjCreator_update(GameObject* obj) {
                 setup = Obj_AllocObjectSetup(sizeof(LFXEmitterPlacement), WMOBJCREATOR_SPAWN_LFX_EMITTER);
                 setup->color[0] = 4;
                 setup->color[1] = 2;
-                setup->posX = placement->base.posX + (f32)randomGetRange(-0x28, 0x28);
-                setup->posY = placement->base.posY + (f32)randomGetRange(0, 0x14);
-                setup->posZ = placement->base.posZ + (f32)randomGetRange(-0x28, 0x28);
+                setup->posX = placement->base.posX + randomGetRange(-0x28, 0x28);
+                setup->posY = placement->base.posY + randomGetRange(0, 0x14);
+                setup->posZ = placement->base.posZ + randomGetRange(-0x28, 0x28);
                 ((LFXEmitterPlacement*)setup)->lifeTimer = 0x1c2;
                 ((LFXEmitterPlacement*)setup)->actionIndex = randomGetRange(0, 2) + 0x1cc;
                 ((LFXEmitterPlacement*)setup)->enableGameBit = 0xffff;
@@ -310,9 +296,9 @@ void WM_ObjCreator_update(GameObject* obj) {
         case WMOBJCREATOR_MODE_FALLING_ROCK:
             if (mainGetBit(state->gameBit) != 0 || state->gameBit == -1) {
                 setup = Obj_AllocObjectSetup(sizeof(WMRockSpawnSetup), WMOBJCREATOR_SPAWN_WM_ROCK);
-                setup->posX = obj->anim.localPosX + (f32)randomGetRange(-0x104, 0x104);
+                setup->posX = obj->anim.localPosX + randomGetRange(-0x104, 0x104);
                 setup->posY = 200.0f + obj->anim.localPosY;
-                setup->posZ = obj->anim.localPosZ + (f32)randomGetRange(-0x50, 0x50);
+                setup->posZ = obj->anim.localPosZ + randomGetRange(-0x50, 0x50);
                 setup->color[0] = 0x20;
                 setup->color[1] = 2;
                 setup->color[3] = 0xff;
@@ -324,11 +310,10 @@ void WM_ObjCreator_update(GameObject* obj) {
                     particleArgs.rotX = 0;
                     particleArgs.rotY = 0;
                     particleArgs.rotZ = 0;
-                    particleArgs.posX = (f32)randomGetRange(-200, 200);
-                    particleArgs.posZ = (f32)randomGetRange(-0x14, 0x14);
+                    particleArgs.posX = randomGetRange(-200, 200);
+                    particleArgs.posZ = randomGetRange(-0x14, 0x14);
                     particleArgs.posY = 200.0f;
-                    (*gPartfxInterface)
-                        ->spawnObject((void*)obj, WMOBJCREATOR_PARTFX_DEBRIS, &particleArgs, 0x10002, -1, NULL);
+                    (*gPartfxInterface)->spawnEffect(obj, WMOBJCREATOR_PARTFX_DEBRIS, &particleArgs, 0x10002, -1, NULL);
                 }
                 mainSetBits(state->gameBit, 0);
             }
@@ -340,11 +325,11 @@ void WM_ObjCreator_update(GameObject* obj) {
 void WM_ObjCreator_init(GameObject* obj, const WMObjCreatorPlacementView* placement) {
     WMObjCreatorState* state = obj->extra;
 
-    obj->anim.rotX = (s16)((s32)placement->yaw << 8);
+    obj->anim.rotX = placement->yaw << 8;
     state->gameBit = ObjAnim_ReadPlacementS16(&obj->anim, &(placement->gameBit));
     state->spawnPeriod = ObjAnim_ReadPlacementS16(&obj->anim, &(placement->spawnPeriod));
     state->spawnTimer = state->spawnPeriod;
-    state->spawnJitter = (s16)(s32)placement->spawnJitter;
+    state->spawnJitter = placement->spawnJitter;
 }
 
 void WM_ObjCreator_release(void) {

@@ -60,10 +60,6 @@ enum ScLevelControlReloadMode {
     SC_LEVEL_CONTROL_RELOAD_ENVIRONMENT_IMMEDIATELY = 2,
 };
 
-enum ScLevelControlTimerId {
-    SC_LEVEL_CONTROL_TIMER = 0x1D,
-};
-
 enum ScLevelControlTextId {
     SC_LEVEL_CONTROL_HELP_TEXT = 0x429,
 };
@@ -92,7 +88,7 @@ typedef struct ScLevelControlState {
     int musicLatches;
     u8 totemComboIndex;
     u8 animEventState;
-    u8 playerMapCell;
+    u8 playerMapId;
     u8 animEventFlags;
     u8 musicTriggerId;
     s8 ambientMusicTriggerId;
@@ -110,16 +106,16 @@ STATIC_ASSERT(offsetof(ScLevelControlState, fadeTimer) == 0x14);
 STATIC_ASSERT(offsetof(ScLevelControlState, musicLatches) == 0x18);
 STATIC_ASSERT(offsetof(ScLevelControlState, totemComboIndex) == 0x1C);
 STATIC_ASSERT(offsetof(ScLevelControlState, animEventState) == 0x1D);
-STATIC_ASSERT(offsetof(ScLevelControlState, playerMapCell) == 0x1E);
+STATIC_ASSERT(offsetof(ScLevelControlState, playerMapId) == 0x1E);
 STATIC_ASSERT(offsetof(ScLevelControlState, animEventFlags) == 0x1F);
 STATIC_ASSERT(offsetof(ScLevelControlState, musicTriggerId) == 0x20);
 STATIC_ASSERT(offsetof(ScLevelControlState, ambientMusicTriggerId) == 0x21);
 STATIC_ASSERT(offsetof(ScLevelControlState, statusFlags) == 0x22);
 
 static const u16 sScLevelControlTotemTreeSequence[] = {
-    GAMEBIT_SC_TotemTreeHit1,
-    GAMEBIT_SC_TotemTreeHit2,
-    GAMEBIT_SC_TotemTreeHit3,
+    GAMEBIT_SC_LevelControlTotemCombo1,
+    GAMEBIT_SC_LevelControlTotemCombo2,
+    GAMEBIT_SC_LevelControlTotemCombo3,
 };
 
 static void sc_levelcontrol_applyAnimEventState(GameObject* obj, enum ScLevelControlAnimState animEventState);
@@ -131,10 +127,10 @@ void sc_levelcontrol_setAnimEventState(GameObject* obj, enum ScLevelControlAnimS
 }
 
 static void sc_levelcontrol_resetTotemPoles(void) {
-    mainSetBits(GAMEBIT_SC_TotemPoleFrontLit, 0);
-    mainSetBits(GAMEBIT_SC_TotemPoleLeftLit, 0);
-    mainSetBits(GAMEBIT_SC_TotemPoleRightLit, 0);
-    mainSetBits(GAMEBIT_SC_TotemPoleRearLit, 0);
+    mainSetBits(GAMEBIT_LV_Totem1_Activated, 0);
+    mainSetBits(GAMEBIT_LV_Totem2_Activated, 0);
+    mainSetBits(GAMEBIT_LV_Totem3_Activated, 0);
+    mainSetBits(GAMEBIT_LV_Totem4_Activated, 0);
 }
 
 static void sc_levelcontrol_loadEnvironmentEffects(int immediately) {
@@ -164,13 +160,13 @@ static void sc_levelcontrol_finishTimedChallenge(GameObject* obj) {
         return;
     }
 
-    mainSetBits(0x60F, 1);
+    mainSetBits(GAMEBIT_SC_TotemCircleRelated060F, 1);
     if (!isGameTimerDisabled()) {
         return;
     }
 
-    if (mainGetBit(0x7A) != 0) {
-        mainSetBits(0x85, 1);
+    if (mainGetBit(GAMEBIT_SC_TestPhaseOver007A) != 0) {
+        mainSetBits(GAMEBIT_SC_HitAnimTarget0085, 1);
     }
     state->exitTimer = 120.0f;
     state->animEventState = SC_LEVEL_CONTROL_ANIM_STATE_IDLE;
@@ -196,7 +192,7 @@ static void sc_levelcontrol_updateTotemTreeSequence(ScLevelControlState* state) 
     }
 
     if (state->totemComboIndex >= ARRAY_COUNT(sScLevelControlTotemTreeSequence)) {
-        mainSetBits(GAMEBIT_SC_TotemTreeSequenceComplete, 1);
+        mainSetBits(GAMEBIT_SC_LevelControlTotemComboComplete, 1);
         state->totemComboIndex = 0;
     }
 }
@@ -221,7 +217,7 @@ static int sc_levelcontrol_processAnimEventsCallback(GameObject* obj, int unused
         }
     }
     state->animEventFlags |= SC_LEVEL_CONTROL_ANIM_EVENTS_PROCESSED;
-    mainSetBits(0x60F, 0);
+    mainSetBits(GAMEBIT_SC_TotemCircleRelated060F, 0);
     sc_levelcontrol_finishTimedChallenge(obj);
     return 0;
 }
@@ -239,18 +235,18 @@ static void sc_levelcontrol_applyAnimEventState(GameObject* obj, enum ScLevelCon
         state->animEventState = SC_LEVEL_CONTROL_ANIM_STATE_IDLE;
         break;
     case SC_LEVEL_CONTROL_ANIM_STATE_TIMED_CHALLENGE:
-        mainSetBits(0x2B8, 1);
-        mainSetBits(0x4BD, 0);
-        mainSetBits(0x85, 0);
-        gameTimerInit(SC_LEVEL_CONTROL_TIMER, 0x96);
+        mainSetBits(GAMEBIT_SC_StaffLeversEnabled, 1);
+        mainSetBits(GAMEBIT_SC_StaffLeversDisabled, 0);
+        mainSetBits(GAMEBIT_SC_HitAnimTarget0085, 0);
+        gameTimerInit(GAME_TIMER_COUNT_DOWN | GAME_TIMER_LOOP_SOUND | GAME_TIMER_END_SOUND | GAME_TIMER_DISPLAY, 0x96);
         Music_Trigger(MUSICTRIG_CRF_Suspense, 1);
-        timerSetToCountUp();
+        gameTimerResume();
         break;
     case SC_LEVEL_CONTROL_ANIM_STATE_START_TREX_CHALLENGE:
-        gameTimerInit(SC_LEVEL_CONTROL_TIMER, 0x3C);
+        gameTimerInit(GAME_TIMER_COUNT_DOWN | GAME_TIMER_LOOP_SOUND | GAME_TIMER_END_SOUND | GAME_TIMER_DISPLAY, 0x3C);
         state->animEventState = SC_LEVEL_CONTROL_ANIM_STATE_IDLE;
         Music_Trigger(MUSICTRIG_trex_chase, 1);
-        timerSetToCountUp();
+        gameTimerResume();
         break;
     case SC_LEVEL_CONTROL_ANIM_STATE_FINISH_TIMED_CHALLENGE:
         Music_Trigger(MUSICTRIG_CRF_Suspense, 0);
@@ -312,7 +308,7 @@ static void sc_levelcontrol_update(GameObject* obj) {
             ->setObjGroupStatus(SC_LEVEL_CONTROL_MAP_SWAPCIRCLE, SC_LEVEL_CONTROL_OBJECT_GROUP_CHALLENGE_GATE, 1);
         state->statusFlags |= SC_LEVEL_CONTROL_CHALLENGE_GATE_GROUP_ENABLED;
     }
-    if (state->playerMapCell != SC_LEVEL_CONTROL_MAP_SWAPCIRCLE) {
+    if (state->playerMapId != SC_LEVEL_CONTROL_MAP_SWAPCIRCLE) {
         if (coordsToMapCell(player->anim.localPosX, player->anim.localPosZ) == SC_LEVEL_CONTROL_MAP_SWAPCIRCLE) {
             u8 mapAct = (*gMapEventInterface)->getMapAct(SC_LEVEL_CONTROL_MAP_SWAPCIRCLE);
             Obj_GetPlayerObject();
@@ -345,11 +341,11 @@ static void sc_levelcontrol_update(GameObject* obj) {
         if (state->fadeTimer <= 0.0f) {
             state->fadeTimer = 0.0f;
             state->exitTimer = 0.0f;
-            mainSetBits(0x2B8, 0);
-            mainSetBits(0x4BD, 1);
+            mainSetBits(GAMEBIT_SC_StaffLeversEnabled, 0);
+            mainSetBits(GAMEBIT_SC_StaffLeversDisabled, 1);
             sc_levelcontrol_resetTotemPoles();
-            mainSetBits(0x63E, 1);
-            mainSetBits(0x7CF, 1);
+            mainSetBits(GAMEBIT_SC_TotemRunCompleted, 1);
+            mainSetBits(GAMEBIT_SC_TotemRunRelated07CF, 1);
         }
     } else if (state->exitTimer && (player->objectFlags & OBJECT_OBJFLAG_PARENT_SLACK) == 0) {
         if (state->exitTimer == 120.0f) {
@@ -357,15 +353,15 @@ static void sc_levelcontrol_update(GameObject* obj) {
         }
         state->exitTimer -= timeDelta;
         if (state->exitTimer <= 0.0f) {
-            mainSetBits(0x640, 1);
+            mainSetBits(GAMEBIT_SC_TimedRunExited, 1);
             state->exitTimer = 0.0f;
-            mainSetBits(0x2B8, 0);
-            mainSetBits(0x4BD, 1);
+            mainSetBits(GAMEBIT_SC_StaffLeversEnabled, 0);
+            mainSetBits(GAMEBIT_SC_StaffLeversDisabled, 1);
             sc_levelcontrol_resetTotemPoles();
         }
     }
-    state->playerMapCell = coordsToMapCell(player->anim.localPosX, player->anim.localPosZ);
-    if (mainGetBit(0xCDC) != 0) {
+    state->playerMapId = coordsToMapCell(player->anim.localPosX, player->anim.localPosZ);
+    if (mainGetBit(GAMEBIT_SC_HelpTextEnabled) != 0) {
         if (state->helpTextTimer > 0.0f) {
             gameTextShow(SC_LEVEL_CONTROL_HELP_TEXT);
             state->helpTextTimer -= timeDelta;
@@ -408,26 +404,26 @@ static void sc_levelcontrol_update(GameObject* obj) {
     sc_levelcontrol_updateTotemTreeSequence(state);
     if ((state->animEventFlags & SC_LEVEL_CONTROL_ANIM_EVENTS_PROCESSED) != 0) {
         state->animEventFlags &= ~SC_LEVEL_CONTROL_ANIM_EVENTS_PROCESSED;
-        mainSetBits(0x60F, 1);
-        if (mainGetBit(0x7A) == 0) {
-            if (mainGetBit(0x627) != 0 && mainGetBit(0x63E) != 0) {
+        mainSetBits(GAMEBIT_SC_TotemCircleRelated060F, 1);
+        if (mainGetBit(GAMEBIT_SC_TestPhaseOver007A) == 0) {
+            if (mainGetBit(GAMEBIT_LV_ChiefTestDone0627) != 0 && mainGetBit(GAMEBIT_SC_TotemRunCompleted) != 0) {
                 mainSetBits(GAMEBIT_LV_DoneTests, 1);
             }
         } else if (mainGetBit(GAMEBIT_LV_DoneTests) != 0) {
-            mainSetBits(0x85, 1);
+            mainSetBits(GAMEBIT_SC_HitAnimTarget0085, 1);
         }
     }
     if (state->animEventState == SC_LEVEL_CONTROL_ANIM_STATE_IDLE) {
-        if (mainGetBit(0x60E) != 0) {
-            mainSetBits(0x60E, 0);
+        if (mainGetBit(GAMEBIT_SC_TotemRunRequest060E) != 0) {
+            mainSetBits(GAMEBIT_SC_TotemRunRequest060E, 0);
             timeListPromptOpen();
         }
     } else if (state->animEventState == SC_LEVEL_CONTROL_ANIM_STATE_TIMED_CHALLENGE) {
-        if (mainGetBit(0x60E) != 0) {
-            mainSetBits(0x60E, 0);
+        if (mainGetBit(GAMEBIT_SC_TotemRunRequest060E) != 0) {
+            mainSetBits(GAMEBIT_SC_TotemRunRequest060E, 0);
             gameTimerStop();
-            if (mainGetBit(0x7A) != 0) {
-                mainSetBits(0x85, 1);
+            if (mainGetBit(GAMEBIT_SC_TestPhaseOver007A) != 0) {
+                mainSetBits(GAMEBIT_SC_HitAnimTarget0085, 1);
             }
             state->exitTimer = 120.0f;
             (*gScreenTransitionInterface)->start(SC_LEVEL_CONTROL_BLACK_TRANSITION, SCREEN_TRANSITION_BLACK);
@@ -436,24 +432,24 @@ static void sc_levelcontrol_update(GameObject* obj) {
         }
     }
     if (mainGetBit(GAMEBIT_ITEM_LVBlock2_Used) != 0) {
-        mainSetBits(0x612, 1);
-        mainSetBits(0x90b, 1);
-        mainSetBits(0x87, 1);
+        mainSetBits(GAMEBIT_SC_LVBlock2Related0612, 1);
+        mainSetBits(GAMEBIT_SC_LVBlock2Related090B, 1);
+        mainSetBits(GAMEBIT_SC_LVBlock2Related0087, 1);
     }
     if (mainGetBit(GAMEBIT_ITEM_LVBlock3_Used) != 0) {
-        mainSetBits(0x2C6, 1);
-        mainSetBits(0x2CE, 1);
-        mainSetBits(0xBDC, 1);
+        mainSetBits(GAMEBIT_SC_LVBlock3Related02C6, 1);
+        mainSetBits(GAMEBIT_SC_LVBlock3Related02CE, 1);
+        mainSetBits(GAMEBIT_SC_LVBlock3Related0BDC, 1);
     }
     if (mainGetBit(GAMEBIT_ITEM_LVBlock1_Used) != 0) {
-        mainSetBits(0xBDF, 1);
-        mainSetBits(0xBE1, 1);
-        mainSetBits(0xBE3, 1);
+        mainSetBits(GAMEBIT_SC_LVBlock1Related0BDF, 1);
+        mainSetBits(GAMEBIT_SC_LVBlock1Related0BE1, 1);
+        mainSetBits(GAMEBIT_SC_LVBlock1Related0BE3, 1);
     }
     sc_levelcontrol_finishTimedChallenge(obj);
-    if (mainGetBit(0x4D0) == 0) {
+    if (mainGetBit(GAMEBIT_SC_CaptureWarpDone) == 0) {
         if (mainGetBit(GAMEBIT_LV_CapturedByLightFoot) != 0) {
-            mainSetBits(0x4D0, 1);
+            mainSetBits(GAMEBIT_SC_CaptureWarpDone, 1);
             (*gMapEventInterface)
                 ->setObjGroupStatus(SC_LEVEL_CONTROL_MAP_SWAPCIRCLE, SC_LEVEL_CONTROL_OBJECT_GROUP_CAPTURED, 1);
             warpToMap(0x50, 0);
@@ -480,10 +476,10 @@ static void sc_levelcontrol_update(GameObject* obj) {
             Music_Trigger(MUSICTRIG_fox_arwing, 1);
         }
     }
-    GameBitLatch_Update(&state->musicLatches, 1, -1, -1, 0xE1E, MUSICTRIG_Teleport);
+    GameBitLatch_Update(&state->musicLatches, 1, -1, -1, GAMEBIT_WarpActive0E1E, MUSICTRIG_Teleport);
     GameBitLatch_Update(&state->musicLatches, 2, -1, -1, GAMEBIT_SHRINE_MUSIC_LOCK, MUSICTRIG_PU3_Adventure_c4);
     if ((state->animEventFlags & SC_LEVEL_CONTROL_TIMER_PROMPT_PENDING) != 0) {
-        mainSetBits(0x60E, 1);
+        mainSetBits(GAMEBIT_SC_TotemRunRequest060E, 1);
         state->animEventFlags &= ~SC_LEVEL_CONTROL_TIMER_PROMPT_PENDING;
     }
 }
@@ -492,20 +488,20 @@ static void sc_levelcontrol_init(GameObject* obj) {
     ScLevelControlState* state = obj->extra;
 
     state->statusFlags &= ~SC_LEVEL_CONTROL_CHALLENGE_GATE_GROUP_ENABLED;
-    state->playerMapCell = 0xFF;
+    state->playerMapId = 0xFF;
     state->animEventState = SC_LEVEL_CONTROL_ANIM_STATE_IDLE;
     obj->animEventCallback = sc_levelcontrol_processAnimEventsCallback;
-    mainSetBits(0x60F, 1);
-    mainSetBits(0x2B8, 0);
-    mainSetBits(0x4BD, 1);
+    mainSetBits(GAMEBIT_SC_TotemCircleRelated060F, 1);
+    mainSetBits(GAMEBIT_SC_StaffLeversEnabled, 0);
+    mainSetBits(GAMEBIT_SC_StaffLeversDisabled, 1);
     sc_levelcontrol_resetTotemPoles();
     state->helpTextTimer = 300.0f;
     state->fogNear = -1200.0f;
     state->fogNearTarget = -1200.0f;
     state->fogNearStep = -0.35f;
     enableHeavyFog(50.0f + state->fogNear, state->fogNear, 1000.0f, 0.1f, 0.0005f, 0);
-    if (mainGetBit(0x7A) != 0) {
-        mainSetBits(0x85, 1);
+    if (mainGetBit(GAMEBIT_SC_TestPhaseOver007A) != 0) {
+        mainSetBits(GAMEBIT_SC_HitAnimTarget0085, 1);
     }
     unlockLevel(mapGetDirIdx(SC_LEVEL_CONTROL_MAP_SWAPCIRCLE), 0, 0);
     if (getSaveGameLoadStatus() != 0) {

@@ -1,5 +1,5 @@
 #include "main/dll/waterfx.h"
-#include "main/dll/baddie_state.h"
+#include "main/dll/obj_collision_state.h"
 #include "main/dll/ppcwgpipe_struct.h"
 #include "dolphin/gx/GXBump.h"
 #include "dolphin/gx/GXCull.h"
@@ -27,18 +27,18 @@
 #include "dolphin/os/OSCache.h"
 #include "track/intersect_depth_state.h"
 
-u8* gWaterfxRippleVtx;
-u8* gWaterfxRippleVtxDesc;
-u8* gWaterfxWakeVtx;
-u8* gWaterfxWakeVtxDesc;
+LightmapVertex* gWaterfxRippleVertices;
+LightmapTriangle* gWaterfxRippleTriangles;
+LightmapVertex* gWaterfxWakeVertices;
+LightmapTriangle* gWaterfxWakeTriangles;
 int gWaterfxRippleCount;
-u8* gWaterfxRipplePool;
+WaterCircularRipple* gWaterfxRipplePool;
 int gWaterfxSplashCount;
-u8* gWaterfxSplashPool;
+WaterSplashBurst* gWaterfxSplashPool;
 int gWaterfxWakeCount;
-u8* gWaterfxWakePool;
+WaterMovementRipple* gWaterfxWakePool;
 int gWaterfxDropCount;
-u8* gWaterfxDropPool;
+WaterSplashDrop* gWaterfxDropPool;
 Texture* gWaterfxRippleTexture;
 Texture* gWaterfxSplashTexture0;
 Texture* gWaterfxSplashTexture1;
@@ -46,44 +46,40 @@ Texture* gWaterfxWakeTexture;
 f32 gWaterfxRippleScale;
 void* gWaterfxSplashDisplayList;
 u16 gWaterfxSplashDisplayListSize;
-void* gWaterfxSplashPosArray;
-void* gWaterfxSplashTexCoordArray;
+Vec* gWaterfxSplashPosArray;
+f32 (*gWaterfxSplashTexCoordArray)[2];
 u8 gWaterfxPendingImpactPositionValid;
 
 f32 gWaterfxPendingImpactPosition[4];
 
-
-#define WATERFX_POOL_SIZE    30
-#define WATERFX_MAX_SPLASHES 10
 
 #define WATERFX_TEXTURE_RIPPLE  0x56  /* gWaterfxRippleTexture */
 #define WATERFX_TEXTURE_SPLASH0 0xc2a /* gWaterfxSplashTexture0 */
 #define WATERFX_TEXTURE_SPLASH1 0xc2c /* gWaterfxSplashTexture1 */
 #define WATERFX_TEXTURE_WAKE    0xc2d /* gWaterfxWakeTexture */
 
-
-#define WATERFX_PHASE_START             0.100000024f
-#define WATERFX_BAND_OFFSET_SCALE       0.9f
-#define WATERFX_RIPPLE_FADE_RATE        0.5f
-#define WATERFX_ONE                     1.0f
-#define WATERFX_FADE_CURVE_SCALE        4.0f
-#define WATERFX_BAND_LIMIT_BASE         0.05f
-#define WATERFX_BAND_COUNT              7.0f
-#define WATERFX_SPLASH_SIZE_SCALE       2.0f
-#define WATERFX_ZERO                    0.0f
-#define WATERFX_ALPHA_MAX               255.0f
-#define WATERFX_PI                      3.142f
-#define WATERFX_RING_SEGMENT_MAX        15.0f
-#define WATERFX_DEFAULT_SCALE           0.01f
-#define WATERFX_SPLASH_VELOCITY_SCALE   3.0f
-#define WATERFX_SPLASH_LIFETIME_SCALE   16.0f
-#define WATERFX_RIPPLE_GROW_SPEED       0.001f
-#define WATERFX_WAKE_GROW_SPEED         0.004f
-#define WATERFX_DROP_GRAVITY            -0.05f
-#define WATERFX_DROP_DAMPING            0.97f
-#define WATERFX_DROP_RIPPLE_SCALE       0.005f
-#define WATERFX_SHALLOW_DEPTH           10.0f
-#define WATERFX_SPLASH_SPEED_THRESHOLD  0.25f
+#define WATERFX_PHASE_START            0.100000024f
+#define WATERFX_BAND_OFFSET_SCALE      0.9f
+#define WATERFX_RIPPLE_FADE_RATE       0.5f
+#define WATERFX_ONE                    1.0f
+#define WATERFX_FADE_CURVE_SCALE       4.0f
+#define WATERFX_BAND_LIMIT_BASE        0.05f
+#define WATERFX_BAND_COUNT             7.0f
+#define WATERFX_SPLASH_SIZE_SCALE      2.0f
+#define WATERFX_ZERO                   0.0f
+#define WATERFX_ALPHA_MAX              255.0f
+#define WATERFX_PI                     3.142f
+#define WATERFX_RING_SEGMENT_MAX       15.0f
+#define WATERFX_DEFAULT_SCALE          0.01f
+#define WATERFX_SPLASH_VELOCITY_SCALE  3.0f
+#define WATERFX_SPLASH_LIFETIME_SCALE  16.0f
+#define WATERFX_RIPPLE_GROW_SPEED      0.001f
+#define WATERFX_WAKE_GROW_SPEED        0.004f
+#define WATERFX_DROP_GRAVITY           -0.05f
+#define WATERFX_DROP_DAMPING           0.97f
+#define WATERFX_DROP_RIPPLE_SCALE      0.005f
+#define WATERFX_SHALLOW_DEPTH          10.0f
+#define WATERFX_SPLASH_SPEED_THRESHOLD 0.25f
 
 static void waterfx_setupSplashDropPointRender(void) {
     GXColor col;
@@ -145,48 +141,43 @@ static f32 waterfxBandEnvelope(f32 frac, f32 life, f32* phaseOut, f32* alphaOut)
  * For each of the 8 bands it builds a model-view matrix (scaled by the burst
  * radius, bulged outward and lifted by a parabolic 'fade' arc, translated to
  * the impact point and multiplied by the camera view), loads it as a posmtx,
- * and writes that band's per-vertex alpha into the color array (s->vtxColors).
+ * and writes that band's per-vertex alpha into the color array (s->bandColors).
  * The completed geometry is drawn twice (front then back cull) via the shared
  * display list.
  */
-void waterfx_drawSplashBurst(WaterParticle* s)
-{
+void waterfx_drawSplashBurst(WaterSplashBurst* s) {
     Mtx mtxD;
     Mtx scale;
     Mtx mtxB;
     Mtx mtxC;
-    int mtxIdx;
     u8* colorOut;
     int i;
 
     PSMTXScale(scale, s->size, s->size, s->size);
     i = 0;
-    mtxIdx = 0;
-    colorOut = s->vtxColors;
-    for (; i < 8; i++)
-    {
+    for (; i < 8; i++) {
         f32 bandPhase;
-        f32 ph;
-        f32 life = s->life;
         f32 dd;
         f32 lim;
         f32 sc;
         f32 fade;
         f32 alpha;
+        struct {
+            f32 life;
+            f32 phase;
+        } band;
+        band.life = s->life;
         bandPhase = WATERFX_PHASE_START + WATERFX_BAND_OFFSET_SCALE * ((f32)i / WATERFX_BAND_COUNT);
-        ph = bandPhase * life;
-        dd = ph - 0.5f;
+        band.phase = bandPhase * band.life;
+        dd = band.phase - 0.5f;
         fade = -(WATERFX_FADE_CURVE_SCALE * (dd * dd) - 1.0f);
         lim = WATERFX_BAND_LIMIT_BASE + WATERFX_BAND_OFFSET_SCALE * ((f32)i / WATERFX_BAND_COUNT);
-        if (life < lim)
-        {
+        if (band.life < lim) {
             alpha = 1.0f;
+        } else {
+            alpha = (1.0f - band.life) / (1.0f - lim);
         }
-        else
-        {
-            alpha = (1.0f - life) / (1.0f - lim);
-        }
-        sc = 2.0f * ph + 1.0f;
+        sc = 2.0f * band.phase + 1.0f;
         PSMTXScale(mtxB, sc, 1.0f, sc);
         PSMTXTrans(mtxC, 0.0f, 2.0f * fade, 0.0f);
         PSMTXConcat(mtxC, mtxB, mtxD);
@@ -194,16 +185,15 @@ void waterfx_drawSplashBurst(WaterParticle* s)
         PSMTXTrans(mtxC, s->x - playerMapOffsetX, s->y, s->z - playerMapOffsetZ);
         PSMTXConcat(mtxC, mtxD, mtxD);
         PSMTXConcat((MtxPtr)Camera_GetViewMatrix(), mtxD, mtxD);
-        GXLoadPosMtxImm(mtxD, mtxIdx);
+        GXLoadPosMtxImm(mtxD, i * 3);
+        colorOut = (u8*)&s->bandColors[i];
         colorOut[0] = 0;
         colorOut[1] = 0;
         colorOut[2] = 0;
         colorOut[3] = (u8)(int)(WATERFX_ALPHA_MAX * alpha);
-        mtxIdx += 3;
-        colorOut += 4;
     }
-    DCStoreRange(s->vtxColors, 32);
-    GXSetArray(GX_VA_CLR0, s->vtxColors, sizeof(s->vtxColors), 4, false);
+    DCStoreRange(s->bandColors, 32);
+    GXSetArray(GX_VA_CLR0, s->bandColors, sizeof(s->bandColors), 4, false);
     GXSetCullMode(GX_CULL_FRONT);
     GXCallDisplayList(gWaterfxSplashDisplayList, gWaterfxSplashDisplayListSize);
     GXSetCullMode(GX_CULL_BACK);
@@ -212,12 +202,11 @@ void waterfx_drawSplashBurst(WaterParticle* s)
 
 static void waterfx_buildSplashDisplayList(void) {
     int m;
-    f32* pos;
+    Vec* pos;
     int i;
     int j;
     int k;
     void* dl;
-    u8 a[1];
 
     GXSetMisc(GX_MT_XF_FLUSH, 0);
     gWaterfxSplashPosArray = mmAlloc(192, 0, 0);
@@ -228,17 +217,17 @@ static void waterfx_buildSplashDisplayList(void) {
                 f32 ang;
                 f32 sv;
                 f32 cv;
-                pos = (f32*)((u8*)gWaterfxSplashPosArray + j * 12);
+                pos = &gWaterfxSplashPosArray[j];
                 ang = WATERFX_PI * (f32)(j * 2) / WATERFX_RING_SEGMENT_MAX;
                 sv = mathCosfPrecise(ang);
                 cv = mathSinfPrecise(ang);
-                pos[0] = sv;
-                pos[1] = WATERFX_ZERO;
-                pos[2] = cv;
+                pos->x = sv;
+                pos->y = WATERFX_ZERO;
+                pos->z = cv;
             }
             {
                 int idx = i * 16 + j;
-                f32* tex = (f32*)((u8*)gWaterfxSplashTexCoordArray + idx * 8);
+                f32* tex = gWaterfxSplashTexCoordArray[idx];
                 tex[0] = j / WATERFX_RING_SEGMENT_MAX;
                 tex[1] = i / WATERFX_BAND_COUNT;
             }
@@ -251,18 +240,16 @@ static void waterfx_buildSplashDisplayList(void) {
     DCInvalidateRange(dl, 2880);
     GXBeginDisplayList(gWaterfxSplashDisplayList, 2880);
     GXResetWriteGatherPipe();
-    a[0] = 0;
     for (k = 0; k < 15; k++) {
         GXBegin(GX_TRIANGLESTRIP, GX_VTXFMT2, 16);
         for (m = 7; m >= 0; m--) {
-            a[0] = m * 3;
-            GXPosition1x8(a[0]);
-            GXTexCoord1x8(a[0]);
+            GXPosition1x8(m * 3);
+            GXTexCoord1x8(m * 3);
             GXPosition1x16(k);
             GXColor1x16(m);
             GXTexCoord1x16(m * 16 + k);
-            GXPosition1x8(a[0]);
-            GXTexCoord1x8(a[0]);
+            GXPosition1x8(m * 3);
+            GXTexCoord1x8(m * 3);
             GXPosition1x16((k + 1) % 16);
             GXColor1x16(m);
             GXTexCoord1x16(m * 16 + (k + 1) % 16);
@@ -272,11 +259,9 @@ static void waterfx_buildSplashDisplayList(void) {
     GXSetMisc(GX_MT_XF_FLUSH, 8);
 }
 
-int waterfx_consumePendingImpactNearPoint(f32* vec, f32 dist)
-{
+int waterfx_consumePendingImpactNearPoint(f32* vec, f32 dist) {
     if (gWaterfxPendingImpactPositionValid != 0 &&
-        PSVECSquareDistance((Vec*)vec, (Vec*)gWaterfxPendingImpactPosition) < dist * dist)
-    {
+        PSVECSquareDistance((Vec*)vec, (Vec*)gWaterfxPendingImpactPosition) < dist * dist) {
         gWaterfxPendingImpactPositionValid = 0;
         return 1;
     }
@@ -284,206 +269,172 @@ int waterfx_consumePendingImpactNearPoint(f32* vec, f32 dist)
     return 0;
 }
 
-void waterfx_spawnRipple(f32 x, f32 y, f32 z, s16 rotParam, f32 w, int intensity)
-{
+void waterfx_spawnCircularRipple(f32 x, f32 y, f32 z, s16 yaw, f32 unknown0C, int intensity) {
     int i = 0;
-    WaterEntry7* p = (WaterEntry7*)gWaterfxRipplePool;
-    WaterVtx* q;
-    WaterEntry7* e;
+    WaterCircularRipple* p = gWaterfxRipplePool;
+    LightmapVertex* q;
     int j;
-    while (i < WATERFX_POOL_SIZE && p->active != 0)
-    {
+    while (i < WATERFX_POOL_SIZE && p->alpha != 0) {
         p++;
         i++;
     }
-    if (i >= WATERFX_POOL_SIZE)
-    {
+    if (i >= WATERFX_POOL_SIZE) {
         return;
     }
     j = i * 4;
-    q = &((WaterVtx*)gWaterfxRippleVtx)[j];
+    q = &gWaterfxRippleVertices[j];
     q->x = -300;
     q->y = 0;
     q->z = 300;
     q->a = 0xff;
-    q->u = 0;
-    q->v = 0;
-    q = &((WaterVtx*)gWaterfxRippleVtx)[j + 1];
+    q->s = 0;
+    q->t = 0;
+    q = &gWaterfxRippleVertices[j + 1];
     q->x = -300;
     q->y = 0;
     q->z = -300;
     q->a = 0xff;
-    q->u = 0;
-    q->v = 0x7f;
-    q = &((WaterVtx*)gWaterfxRippleVtx)[j + 2];
+    q->s = 0;
+    q->t = 0x7f;
+    q = &gWaterfxRippleVertices[j + 2];
     q->x = 300;
     q->y = 0;
     q->z = -300;
     q->a = 0xff;
-    q->u = 0x7f;
-    q->v = 0x7f;
-    q = &((WaterVtx*)gWaterfxRippleVtx)[j + 3];
+    q->s = 0x7f;
+    q->t = 0x7f;
+    q = &gWaterfxRippleVertices[j + 3];
     q->x = 300;
     q->y = 0;
     q->z = 300;
     q->a = 0xff;
-    q->u = 0x7f;
-    q->v = 0;
-    e = (WaterEntry7*)gWaterfxRipplePool;
-    e[i].w = w;
-    e = (WaterEntry7*)gWaterfxRipplePool;
-    e[i].active = 0xff;
-    e = (WaterEntry7*)gWaterfxRipplePool;
-    e[i].x = x;
-    e = (WaterEntry7*)gWaterfxRipplePool;
-    e[i].y = y;
-    e = (WaterEntry7*)gWaterfxRipplePool;
-    e[i].z = z;
-    e = (WaterEntry7*)gWaterfxRipplePool;
-    e[i].rot = rotParam;
-    e = (WaterEntry7*)gWaterfxRipplePool;
-    e[i].scale = gWaterfxRippleScale;
-    e = (WaterEntry7*)gWaterfxRipplePool;
-    e[i].fadeRate = WATERFX_RIPPLE_FADE_RATE * intensity;
+    q->s = 0x7f;
+    q->t = 0;
+    gWaterfxRipplePool[i].unknown0C = unknown0C;
+    gWaterfxRipplePool[i].alpha = 0xff;
+    gWaterfxRipplePool[i].x = x;
+    gWaterfxRipplePool[i].y = y;
+    gWaterfxRipplePool[i].z = z;
+    gWaterfxRipplePool[i].yaw = yaw;
+    gWaterfxRipplePool[i].scale = gWaterfxRippleScale;
+    gWaterfxRipplePool[i].fadeRate = WATERFX_RIPPLE_FADE_RATE * intensity;
     gWaterfxRippleCount++;
 }
 
-void waterfx_setRippleScale(int flag, f32 val)
-{
-    if (flag != 0)
-    {
+void waterfx_setRippleScale(int flag, f32 val) {
+    if (flag != 0) {
         val = WATERFX_DEFAULT_SCALE;
     }
     gWaterfxRippleScale = val;
 }
 
-void waterfx_spawnSimpleRipple(f32 x, f32 y, f32 z, s16 id, f32 w)
-{
+void waterfx_spawnMovementRipple(f32 x, f32 y, f32 z, s16 yaw, f32 unknown0C) {
     int i = 0;
-    WaterEntry* p = (WaterEntry*)gWaterfxWakePool;
-    WaterVtx* q;
-    WaterEntry* entry;
+    WaterMovementRipple* p = gWaterfxWakePool;
+    LightmapVertex* q;
+    WaterMovementRipple* entry;
     int j;
-    while (i < WATERFX_POOL_SIZE && p->active != 0)
-    {
+    while (i < WATERFX_POOL_SIZE && p->alpha != 0) {
         p++;
         i++;
     }
-    if (i >= WATERFX_POOL_SIZE)
-    {
+    if (i >= WATERFX_POOL_SIZE) {
         return;
     }
     j = i * 4;
-    q = &((WaterVtx*)gWaterfxWakeVtx)[j];
+    q = &gWaterfxWakeVertices[j];
     q[0].x = -200;
     q[0].y = 0;
     q[0].z = 400;
     q[0].a = 0xff;
-    q[0].u = 0;
-    q[0].v = 0;
+    q[0].s = 0;
+    q[0].t = 0;
     q[1].x = -200;
     q[1].y = 0;
     q[1].z = -200;
     q[1].a = 0xff;
-    q[1].u = 0;
-    q[1].v = 0x80;
+    q[1].s = 0;
+    q[1].t = 0x80;
     q[2].x = 200;
     q[2].y = 0;
     q[2].z = -200;
     q[2].a = 0xff;
-    q[2].u = 0x80;
-    q[2].v = 0x80;
+    q[2].s = 0x80;
+    q[2].t = 0x80;
     q[3].x = 200;
     q[3].y = 0;
     q[3].z = 400;
     q[3].a = 0xff;
-    q[3].u = 0x80;
-    q[3].v = 0;
-    entry = (WaterEntry*)gWaterfxWakePool + i;
+    q[3].s = 0x80;
+    q[3].t = 0;
+    entry = gWaterfxWakePool + i;
     entry->x = x;
     entry->y = y;
     entry->z = z;
-    entry->w = w;
+    entry->unknown0C = unknown0C;
     entry->scale = WATERFX_DEFAULT_SCALE;
-    entry->active = 0xff;
-    entry->rot = id;
-    entry->f18 = 0;
+    entry->alpha = 0xff;
+    entry->yaw = yaw;
+    entry->hidden = 0;
     gWaterfxWakeCount++;
 }
 
-
-void waterfx_spawnSplashBurst(void* obj, f32 a, f32 b, f32 c, f32 d)
-{
-    WaterParticle* p;
+void waterfx_spawnSplashBurst(GameObject* obj, f32 x, f32 y, f32 z, f32 size) {
+    WaterSplashBurst* base;
     int i;
-    WaterParticle* base;
-    WaterParticle* slot;
+    WaterSplashBurst* slot;
     int rnd;
-    if (WATERFX_ZERO == d)
-    {
-        d = WATERFX_SPLASH_VELOCITY_SCALE;
+    if (WATERFX_ZERO == size) {
+        size = WATERFX_SPLASH_VELOCITY_SCALE;
     }
     i = 0;
-    base = (WaterParticle*)gWaterfxSplashPool;
-    p = base;
-    while (i < WATERFX_MAX_SPLASHES && (p->dropCount != 0 || p->life < 1.0f))
-    {
-        p++;
+    base = gWaterfxSplashPool;
+    while (i < WATERFX_MAX_SPLASHES && (base[i].dropCount != 0 || base[i].life < 1.0f)) {
         i++;
     }
-    if (i >= WATERFX_MAX_SPLASHES)
-    {
+    if (i >= WATERFX_MAX_SPLASHES) {
         return;
     }
     slot = &base[i];
-    slot->x = a;
-    slot->y = b;
-    slot->z = c;
+    slot->x = x;
+    slot->y = y;
+    slot->z = z;
     gWaterfxSplashCount++;
-    slot->size = d;
+    slot->size = size;
     rnd = randomGetRange((int)slot->size, (int)(WATERFX_SPLASH_SIZE_SCALE * slot->size));
-    slot->dropCount = waterfx_spawnSplashDrops(&((WaterParticle*)gWaterfxSplashPool)[i], i, rnd, slot->size);
+    slot->dropCount = waterfx_spawnSplashDrops(&gWaterfxSplashPool[i], i, rnd, slot->size);
     slot->life = WATERFX_ZERO;
     slot->lifeSpeed = 1.0f / (WATERFX_SPLASH_LIFETIME_SCALE * sqrtf(slot->size));
 }
 
-int waterfx_spawnSplashDrops(WaterParticle* src, int idx, int count, f32 v)
-{
+int waterfx_spawnSplashDrops(WaterSplashBurst* src, int idx, int count, f32 v) {
     int cur;
     f32 scale;
-    WaterDrop* p;
-    WaterDrop* base;
-    WaterDrop* slot;
+    WaterSplashDrop* base;
+    WaterSplashDrop* slot;
     int j;
     int i;
     cur = gWaterfxDropCount;
-    if (count + cur > WATERFX_POOL_SIZE)
-    {
+    if (count + cur > WATERFX_POOL_SIZE) {
         count = WATERFX_POOL_SIZE - cur;
     }
-    if (count != 0)
-    {
+    if (count != 0) {
         i = 0;
         scale = WATERFX_RIPPLE_GROW_SPEED * v;
-        for (; i < count; i++)
-        {
+        for (; i < count; i++) {
             j = 0;
-            base = (WaterDrop*)gWaterfxDropPool;
-            p = base;
-            while (j < WATERFX_POOL_SIZE && p->parentIdx != -1)
-            {
-                p++;
+            base = gWaterfxDropPool;
+            while (j < WATERFX_POOL_SIZE && base[j].parentIdx != -1) {
                 j++;
             }
-            if (j < WATERFX_POOL_SIZE)
-            {
+            if (j < WATERFX_POOL_SIZE) {
                 slot = &base[j];
                 slot->vx = randomGetRange(-250, 250);
-                slot->vx = slot->vx * scale;
+                slot->vx *= scale;
                 slot->vz = randomGetRange(-250, 250);
-                slot->vz = slot->vz * scale;
+                slot->vz *= scale;
                 slot->vy = randomGetRange(200, 300);
-                slot->vy = slot->vy * scale;
+                slot->vy *= scale;
                 slot->parentIdx = idx;
                 slot->x = src->x;
                 slot->y = src->y;
@@ -495,50 +446,39 @@ int waterfx_spawnSplashDrops(WaterParticle* src, int idx, int count, f32 v)
     return count;
 }
 
-void waterfx_render(int obj, int renderParam)
-{
-    int poolOffset;
-    int descriptorOffset;
-    WaterEntry7* e;
-    WaterParticle* s;
-    WaterDrop* d;
-    WaterEntry* g;
-    int i;
-    int vertexOffset;
-    int j;
-    f32 thr;
-    MatrixTransform dp;
-    if (gWaterfxRippleCount != 0 || gWaterfxWakeCount != 0 || gWaterfxSplashCount != 0 ||
-        gWaterfxDropCount != 0)
-    {
+void waterfx_render(int unusedDisplayList, int unusedMatrixList) {
+    int triangleIndex;
+    int rippleIndex;
+    void* particle;
+    int index;
+    f32 lifeLimit;
+    MatrixTransform transform;
+    if (gWaterfxRippleCount != 0 || gWaterfxWakeCount != 0 || gWaterfxSplashCount != 0 || gWaterfxDropCount != 0) {
         GXSetCullMode(GX_CULL_NONE);
-        if (gWaterfxRippleCount != 0)
-        {
+        if (gWaterfxRippleCount != 0) {
             setupReflectionBumpDistortTev(gWaterfxRippleTexture);
         }
-        for (i = 0, poolOffset = 0; i < WATERFX_POOL_SIZE; poolOffset += 0x1c, i++)
-        {
-            e = (WaterEntry7*)(gWaterfxRipplePool + poolOffset);
-            if (e->active != 0)
-            {
-                setTextColor((void*)(uintptr_t)obj, 0xff, 0xff, 0xff, (u8)e->active);
-                dp.x = e->x;
-                dp.y = e->y;
-                dp.z = e->z;
-                dp.scale = e->scale;
-                dp.rotX = e->rot;
-                dp.rotZ = 0;
-                dp.rotY = 0;
-                Camera_LoadModelViewMatrix(obj, renderParam, &dp, 1.0f, WATERFX_ZERO,
-                                           NULL);
+        for (rippleIndex = 0; rippleIndex < WATERFX_POOL_SIZE; rippleIndex++) {
+            particle = &gWaterfxRipplePool[rippleIndex];
+            if (((WaterCircularRipple*)particle)->alpha != 0) {
+                setTextColor((void*)(uintptr_t)unusedDisplayList, 0xff, 0xff, 0xff,
+                             (u8)((WaterCircularRipple*)particle)->alpha);
+                transform.x = ((WaterCircularRipple*)particle)->x;
+                transform.y = ((WaterCircularRipple*)particle)->y;
+                transform.z = ((WaterCircularRipple*)particle)->z;
+                transform.scale = ((WaterCircularRipple*)particle)->scale;
+                transform.rotX = ((WaterCircularRipple*)particle)->yaw;
+                transform.rotZ = 0;
+                transform.rotY = 0;
+                Camera_LoadModelViewMatrix(unusedDisplayList, unusedMatrixList, &transform, 1.0f, WATERFX_ZERO, NULL);
                 loadReflectionTexMtxs();
-                lightmapDrawTriangleList(gWaterfxRippleVtx + i * 0x40,
-                                  gWaterfxRippleVtxDesc + i * 0x20, 2);
+                triangleIndex = rippleIndex * 2;
+                lightmapDrawTriangleList(&gWaterfxRippleVertices[triangleIndex * 2],
+                                         (u8*)&gWaterfxRippleTriangles[triangleIndex], 2);
             }
         }
-        j = 0;
-        if (gWaterfxSplashCount != 0)
-        {
+        index = 0;
+        if (gWaterfxSplashCount != 0) {
             setupWaterReflectionTev(gWaterfxSplashTexture0, gWaterfxSplashTexture1);
             GXSetArray(GX_VA_POS, gWaterfxSplashPosArray, 192, 0xc, true);
             GXSetArray(GX_VA_TEX0, gWaterfxSplashTexCoordArray, 1024, 8, true);
@@ -549,113 +489,92 @@ void waterfx_render(int obj, int renderParam)
             GXSetVtxDesc(GX_VA_CLR0, GX_INDEX16);
             GXSetVtxDesc(GX_VA_TEX0, GX_INDEX16);
         }
-        for (poolOffset = 0, thr = 1.0f; j < WATERFX_MAX_SPLASHES; poolOffset += 0x3c, j++)
-        {
-            s = (WaterParticle*)(gWaterfxSplashPool + poolOffset);
-            if (s->life < thr)
-            {
-                waterfx_drawSplashBurst(s);
+        for (lifeLimit = 1.0f; index < WATERFX_MAX_SPLASHES; index++) {
+            particle = &gWaterfxSplashPool[index];
+            if (((WaterSplashBurst*)particle)->life < lifeLimit) {
+                waterfx_drawSplashBurst((WaterSplashBurst*)particle);
             }
         }
-        if (gWaterfxDropCount != 0)
-        {
+        if (gWaterfxDropCount != 0) {
             waterfx_setupSplashDropPointRender();
         }
-        for (i = 0, poolOffset = 0; i < WATERFX_POOL_SIZE; poolOffset += 0x1c, i++)
-        {
-            d = (WaterDrop*)(gWaterfxDropPool + poolOffset);
-            if (d->parentIdx != -1)
-            {
+        for (index = 0; index < WATERFX_POOL_SIZE; index++) {
+            particle = &gWaterfxDropPool[index];
+            if (((WaterSplashDrop*)particle)->parentIdx != -1) {
                 f32 vx, vy, vz;
                 GXBegin(GX_POINTS, GX_VTXFMT2, 1);
-                vz = d->z - playerMapOffsetZ;
-                vy = d->y;
-                vx = d->x - playerMapOffsetX;
+                vz = ((WaterSplashDrop*)particle)->z - playerMapOffsetZ;
+                vy = ((WaterSplashDrop*)particle)->y;
+                vx = ((WaterSplashDrop*)particle)->x - playerMapOffsetX;
                 GXPosition3f32(vx, vy, vz);
             }
         }
-        if (gWaterfxWakeCount != 0)
-        {
+        if (gWaterfxWakeCount != 0) {
             setupReflectionDistortTev(gWaterfxWakeTexture);
         }
-        for (poolOffset = 0, j = 0, descriptorOffset = 0, vertexOffset = 0;
-             j < WATERFX_POOL_SIZE;
-             j++, descriptorOffset += 0x20, poolOffset += 0x1c, vertexOffset += 0x40)
-        {
-            g = (WaterEntry*)(gWaterfxWakePool + poolOffset);
-            if (g->active != 0 && g->f18 == 0)
-            {
-                setTextColor((void*)(uintptr_t)obj, 0xff, 0xff, 0xff, (u8)g->active);
-                dp.x = g->x;
-                dp.y = g->y;
-                dp.z = g->z;
-                dp.scale = g->scale;
-                dp.rotX = g->rot;
-                dp.rotZ = 0;
-                dp.rotY = 0;
-                Camera_LoadModelViewMatrix(obj, renderParam, &dp, 1.0f, WATERFX_ZERO,
-                                           NULL);
+        for (index = 0; index < WATERFX_POOL_SIZE; index++) {
+            particle = &gWaterfxWakePool[index];
+            if (((WaterMovementRipple*)particle)->alpha != 0 && ((WaterMovementRipple*)particle)->hidden == 0) {
+                setTextColor((void*)(uintptr_t)unusedDisplayList, 0xff, 0xff, 0xff,
+                             (u8)((WaterMovementRipple*)particle)->alpha);
+                transform.x = ((WaterMovementRipple*)particle)->x;
+                transform.y = ((WaterMovementRipple*)particle)->y;
+                transform.z = ((WaterMovementRipple*)particle)->z;
+                transform.scale = ((WaterMovementRipple*)particle)->scale;
+                transform.rotX = ((WaterMovementRipple*)particle)->yaw;
+                transform.rotZ = 0;
+                transform.rotY = 0;
+                Camera_LoadModelViewMatrix(unusedDisplayList, unusedMatrixList, &transform, 1.0f, WATERFX_ZERO, NULL);
                 loadReflectionTexMtxs();
-                lightmapDrawTriangleList(gWaterfxWakeVtx + vertexOffset,
-                                  gWaterfxWakeVtxDesc + descriptorOffset, 2);
+                triangleIndex = index * 2;
+                lightmapDrawTriangleList(&gWaterfxWakeVertices[triangleIndex * 2],
+                                         (u8*)&gWaterfxWakeTriangles[triangleIndex], 2);
             }
         }
         Rcp_ResetRenderState();
     }
 }
 
-void waterfx_run(int frames)
-{
+void waterfx_run(int frames) {
     int i;
-    for (i = 0; i < WATERFX_POOL_SIZE; i++)
-    {
-        WaterEntry7* e = &((WaterEntry7*)gWaterfxRipplePool)[i];
-        if (e->active != 0)
-        {
+    for (i = 0; i < WATERFX_POOL_SIZE; i++) {
+        WaterCircularRipple* e = &gWaterfxRipplePool[i];
+        if (e->alpha != 0) {
             e->scale += WATERFX_RIPPLE_GROW_SPEED * timeDelta;
-            e->active = (s16)(e->active - framesThisStep * e->fadeRate);
-            if (e->active < 0)
-            {
-                e->active = 0;
+            e->alpha = (s16)(e->alpha - framesThisStep * e->fadeRate);
+            if (e->alpha < 0) {
+                e->alpha = 0;
                 gWaterfxRippleCount--;
             }
         }
     }
-    for (i = 0; i < WATERFX_POOL_SIZE; i++)
-    {
-        WaterEntry* g = &((WaterEntry*)gWaterfxWakePool)[i];
-        if (g->active != 0)
-        {
+    for (i = 0; i < WATERFX_POOL_SIZE; i++) {
+        WaterMovementRipple* g = &gWaterfxWakePool[i];
+        if (g->alpha != 0) {
             g->scale += WATERFX_WAKE_GROW_SPEED * timeDelta;
-            g->active = (s16)(g->active - framesThisStep * 2);
-            if (g->active < 0)
-            {
-                g->active = 0;
+            g->alpha = (s16)(g->alpha - framesThisStep * 2);
+            if (g->alpha < 0) {
+                g->alpha = 0;
                 gWaterfxWakeCount--;
             }
         }
     }
     {
-        for (i = 0; i < WATERFX_MAX_SPLASHES; i++)
-        {
-            WaterParticle* s = &((WaterParticle*)gWaterfxSplashPool)[i];
-            if (s->life < 1.0f)
-            {
+        for (i = 0; i < WATERFX_MAX_SPLASHES; i++) {
+            WaterSplashBurst* s = &gWaterfxSplashPool[i];
+            if (s->life < 1.0f) {
                 s->life += s->lifeSpeed * timeDelta;
-                if (s->life >= 1.0f)
-                {
+                if (s->life >= 1.0f) {
                     gWaterfxSplashCount--;
                 }
             }
         }
     }
-    for (i = 0; i < WATERFX_POOL_SIZE; i++)
-    {
-        WaterParticle* wp;
-        WaterDrop* d = &((WaterDrop*)gWaterfxDropPool)[i];
-        if (d->parentIdx != -1)
-        {
-            wp = &((WaterParticle*)gWaterfxSplashPool)[d->parentIdx];
+    for (i = 0; i < WATERFX_POOL_SIZE; i++) {
+        WaterSplashBurst* wp;
+        WaterSplashDrop* d = &gWaterfxDropPool[i];
+        if (d->parentIdx != -1) {
+            wp = &gWaterfxSplashPool[d->parentIdx];
             d->vy += WATERFX_DROP_GRAVITY * timeDelta;
             d->vx *= WATERFX_DROP_DAMPING;
             d->vy *= WATERFX_DROP_DAMPING;
@@ -663,13 +582,12 @@ void waterfx_run(int frames)
             d->x += d->vx;
             d->y += d->vy;
             d->z += d->vz;
-            if (d->y < wp->y)
-            {
+            if (d->y < wp->y) {
                 wp->dropCount--;
                 d->parentIdx = -1;
                 gWaterfxDropCount--;
                 gWaterfxRippleScale = WATERFX_DROP_RIPPLE_SCALE;
-                waterfx_spawnRipple(d->x, wp->y, d->z, 0, WATERFX_ZERO, 8);
+                waterfx_spawnCircularRipple(d->x, wp->y, d->z, 0, WATERFX_ZERO, 8);
             }
         }
     }
@@ -681,63 +599,56 @@ void waterfx_run(int frames)
  * shallow water when the object is moving fast enough, a splash burst), then
  * records that impact for waterfx_consumePendingImpactNearPoint to query.
  *
- * The object's anim.rotX is the ripple rotation and its anim.localPosY the
- * water-plane height; the actor's BaddieState.waterDepth is added to it to
- * reach the impact height. impactPositions is one vec3 per limb.
+ * Ripple height is the object's local Y plus the collision query's water
+ * depth. impactPositions contains one world-space vec3 per limb.
  */
-void waterfx_spawnImpactSurface(u8* objHeader, u16 limbMask, f32* impactPositions, f32 waterDepth, f32 speed)
-{
-    f32* pos = impactPositions;
-    while (limbMask != 0)
-    {
-        if (limbMask & 1)
-        {
-            f32 px = pos[0];
-            f32 pz = pos[2];
-            if (waterDepth < WATERFX_SHALLOW_DEPTH)
-            {
-                if (speed > WATERFX_SPLASH_SPEED_THRESHOLD)
-                {
-                    waterfx_spawnSplashBurst(objHeader, px, ((GameObject*)objHeader)->anim.localPosY + waterDepth, pz,
-                                             WATERFX_ZERO);
+void waterfx_spawnImpactSurface(GameObject* obj, u16 limbMask, Vec* impactPositions, ObjCollisionState* collision,
+                                f32 speed) {
+    ObjCollisionState* surf = collision;
+    Vec* pos = impactPositions;
+    while (limbMask != 0) {
+        if (limbMask & 1) {
+            f32 px = pos->x;
+            f32 pz = pos->z;
+            if (surf->resultWaterDepth < WATERFX_SHALLOW_DEPTH) {
+                if (speed > WATERFX_SPLASH_SPEED_THRESHOLD) {
+                    waterfx_spawnSplashBurst(obj, px, obj->anim.localPosY + surf->resultWaterDepth, pz, WATERFX_ZERO);
                 }
             }
             gWaterfxRippleScale = WATERFX_DEFAULT_SCALE;
-            waterfx_spawnRipple(px, ((GameObject*)objHeader)->anim.localPosY + waterDepth, pz, ((GameObject*)objHeader)->anim.rotX,
-                                WATERFX_ZERO, 4);
+            waterfx_spawnCircularRipple(px, obj->anim.localPosY + surf->resultWaterDepth, pz, obj->anim.rotX,
+                                        WATERFX_ZERO, 4);
             gWaterfxPendingImpactPosition[0] = px;
-            gWaterfxPendingImpactPosition[1] = ((GameObject*)objHeader)->anim.localPosY + waterDepth;
+            gWaterfxPendingImpactPosition[1] = obj->anim.localPosY + surf->resultWaterDepth;
             gWaterfxPendingImpactPosition[2] = pz;
             gWaterfxPendingImpactPositionValid = 1;
         }
         limbMask >>= 1;
-        pos += 3;
+        pos++;
     }
 }
 
-void waterfx_onMapSetup(void)
-{
+void waterfx_onMapSetup(void) {
     int i;
-    WaterVtxDesc* vd;
+    LightmapTriangle* vd;
     {
-        vd = (WaterVtxDesc*)gWaterfxRippleVtxDesc;
-        for (i = 0; i < WATERFX_POOL_SIZE; i++)
-        {
-            WaterEntry7* e;
-            vd[0].b1 = 3;
-            vd[0].b2 = 1;
-            vd[0].b3 = 0;
-            vd[1].b1 = 3;
-            vd[1].b2 = 2;
-            vd[1].b3 = 1;
+        vd = gWaterfxRippleTriangles;
+        for (i = 0; i < WATERFX_POOL_SIZE; i++) {
+            WaterCircularRipple* e;
+            vd[0].vertexIndices[0] = 3;
+            vd[0].vertexIndices[1] = 1;
+            vd[0].vertexIndices[2] = 0;
+            vd[1].vertexIndices[0] = 3;
+            vd[1].vertexIndices[1] = 2;
+            vd[1].vertexIndices[2] = 1;
             vd += 2;
-            e = &((WaterEntry7*)gWaterfxRipplePool)[i];
+            e = &gWaterfxRipplePool[i];
             e->x = 0.0f;
             e->y = 0.0f;
             e->z = 0.0f;
-            e->w = 0.0f;
+            e->unknown0C = 0.0f;
             e->scale = 0.01f;
-            e->active = 0;
+            e->alpha = 0;
         }
     }
     {
@@ -745,9 +656,8 @@ void waterfx_onMapSetup(void)
         f32 initPos;
         initPos = WATERFX_ZERO;
         initThreshold = 1.0f;
-        for (i = 0; i < WATERFX_MAX_SPLASHES; i++)
-        {
-            WaterParticle* s = &((WaterParticle*)gWaterfxSplashPool)[i];
+        for (i = 0; i < WATERFX_MAX_SPLASHES; i++) {
+            WaterSplashBurst* s = &gWaterfxSplashPool[i];
             s->x = initPos;
             s->y = initPos;
             s->z = initPos;
@@ -758,34 +668,32 @@ void waterfx_onMapSetup(void)
     {
         f32 initScale;
         f32 initPos;
-        vd = (WaterVtxDesc*)gWaterfxWakeVtxDesc;
+        vd = gWaterfxWakeTriangles;
         initPos = WATERFX_ZERO;
         initScale = WATERFX_DEFAULT_SCALE;
-        for (i = 0; i < WATERFX_POOL_SIZE; i++)
-        {
-            WaterEntry* g;
-            vd[0].b1 = 3;
-            vd[0].b2 = 1;
-            vd[0].b3 = 0;
-            vd[1].b1 = 3;
-            vd[1].b2 = 2;
-            vd[1].b3 = 1;
+        for (i = 0; i < WATERFX_POOL_SIZE; i++) {
+            WaterMovementRipple* g;
+            vd[0].vertexIndices[0] = 3;
+            vd[0].vertexIndices[1] = 1;
+            vd[0].vertexIndices[2] = 0;
+            vd[1].vertexIndices[0] = 3;
+            vd[1].vertexIndices[1] = 2;
+            vd[1].vertexIndices[2] = 1;
             vd += 2;
-            g = &((WaterEntry*)gWaterfxWakePool)[i];
+            g = &gWaterfxWakePool[i];
             g->x = initPos;
             g->y = initPos;
             g->z = initPos;
-            g->w = initPos;
+            g->unknown0C = initPos;
             g->scale = initScale;
-            g->active = 0;
-            g->rot = 0;
+            g->alpha = 0;
+            g->yaw = 0;
         }
     }
     {
         f32 initPos = WATERFX_ZERO;
-        for (i = 0; i < WATERFX_POOL_SIZE; i++)
-        {
-            WaterDrop* d = &((WaterDrop*)gWaterfxDropPool)[i];
+        for (i = 0; i < WATERFX_POOL_SIZE; i++) {
+            WaterSplashDrop* d = &gWaterfxDropPool[i];
             d->parentIdx = -1;
             d->vx = initPos;
             d->vy = initPos;
@@ -797,71 +705,63 @@ void waterfx_onMapSetup(void)
     }
 }
 
-void waterfx_release(void)
-{
-    if (gWaterfxRippleVtxDesc != NULL)
-    {
-        mm_free(gWaterfxRippleVtxDesc);
+void waterfx_release(void) {
+    if (gWaterfxRippleTriangles != NULL) {
+        mm_free(gWaterfxRippleTriangles);
     }
-    if (gWaterfxRippleTexture != NULL)
-    {
-        textureFree((Texture*)((u8*)gWaterfxRippleTexture));
+    if (gWaterfxRippleTexture != NULL) {
+        textureFree(gWaterfxRippleTexture);
         gWaterfxRippleTexture = NULL;
     }
-    if (gWaterfxSplashTexture0 != NULL)
-    {
-        textureFree((Texture*)((u8*)gWaterfxSplashTexture0));
+    if (gWaterfxSplashTexture0 != NULL) {
+        textureFree(gWaterfxSplashTexture0);
         gWaterfxSplashTexture0 = NULL;
     }
-    if (gWaterfxSplashTexture1 != NULL)
-    {
-        textureFree((Texture*)((u8*)gWaterfxSplashTexture1));
+    if (gWaterfxSplashTexture1 != NULL) {
+        textureFree(gWaterfxSplashTexture1);
         gWaterfxSplashTexture1 = NULL;
     }
-    if (gWaterfxWakeTexture != NULL)
-    {
-        textureFree((Texture*)((u8*)gWaterfxWakeTexture));
+    if (gWaterfxWakeTexture != NULL) {
+        textureFree(gWaterfxWakeTexture);
         gWaterfxWakeTexture = NULL;
     }
-    if (gWaterfxSplashDisplayList != NULL)
-    {
+    if (gWaterfxSplashDisplayList != NULL) {
         mm_free(gWaterfxSplashDisplayList);
         gWaterfxSplashDisplayList = NULL;
     }
-    if (gWaterfxSplashPosArray != NULL)
-    {
+    if (gWaterfxSplashPosArray != NULL) {
         mm_free(gWaterfxSplashPosArray);
         gWaterfxSplashPosArray = NULL;
     }
-    if (gWaterfxSplashTexCoordArray != NULL)
-    {
+    if (gWaterfxSplashTexCoordArray != NULL) {
         mm_free(gWaterfxSplashTexCoordArray);
         gWaterfxSplashTexCoordArray = NULL;
     }
 }
 
-void waterfx_initialise(void)
-{
-    u8* buf;
+void waterfx_initialise(void) {
+    u8* memory;
 
-    buf = mmAlloc(0x22b0, 0x13, 0);
-    if (buf == NULL)
-    {
+    memory = mmAlloc(sizeof(WaterfxStorage), 0x13, 0);
+    if (memory == NULL) {
         debugPrintf(sWaterfxDllAllocFailed);
         return;
     }
-    gWaterfxRippleVtxDesc = buf;
-    gWaterfxWakeVtxDesc = buf + 0x3c0;
+    gWaterfxRippleTriangles = (LightmapTriangle*)memory;
+    gWaterfxWakeTriangles = (LightmapTriangle*)(memory + sizeof(LightmapTriangle) * WATERFX_POOL_SIZE * 2);
     {
-        u8* p2 = buf + 0x780;
-        u8* p3;
-        gWaterfxRippleVtx = p2;
-        gWaterfxWakeVtx = p2 + 0x780;
-        p3 = p2 + 0xf00;
-        gWaterfxRipplePool = p3;
-        gWaterfxSplashPool = p3 + 0x348;
-        gWaterfxDropPool = p3 + 0x5a0;
-        gWaterfxWakePool = p3 + 0x8e8;
+        u8* vertices = memory + offsetof(WaterfxStorage, rippleVertices);
+        u8* particles;
+        gWaterfxRippleVertices = (LightmapVertex*)vertices;
+        gWaterfxWakeVertices = (LightmapVertex*)(vertices + sizeof(LightmapVertex) * WATERFX_POOL_SIZE * 4);
+        particles = vertices + sizeof(LightmapVertex) * WATERFX_POOL_SIZE * 8;
+        gWaterfxRipplePool = (WaterCircularRipple*)particles;
+        gWaterfxSplashPool = (WaterSplashBurst*)(particles + sizeof(WaterCircularRipple) * WATERFX_POOL_SIZE);
+        gWaterfxDropPool = (WaterSplashDrop*)(particles + sizeof(WaterCircularRipple) * WATERFX_POOL_SIZE +
+                                              sizeof(WaterSplashBurst) * WATERFX_MAX_SPLASHES);
+        gWaterfxWakePool = (WaterMovementRipple*)(particles + sizeof(WaterCircularRipple) * WATERFX_POOL_SIZE +
+                                                  sizeof(WaterSplashBurst) * WATERFX_MAX_SPLASHES +
+                                                  sizeof(WaterSplashDrop) * WATERFX_POOL_SIZE);
     }
     gWaterfxRippleCount = 0;
     gWaterfxSplashCount = 0;
@@ -875,27 +775,21 @@ void waterfx_initialise(void)
     waterfx_buildSplashDisplayList();
 }
 
-typedef struct WaterfxResourceDescriptor {
-    ResourceDescriptorHeader header;
-    WaterfxInterface interface;
-} WaterfxResourceDescriptor;
-
 RESOURCE_ACQUIRE_ADAPTER(gWaterfxResourceAcquireAdapter, waterfx_initialise)
 
-WaterfxResourceDescriptor waterfx_funcs = {
+WaterfxDescriptor gWaterfxDescriptor = {
+    {0, 0, 0},
+    0x000A0000,
+    gWaterfxResourceAcquireAdapter,
+    waterfx_release,
     {
-        {0x00000000, 0x00000000, 0x00000000, 0x000a0000},
-        gWaterfxResourceAcquireAdapter,
-        waterfx_release,
-    },
-    {
-        NULL,
+        0,
         waterfx_run,
         waterfx_spawnImpactSurface,
         waterfx_render,
         waterfx_spawnSplashBurst,
-        waterfx_spawnRipple,
-        waterfx_spawnSimpleRipple,
+        waterfx_spawnCircularRipple,
+        waterfx_spawnMovementRipple,
         waterfx_onMapSetup,
         waterfx_setRippleScale,
     },

@@ -53,11 +53,11 @@ void iceBall_handleSurfaceImpact(GameObject* obj) {
 
     if (sequenceId == 0x2cb) {
         for (particleIndex = 0; particleIndex < ICEBALL_PARTICLE_COUNT; particleIndex++) {
-            (*gPartfxInterface)->spawnObject((void*)obj, 834, NULL, 1, -1, NULL);
+            (*gPartfxInterface)->spawnEffect(obj, 834, NULL, 1, -1, NULL);
         }
     } else if (sequenceId == 100 || sequenceId == 0x30a) {
         for (particleIndex = 0; particleIndex < ICEBALL_PARTICLE_COUNT; particleIndex++) {
-            (*gPartfxInterface)->spawnObject((void*)obj, 836, NULL, 1, -1, NULL);
+            (*gPartfxInterface)->spawnEffect(obj, 836, NULL, 1, -1, NULL);
         }
     }
 
@@ -82,7 +82,7 @@ void iceBall_handleCharacterImpact(GameObject* obj) {
             }
         }
         for (particleIndex = 0; particleIndex < ICEBALL_PARTICLE_COUNT; particleIndex++) {
-            (*gPartfxInterface)->spawnObject((void*)obj, 832, NULL, 1, -1, NULL);
+            (*gPartfxInterface)->spawnEffect(obj, 832, NULL, 1, -1, NULL);
         }
     } else if (sequenceId == 100) {
         if (obj->ownerObj != NULL) {
@@ -92,7 +92,7 @@ void iceBall_handleCharacterImpact(GameObject* obj) {
             }
         }
         for (particleIndex = 0; particleIndex < ICEBALL_PARTICLE_COUNT; particleIndex++) {
-            (*gPartfxInterface)->spawnObject((void*)obj, 835, NULL, 1, -1, NULL);
+            (*gPartfxInterface)->spawnEffect(obj, 835, NULL, 1, -1, NULL);
         }
     } else if (sequenceId == 0x30a) {
         if (obj->ownerObj != NULL) {
@@ -102,7 +102,7 @@ void iceBall_handleCharacterImpact(GameObject* obj) {
             }
         }
         for (particleIndex = 0; particleIndex < ICEBALL_PARTICLE_COUNT; particleIndex++) {
-            (*gPartfxInterface)->spawnObject((void*)obj, 835, NULL, 1, -1, NULL);
+            (*gPartfxInterface)->spawnEffect(obj, 835, NULL, 1, -1, NULL);
         }
     }
 }
@@ -139,7 +139,7 @@ void IceBall_update(GameObject* obj) {
     objAddress = obj;
     objAddress->userData1 = (s32)((f32)objAddress->userData1 - timeDelta);
     if (objAddress->userData1 < 0) {
-        Obj_FreeObject((GameObject*)objAddress);
+        Obj_FreeObject(objAddress);
         return;
     }
     if (objAddress->anim.alpha == 0) {
@@ -150,22 +150,21 @@ void IceBall_update(GameObject* obj) {
     objAddress->anim.rotX += ICEBALL_SPIN_STEP;
     objAddress->anim.rotZ += ICEBALL_SPIN_STEP;
     objAddress->anim.rotY += ICEBALL_SPIN_STEP;
-    objMove((GameObject*)objAddress, objAddress->anim.velocityX * timeDelta,
-            objAddress->anim.velocityY * timeDelta,
+    objMove(objAddress, objAddress->anim.velocityX * timeDelta, objAddress->anim.velocityY * timeDelta,
             objAddress->anim.velocityZ * timeDelta);
     ObjHits_SetHitVolumeSlot((ObjAnimComponent*)objAddress, ICEBALL_HIT_VOLUME_SLOT, 1, 0);
     ObjHitbox_SetSphereRadius((ObjAnimComponent*)objAddress, ICEBALL_HIT_RADIUS);
-    ObjHits_EnableObject((GameObject*)objAddress);
+    ObjHits_EnableObject(objAddress);
     if (((ObjHitsPriorityState*)objAddress->anim.hitReactState)->lastHitObject != 0 &&
         (((ObjHitsPriorityState*)objAddress->anim.hitReactState)->lastHitObject == (uintptr_t)Obj_GetPlayerObject() ||
          ((ObjHitsPriorityState*)objAddress->anim.hitReactState)->lastHitObject == (uintptr_t)getTrickyObject())) {
-        iceBall_handleCharacterImpact((GameObject*)objAddress);
+        iceBall_handleCharacterImpact(objAddress);
         objAddress->anim.alpha = 0;
         objAddress->userData1 = ICEBALL_IMPACT_FRAMES;
         ((ObjHitsPriorityState*)objAddress->anim.hitReactState)->flags &=
             ~OBJHITS_PRIORITY_STATE_ENABLED;
     } else if (((ObjHitsPriorityState*)objAddress->anim.hitReactState)->contactFlags != 0) {
-        iceBall_handleSurfaceImpact((GameObject*)objAddress);
+        iceBall_handleSurfaceImpact(objAddress);
         objAddress->anim.alpha = 0;
         objAddress->userData1 = ICEBALL_IMPACT_FRAMES;
         ((ObjHitsPriorityState*)objAddress->anim.hitReactState)->flags &=

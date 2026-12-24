@@ -62,7 +62,7 @@ extern f32 gDIMbosstonsilFightTimer;
 
 int DIMbosstonsil_updateHitReaction(GameObject* obj, GroundBaddieState* state, int unused) {
     if (state->baddie.moveJustStartedA != 0) {
-        (*gPlayerInterface)->setState(obj, state, 1);
+        (*gPlayerInterface)->setState(obj, &state->baddie, 1);
     }
     if (state->baddie.moveDone != 0) {
         return 1;
@@ -73,7 +73,7 @@ int DIMbosstonsil_updateHitReaction(GameObject* obj, GroundBaddieState* state, i
 int DIMbosstonsil_enableHitReaction(GameObject* obj, GroundBaddieState* state) {
     if (state->baddie.moveJustStartedB != 0) {
         state->baddie.moveJustStartedA = 1;
-        (*gPlayerInterface)->setState(obj, state, 0);
+        (*gPlayerInterface)->setState(obj, &state->baddie, 0);
     }
     return 0;
 }
@@ -125,8 +125,8 @@ int DIMbosstonsil_startIdleHitReaction(GameObject* obj, GroundBaddieState* state
     state->baddie.moveSpeed = 0.01f;
     return 0;
 }
-const f32 gDIMbosstonsilThirty[1] = {30.0f};
-const f32 gDIMbosstonsilFifty[1] = {50.0f};
+const f32 gDIMbosstonsilThirty[] = {30.0f};
+const f32 gDIMbosstonsilFifty[] = {50.0f};
 
 void DIMbosstonsil_checkHit(GameObject* obj, GroundBaddieState* state) {
     GameObject* hitObj;
@@ -147,9 +147,9 @@ void DIMbosstonsil_checkHit(GameObject* obj, GroundBaddieState* state) {
             spawnPos[2] = playerMapOffsetZ + modelPos[modelPart][3];
         }
         (*gPartfxInterface)
-            ->spawnObject(obj, DIMBOSSTONSIL_HIT_EFFECT_ID, &spawnArgs, DIMBOSSTONSIL_HIT_FX_FLAGS, -1, NULL);
+            ->spawnEffect(obj, DIMBOSSTONSIL_HIT_EFFECT_ID, &spawnArgs, DIMBOSSTONSIL_HIT_FX_FLAGS, -1, NULL);
         (*gPartfxInterface)
-            ->spawnObject(obj, DIMBOSSTONSIL_HIT_EFFECT_ALT_ID, &spawnArgs, DIMBOSSTONSIL_HIT_FX_FLAGS, -1, NULL);
+            ->spawnEffect(obj, DIMBOSSTONSIL_HIT_EFFECT_ALT_ID, &spawnArgs, DIMBOSSTONSIL_HIT_FX_FLAGS, -1, NULL);
         objDoHitParticleFx(obj, 0.028f, &spawnArgs, 3, 0);
         Sfx_PlayFromObject(obj, DIMBOSSTONSIL_PRIMARY_HIT_SFX);
         doRumble(16.0f);
@@ -171,7 +171,7 @@ void DIMbosstonsil_checkHit(GameObject* obj, GroundBaddieState* state) {
             } else {
                 gDIMbosstonsilRouteDelayTimer = 0.0f;
             }
-            (*gPlayerInterface)->setState(obj, state, 1);
+            (*gPlayerInterface)->setState(obj, &state->baddie, 1);
             state->baddie.substate = 1;
             ObjMsg_SendToObject(hitObj, DIMBOSSTONSIL_ADVANCE_MSG, obj, 0);
         }
@@ -205,13 +205,13 @@ void dimBossTonsil_newState_hitFightMain(GameObject* obj, ObjSeqState* animUpdat
                           0, 0);
 
     if (gDIMbosstonsilFightTimer != 0.0f) {
-        gDIMbosstonsilFightTimer = gDIMbosstonsilFightTimer - timeDelta;
+        gDIMbosstonsilFightTimer -= timeDelta;
         timer = gDIMbosstonsilFightTimer / 8.0f;
         if (gDIMbosstonsilFightTimer <= 1.0f) {
             gDIMbosstonsilFightTimer = 0.0f;
             updateState->baddie.hasTarget = 0;
             ((ObjHitsPriorityState*)obj->anim.hitReactState)->flags &= ~OBJHITS_PRIORITY_STATE_ENABLED;
-            obj->anim.resetHitboxFlags = obj->anim.resetHitboxFlags | INTERACT_FLAG_DISABLED;
+            obj->anim.resetHitboxFlags |= INTERACT_FLAG_DISABLED;
             mainSetBits(DIMBOSS_GAMEBIT_ICICLE_DEFEATED, 0);
             if (gDIMbosstonsilRoutePhase >= DIMBOSSTONSIL_ROUTE_HIGH_THRESHOLD) {
                 mainSetBits(DIMBOSSTONSIL_GAMEBIT_ROUTE_HIGH, 1);
@@ -231,20 +231,20 @@ void dimBossTonsil_newState_hitFightMain(GameObject* obj, ObjSeqState* animUpdat
         if (timer < gDIMbosstonsilThirty[0]) {
             timer = gDIMbosstonsilThirty[0];
         }
-        gDIMbosstonsilNextRumbleTime = gDIMbosstonsilNextRumbleTime + timer;
+        gDIMbosstonsilNextRumbleTime += timer;
         doRumble(8.0f);
     }
 
-    gDIMbosstonsilRumbleElapsed = gDIMbosstonsilRumbleElapsed + timeDelta;
+    gDIMbosstonsilRumbleElapsed += timeDelta;
     DIMbosstonsil_checkHit(obj, updateState);
 
     if (gDIMbosstonsilRouteDelayTimer != 0.0f) {
-        gDIMbosstonsilRouteDelayTimer = gDIMbosstonsilRouteDelayTimer - timeDelta;
+        gDIMbosstonsilRouteDelayTimer -= timeDelta;
         if (gDIMbosstonsilRouteDelayTimer <= 0.0f) {
             gDIMbosstonsilRouteDelayTimer = 0.0f;
             updateState->baddie.hasTarget = 0;
             ((ObjHitsPriorityState*)obj->anim.hitReactState)->flags &= ~OBJHITS_PRIORITY_STATE_ENABLED;
-            obj->anim.resetHitboxFlags = obj->anim.resetHitboxFlags | INTERACT_FLAG_DISABLED;
+            obj->anim.resetHitboxFlags |= INTERACT_FLAG_DISABLED;
             mainSetBits(DIMBOSS_GAMEBIT_ICICLE_DEFEATED, 0);
             if (gDIMbosstonsilRoutePhase == DIMBOSSTONSIL_ROUTE_SPLIT_THRESHOLD) {
                 mainSetBits(DIMBOSSTONSIL_GAMEBIT_ROUTE_LOW, 1);
@@ -258,7 +258,8 @@ void dimBossTonsil_newState_hitFightMain(GameObject* obj, ObjSeqState* animUpdat
     obj->pendingParentObj = (void*)0;
 
     (*gPlayerInterface)
-        ->update(obj, updateState, timeDelta, timeDelta, &gDIMbosstonsilStateHandlers, &gDIMbosstonsilSubstateHandlers);
+        ->update(obj, &updateState->baddie, timeDelta, timeDelta, &gDIMbosstonsilStateHandlers,
+                 &gDIMbosstonsilSubstateHandlers);
 
     obj->pendingParentObj = state->savedPendingParentObj;
 }
@@ -300,7 +301,7 @@ int DIMbosstonsil_SeqFn(GameObject* obj, u32 unused, ObjSeqState* animUpdate) {
                 lightValue = 0;
                 gDIMbosstonsilLight->glowAlphaStep = 0;
             } else if (lightValue > 0xc) {
-                lightValue = lightValue + randomGetRange(-0xc, 0xc);
+                lightValue += randomGetRange(-0xc, 0xc);
                 if (lightValue > 0xff) {
                     lightValue = 0xff;
                     gDIMbosstonsilLight->glowAlphaStep = 0;
@@ -368,7 +369,8 @@ int DIMbosstonsil_SeqFn(GameObject* obj, u32 unused, ObjSeqState* animUpdate) {
             if (state->subMode == 1) {
                 state->baddie.substate = 0;
                 (*gPlayerInterface)
-                    ->update(obj, state, 1.0f, 1.0f, &gDIMbosstonsilStateHandlers, &gDIMbosstonsilSubstateHandlers);
+                    ->update(obj, &state->baddie, 1.0f, 1.0f, &gDIMbosstonsilStateHandlers,
+                             &gDIMbosstonsilSubstateHandlers);
                 animUpdate->movementState = 0;
             }
             break;
@@ -383,7 +385,7 @@ int DIMbosstonsil_SeqFn(GameObject* obj, u32 unused, ObjSeqState* animUpdate) {
         case 0:
         default:
             animUpdate->flags = -1;
-            animUpdate->flags &= ~0x40;
+            animUpdate->flags &= ~OBJSEQ_FLAG_TEXTURE_ANIM_TRACKS;
             break;
         }
     }
@@ -424,24 +426,18 @@ void DIMbosstonsil_free(GameObject* obj) {
 
 void DIMbosstonsil_render(GameObject* obj, u32 renderArg2, u32 renderArg3, u32 renderArg4, u32 renderArg5,
                           char visible) {
-    struct {
-        f32 x;
-        f32 y;
-        f32 z;
-    } pathPoint;
-    int spawnArgs[3];
-    f32* pathX;
+    PartFxSpawnParams pathPoint;
 
     if (visible != 0) {
         switch (obj->userData1) {
         case 0: {
             objRenderModelAndHitVolumes(obj, renderArg2, renderArg3, renderArg4, renderArg5, (double)1.0f);
 
-            ObjPath_GetPointWorldPosition(obj, 1, (pathX = &pathPoint.x), &pathPoint.y, &pathPoint.z, 0);
-            (*gPartfxInterface)->spawnObject(obj, DIMBOSSTONSIL_PARTFX, spawnArgs, 0x200001, -1, NULL);
+            ObjPath_GetPointWorldPosition(obj, 1, &pathPoint.x, &pathPoint.y, &pathPoint.z, 0);
+            (*gPartfxInterface)->spawnEffect(obj, DIMBOSSTONSIL_PARTFX, &pathPoint, 0x200001, -1, NULL);
 
-            ObjPath_GetPointWorldPosition(obj, 0, pathX, &pathPoint.y, &pathPoint.z, 0);
-            (*gPartfxInterface)->spawnObject(obj, DIMBOSSTONSIL_PARTFX, spawnArgs, 0x200001, -1, NULL);
+            ObjPath_GetPointWorldPosition(obj, 0, &pathPoint.x, &pathPoint.y, &pathPoint.z, 0);
+            (*gPartfxInterface)->spawnEffect(obj, DIMBOSSTONSIL_PARTFX, &pathPoint, 0x200001, -1, NULL);
 
             if (gDIMbosstonsilLight != NULL && gDIMbosstonsilLight->glowType != 0 &&
                 gDIMbosstonsilLight->enabled != 0) {
@@ -538,11 +534,11 @@ void DIMbosstonsil_init(GameObject* obj, u8* placementAddress, int isAltVariant)
     state = obj->extra;
     variant = 6;
     if (isAltVariant != 0) {
-        variant = variant | 1;
+        variant |= 1;
     }
     (*gBaddieControlInterface)->initGroundBaddie(obj, placementAddress, (u8*)state, 2, 2, 0x102, variant, 20.0f);
     obj->animEventCallback = DIMbosstonsil_SeqFn;
-    (*gPlayerInterface)->setState(obj, state, 0);
+    (*gPlayerInterface)->setState(obj, &state->baddie, 0);
     state->baddie.substate = 0;
     gDIMbosstonsilRoutePhase = mainGetBit(DIMBOSSTONSIL_HIT_GAMEBIT);
     if (gDIMbosstonsilRoutePhase < 3) {

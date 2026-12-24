@@ -1,5 +1,4 @@
-#include "dlls/object_descriptor.h"
-#include "main/dll/partfx_interface.h"
+#include "main/dll/dll_0018_boneparticleeffect.h"
 #include "main/shader.h"
 #include "sys/objects.h"
 #include "main/gamebits.h"
@@ -11,7 +10,6 @@
 #include "main/frame_timing.h"
 #include "main/lightmap.h"
 #include "main/lightmap_text_color.h"
-#include "main/dll/dll_0018_boneparticleeffect.h"
 #include "main/vecmath.h"
 #include "main/camera.h"
 #include "dolphin/gx/GXCull.h"
@@ -32,191 +30,208 @@ s32 gBoneParticleBufferFlip;
 
 #define BONE_PARTICLE_EFFECT_PARTFX       0x28c
 #define BONE_PARTICLE_EFFECT_BUFFER_COUNT 7
-#define BONE_PARTICLE_EFFECT_BUFFER_BYTES 0x140
-#define BONE_PARTICLE_EFFECT_SLOT_COUNT   20
+#define BONE_PARTICLE_EFFECT_VERTEX_COUNT 20
+#define BONE_PARTICLE_EFFECT_BUFFER_BYTES (BONE_PARTICLE_EFFECT_VERTEX_COUNT * sizeof(LightmapVertex))
 
-extern ParticleSlot gBoneParticleInitData[20];
-extern u8 lbl_80310128[744];
-extern f32 lbl_80310410[70];
-
-void* gBoneParticleEffectBuffers[8];
+LightmapVertex* gBoneParticleEffectBuffers[BONE_PARTICLE_EFFECT_BUFFER_COUNT];
 f32 gBoneParticleDriftVelocity[2] = {10.0f, 0.0f};
 
 /* the two bone-particle texture assets loaded at init (gBoneParticleTextureA/B) */
 #define BONE_PARTICLE_TEXTURE_A_ID 0x16b
 #define BONE_PARTICLE_TEXTURE_B_ID 0x201
 
-
-
-static void boneParticleEffect_resetDrift(void) {
-    gBoneParticleDrift = 0.0f;
-}
-
 void boneParticleEffect_func08_nop(void) {
 }
 
-f32 gBoneParticleConfigTable[108] = {
-    -1500.0f, 0.0f,     -1500.0f, -1500.0f, 0.0f,     1500.0f, 1500.0f, 0.0f,    1500.0f, 1500.0f,  0.0f,    -1500.0f,
-    -1500.0f, 0.0f,     -1500.0f, -1500.0f, 0.0f,     1500.0f, 1500.0f, 0.0f,    1500.0f, 1500.0f,  0.0f,    -1500.0f,
-    -1500.0f, 0.0f,     -1500.0f, -1500.0f, 0.0f,     1500.0f, 1500.0f, 0.0f,    1500.0f, 1500.0f,  0.0f,    -1500.0f,
-    0.0f,     -1500.0f, -1500.0f, 0.0f,     -1500.0f, 1500.0f, 0.0f,    1500.0f, 1500.0f, 0.0f,     1500.0f, -1500.0f,
-    0.0f,     -1500.0f, -1500.0f, 0.0f,     -1500.0f, 1500.0f, 0.0f,    1500.0f, 1500.0f, 0.0f,     1500.0f, -1500.0f,
-    0.0f,     -1500.0f, -1500.0f, 0.0f,     -1500.0f, 1500.0f, 0.0f,    1500.0f, 1500.0f, 0.0f,     1500.0f, -1500.0f,
-    -1500.0f, -1500.0f, 0.0f,     1500.0f,  -1500.0f, 0.0f,    1500.0f, 1500.0f, 0.0f,    -1500.0f, 1500.0f, 0.0f,
-    -1500.0f, -1500.0f, 0.0f,     1500.0f,  -1500.0f, 0.0f,    1500.0f, 1500.0f, 0.0f,    -1500.0f, 1500.0f, 0.0f,
-    -1500.0f, -1500.0f, 0.0f,     1500.0f,  -1500.0f, 0.0f,    1500.0f, 1500.0f, 0.0f,    -1500.0f, 1500.0f, 0.0f,
+static Vec3f gBoneParticleCornersXZ[12] = {
+    {-1500.0f, 0.0f, -1500.0f}, {-1500.0f, 0.0f, 1500.0f}, {1500.0f, 0.0f, 1500.0f}, {1500.0f, 0.0f, -1500.0f},
+    {-1500.0f, 0.0f, -1500.0f}, {-1500.0f, 0.0f, 1500.0f}, {1500.0f, 0.0f, 1500.0f}, {1500.0f, 0.0f, -1500.0f},
+    {-1500.0f, 0.0f, -1500.0f}, {-1500.0f, 0.0f, 1500.0f}, {1500.0f, 0.0f, 1500.0f}, {1500.0f, 0.0f, -1500.0f}};
+static Vec3f gBoneParticleCornersYZ[12] = {
+    {0.0f, -1500.0f, -1500.0f}, {0.0f, -1500.0f, 1500.0f}, {0.0f, 1500.0f, 1500.0f}, {0.0f, 1500.0f, -1500.0f},
+    {0.0f, -1500.0f, -1500.0f}, {0.0f, -1500.0f, 1500.0f}, {0.0f, 1500.0f, 1500.0f}, {0.0f, 1500.0f, -1500.0f},
+    {0.0f, -1500.0f, -1500.0f}, {0.0f, -1500.0f, 1500.0f}, {0.0f, 1500.0f, 1500.0f}, {0.0f, 1500.0f, -1500.0f}};
+static Vec3f gBoneParticleCornersXY[12] = {
+    {-1500.0f, -1500.0f, 0.0f}, {1500.0f, -1500.0f, 0.0f}, {1500.0f, 1500.0f, 0.0f}, {-1500.0f, 1500.0f, 0.0f},
+    {-1500.0f, -1500.0f, 0.0f}, {1500.0f, -1500.0f, 0.0f}, {1500.0f, 1500.0f, 0.0f}, {-1500.0f, 1500.0f, 0.0f},
+    {-1500.0f, -1500.0f, 0.0f}, {1500.0f, -1500.0f, 0.0f}, {1500.0f, 1500.0f, 0.0f}, {-1500.0f, 1500.0f, 0.0f}};
+static LightmapVertex gBoneParticleInitVertices[20] = {
+    {-500, -900, -500, 0, 0, 0, 255, 255, 255, 255},   {500, -900, -500, 0, 63, 0, 255, 255, 255, 255},
+    {500, -900, 500, 0, 127, 0, 255, 255, 255, 255},   {-500, -900, 500, 0, 191, 0, 255, 255, 255, 255},
+    {-500, -900, -500, 0, 0, 127, 255, 255, 255, 255}, {500, -900, -500, 0, 63, 127, 255, 255, 255, 255},
+    {500, -900, 500, 0, 127, 127, 255, 255, 255, 255}, {-500, -900, 500, 0, 191, 127, 255, 255, 255, 255},
+    {-500, -900, -500, 0, 0, 255, 255, 255, 255, 255}, {500, -900, -500, 0, 63, 255, 255, 255, 255, 255},
+    {500, -900, 500, 0, 127, 255, 255, 255, 255, 255}, {-500, -900, 500, 0, 191, 255, 255, 255, 255, 255},
+    {-500, -900, -500, 0, 0, 383, 255, 255, 255, 255}, {500, -900, -500, 0, 63, 383, 255, 255, 255, 255},
+    {500, -900, 500, 0, 127, 383, 255, 255, 255, 255}, {-500, -900, 500, 0, 191, 383, 255, 255, 255, 255},
+    {-500, -900, -500, 0, 0, 511, 255, 255, 255, 255}, {500, -900, -500, 0, 63, 511, 255, 255, 255, 255},
+    {500, -900, 500, 0, 127, 511, 255, 255, 255, 255}, {-500, -900, 500, 0, 191, 511, 255, 255, 255, 255},
 };
+/* The final ten records cap the five rings; update draws only the 32 side triangles. */
+static LightmapTriangle gBoneParticleTriangles[42] = {
+    {0, {0, 4, 5}, {{0, 0}, {0, 0}, {0, 0}}},    {0, {0, 5, 1}, {{0, 0}, {0, 0}, {0, 0}}},
+    {0, {1, 5, 6}, {{0, 0}, {0, 0}, {0, 0}}},    {0, {1, 6, 2}, {{0, 0}, {0, 0}, {0, 0}}},
+    {0, {2, 6, 7}, {{0, 0}, {0, 0}, {0, 0}}},    {0, {2, 7, 3}, {{0, 0}, {0, 0}, {0, 0}}},
+    {0, {3, 7, 4}, {{0, 0}, {0, 0}, {0, 0}}},    {0, {3, 4, 0}, {{0, 0}, {0, 0}, {0, 0}}},
+    {0, {4, 8, 9}, {{0, 0}, {0, 0}, {0, 0}}},    {0, {4, 9, 5}, {{0, 0}, {0, 0}, {0, 0}}},
+    {0, {5, 9, 10}, {{0, 0}, {0, 0}, {0, 0}}},   {0, {5, 10, 6}, {{0, 0}, {0, 0}, {0, 0}}},
+    {0, {6, 10, 11}, {{0, 0}, {0, 0}, {0, 0}}},  {0, {6, 11, 7}, {{0, 0}, {0, 0}, {0, 0}}},
+    {0, {7, 11, 8}, {{0, 0}, {0, 0}, {0, 0}}},   {0, {7, 8, 4}, {{0, 0}, {0, 0}, {0, 0}}},
+    {0, {8, 12, 13}, {{0, 0}, {0, 0}, {0, 0}}},  {0, {8, 13, 9}, {{0, 0}, {0, 0}, {0, 0}}},
+    {0, {9, 13, 14}, {{0, 0}, {0, 0}, {0, 0}}},  {0, {9, 14, 10}, {{0, 0}, {0, 0}, {0, 0}}},
+    {0, {10, 14, 15}, {{0, 0}, {0, 0}, {0, 0}}}, {0, {10, 15, 11}, {{0, 0}, {0, 0}, {0, 0}}},
+    {0, {11, 15, 12}, {{0, 0}, {0, 0}, {0, 0}}}, {0, {11, 12, 8}, {{0, 0}, {0, 0}, {0, 0}}},
+    {0, {12, 16, 17}, {{0, 0}, {0, 0}, {0, 0}}}, {0, {12, 17, 13}, {{0, 0}, {0, 0}, {0, 0}}},
+    {0, {13, 17, 18}, {{0, 0}, {0, 0}, {0, 0}}}, {0, {13, 18, 14}, {{0, 0}, {0, 0}, {0, 0}}},
+    {0, {14, 18, 19}, {{0, 0}, {0, 0}, {0, 0}}}, {0, {14, 19, 15}, {{0, 0}, {0, 0}, {0, 0}}},
+    {0, {15, 19, 16}, {{0, 0}, {0, 0}, {0, 0}}}, {0, {15, 16, 12}, {{0, 0}, {0, 0}, {0, 0}}},
+    {0, {0, 2, 1}, {{0, 0}, {0, 0}, {0, 0}}},    {0, {0, 2, 3}, {{0, 0}, {0, 0}, {0, 0}}},
+    {0, {4, 6, 5}, {{0, 0}, {0, 0}, {0, 0}}},    {0, {4, 6, 7}, {{0, 0}, {0, 0}, {0, 0}}},
+    {0, {8, 10, 9}, {{0, 0}, {0, 0}, {0, 0}}},   {0, {8, 10, 11}, {{0, 0}, {0, 0}, {0, 0}}},
+    {0, {12, 14, 13}, {{0, 0}, {0, 0}, {0, 0}}}, {0, {12, 14, 15}, {{0, 0}, {0, 0}, {0, 0}}},
+    {0, {16, 18, 17}, {{0, 0}, {0, 0}, {0, 0}}}, {0, {16, 18, 19}, {{0, 0}, {0, 0}, {0, 0}}}};
+static u8 gBoneParticleJointPlanes[34] = {1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 1, 1, 0,
+                                          0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1};
+static u8 gBoneParticleJointIds[7][5] = {{0, 1, 2, 3, 4},      {0, 5, 6, 7, 8},      {9, 10, 11, 13, 13},
+                                         {16, 17, 18, 19, 20}, {22, 23, 24, 25, 26}, {15, 29, 32, 15, 15},
+                                         {28, 28, 33, 0, 0}};
+static f32 gBoneParticleJointXYScales[35] = {0.94f,  0.66f,  0.493f, 0.568f, 0.518f, 0.5f,   0.463f, 0.618f, 0.518f,
+                                             0.45f,  0.638f, 0.842f, 0.6f,   0.413f, 0.9f,   0.862f, 0.518f, 0.585f,
+                                             0.285f, 0.465f, 0.375f, 0.75f,  0.54f,  0.615f, 0.15f,  0.458f, 0.397f,
+                                             0.75f,  0.937f, 0.945f, 0.75f,  0.75f,  0.862f, 0.947f, 0.75f};
+static f32 gBoneParticleJointZScales[35] = {0.75f,  1.0f,   0.772f, 0.967f, 0.967f, 1.13f,  0.712f, 1.037f, 0.757f,
+                                            0.45f,  0.178f, 0.463f, 0.6f,   0.413f, 0.9f,   0.862f, 0.518f, 0.585f,
+                                            0.555f, 0.465f, 0.375f, 0.75f,  0.54f,  0.615f, 0.51f,  0.458f, 0.397f,
+                                            0.75f,  0.488f, 0.945f, 0.75f,  0.75f,  0.862f, 0.558f, 0.75f};
+
+static inline void boneParticleScaleCorner(MatrixTransform* out, const Vec3f* corner, u32 jointId) {
+    f32 xyScale;
+    out->x = corner->x * (xyScale = gBoneParticleJointXYScales[jointId]);
+    out->y = corner->y * xyScale;
+    out->z = corner->z * gBoneParticleJointZScales[jointId];
+}
+
+static void boneParticleClearTranslation(MatrixTransform* transform) {
+    transform->x = 0.0f;
+    transform->y = 0.0f;
+    transform->z = 0.0f;
+}
 
 /* Per-bone particle vertex update + draw. */
-void boneParticleEffect_update(void* ctx, int renderParam, u8* obj) {
-    MatrixTransform vtx;
-    s16 j;
-    s16 k;
-    int row;
+void boneParticleEffect_update(void* ctx, int renderParam, GameObject* obj) {
+    MatrixTransform transform;
     ObjModel* model;
-    u32 id;
-    u32 cls;
-    u8* mtx;
-    GameObject* gobj = (GameObject*)obj;
-    const u8* effectDataBytes;
-    const f32* scaleA;
-    const f32* scaleB;
-    const f32* scaleC;
-    const u8* jointIdCursor;
-    void** updateBufferCursor;
-    void** drawBufferCursor;
+    s16 jointSlot;
+    s16 cornerIndex;
+    int vertexBase;
+    u32 jointId;
+    u32 plane;
+    MtxPtr jointMatrix;
     int bufferIndex;
     f32 jointPositionScale;
     f32 one;
-    f32 zero;
-    f32 dx;
-    f32 dy;
-    f32 dz;
+    f32 jointX;
+    f32 jointY;
+    f32 jointZ;
 
-    effectDataBytes = (const u8*)gBoneParticleConfigTable;
     if (mainGetBit(GAMEBIT_TRICKYCURVE_PLAYER_HIT) != 0) {
         mainSetBits(GAMEBIT_TRICKYCURVE_PLAYER_HIT, 0);
         gBoneParticleEffectTimer = 0xf;
-        Sfx_PlayFromObject(gobj, SFXTRIG_id_281);
+        Sfx_PlayFromObject(obj, SFXTRIG_id_281);
     }
-    model = (ObjModel*)gobj->anim.modelBanks[gobj->anim.bankIndex];
+    model = (ObjModel*)obj->anim.banks[obj->anim.bankIndex];
     if (gBoneParticleStageIndex > 6) {
         gBoneParticleStageIndex = 0;
     }
     if (gBoneParticleJointIndex > model->file->jointCount - 1) {
         gBoneParticleJointIndex = 0;
     }
-    gBoneParticleScrollOffset = gBoneParticleScrollOffset + framesThisStep;
+    gBoneParticleScrollOffset += framesThisStep;
     if (gBoneParticleScrollOffset > 0x1f) {
-        gBoneParticleScrollOffset = gBoneParticleScrollOffset - 0x1f;
+        gBoneParticleScrollOffset -= 0x1f;
     }
     gBoneParticleDrift = gBoneParticleDriftVelocity[0] * timeDelta + gBoneParticleDrift;
     if (gBoneParticleDrift > 500.0f) {
         gBoneParticleDriftVelocity[0] *= -1.0f;
         gBoneParticleDrift = 500.0f;
-        Sfx_PlayFromObject(gobj, SFXTRIG_id_282);
+        Sfx_PlayFromObject(obj, SFXTRIG_id_282);
     } else if (gBoneParticleDrift < -500.0f) {
         gBoneParticleDriftVelocity[0] *= -1.0f;
         gBoneParticleDrift = -500.0f;
-        Sfx_PlayFromObject(gobj, SFXTRIG_id_282);
+        Sfx_PlayFromObject(obj, SFXTRIG_id_282);
     }
     bufferIndex = 0;
-    drawBufferCursor = gBoneParticleEffectBuffers;
-    updateBufferCursor = gBoneParticleEffectBuffers;
     for (; bufferIndex < BONE_PARTICLE_EFFECT_BUFFER_COUNT; bufferIndex++) {
         if (bufferIndex != 5) {
             gBoneParticleStageIndex = bufferIndex;
-            row = 0;
-            j = 0;
-            jointIdCursor = lbl_80310128 + 0x2c4;
-            zero = (0.0f);
+            vertexBase = 0;
+            jointSlot = 0;
             one = (1.0f);
             jointPositionScale = 20.02f;
-            while (j < 5) {
-                vtx.x = zero;
-                vtx.y = zero;
-                vtx.z = zero;
-                vtx.scale = one;
-                vtx.rotZ = 0;
-                vtx.rotY = 0;
-                vtx.rotX = 0;
-                mtx = model->jointMatrices[model->bufferFlags & 1];
-                {
-                    const u8* bp;
-                    bp = lbl_80310128 + gBoneParticleStageIndex * 5;
-                    bp = bp + j;
-                    id = bp[0x2c4];
-                }
-                mtx = (u8*)((BoneFxJRow*)mtx + (id << 4));
-                dx = (*(Mtx44*)mtx)[3][0] + playerMapOffsetX;
-                dy = (*(Mtx44*)mtx)[3][1];
-                dz = (*(Mtx44*)mtx)[3][2] + playerMapOffsetZ;
-                dx = dx - gobj->anim.localPosX;
-                dy = dy - gobj->anim.localPosY;
-                dz = dz - gobj->anim.localPosZ;
-                dx = dx * jointPositionScale;
-                if (id == 0x1d || id == 0x1d) {
-                    dy = 20.02f * (8.0f + dy);
+            while (jointSlot < 5) {
+                boneParticleClearTranslation(&transform);
+                transform.scale = one;
+                transform.rotZ = 0;
+                transform.rotY = 0;
+                transform.rotX = 0;
+                /* Retail advances by 16 matrix rows per joint in this renderer. */
+                jointMatrix = (MtxPtr)model->jointMatrices[model->bufferFlags & 1] +
+                              ((jointId = gBoneParticleJointIds[gBoneParticleStageIndex][jointSlot]) << 4);
+                jointX = jointMatrix[3][0] + playerMapOffsetX;
+                jointY = jointMatrix[3][1];
+                jointZ = jointMatrix[3][2] + playerMapOffsetZ;
+                jointX -= obj->anim.localPosX;
+                jointY -= obj->anim.localPosY;
+                jointZ -= obj->anim.localPosZ;
+                jointX *= jointPositionScale;
+                if (jointId == 0x1d || jointId == 0x1d) {
+                    jointY = 20.02f * (8.0f + jointY);
                 } else {
-                    dy = dy * jointPositionScale;
+                    jointY *= jointPositionScale;
                 }
-                dz = dz * jointPositionScale;
-                Matrix_TransformPoint((f32*)mtx, vtx.x, vtx.y, vtx.z, &vtx.x, &vtx.y, &vtx.z);
-                k = 0;
-                scaleA = (const f32*)(effectDataBytes + 0x90);
-                scaleB = (const f32*)effectDataBytes;
-                scaleC = (const f32*)(effectDataBytes + 0x120);
-                while (k < 4) {
-                    const u8* idr;
-                    f32 sc;
-                    id = *(const u8*)(jointIdCursor + gBoneParticleStageIndex * 5);
-                    idr = lbl_80310128;
-                    idr = idr + id;
-                    cls = idr[0x2a0];
-                    if (cls == 0) {
-                        vtx.x = scaleA[0] * (sc = lbl_80310410[id]);
-                        vtx.y = scaleA[1] * sc;
-                        vtx.z = scaleA[2] * lbl_80310410[id + 35];
-                    } else if (cls == 1) {
-                        vtx.x = scaleB[0] * (sc = lbl_80310410[id]);
-                        vtx.y = scaleB[1] * sc;
-                        vtx.z = scaleB[2] * lbl_80310410[id + 35];
-                    } else if (cls == 2) {
-                        vtx.x = scaleC[0] * (sc = lbl_80310410[id]);
-                        vtx.y = scaleC[1] * sc;
-                        vtx.z = scaleC[2] * lbl_80310410[id + 35];
+                jointZ *= jointPositionScale;
+                Matrix_TransformPoint((f32*)jointMatrix, transform.x, transform.y, transform.z, &transform.x,
+                                      &transform.y, &transform.z);
+                cornerIndex = 0;
+                while (cornerIndex < 4) {
+                    jointId = gBoneParticleJointIds[gBoneParticleStageIndex][jointSlot];
+                    plane = gBoneParticleJointPlanes[jointId];
+                    if (plane == 0) {
+                        boneParticleScaleCorner(&transform, &gBoneParticleCornersYZ[cornerIndex], jointId);
+                    } else if (plane == 1) {
+                        boneParticleScaleCorner(&transform, &gBoneParticleCornersXZ[cornerIndex], jointId);
+                    } else if (plane == 2) {
+                        boneParticleScaleCorner(&transform, &gBoneParticleCornersXY[cornerIndex], jointId);
                     }
-                    Matrix_TransformPoint((f32*)mtx, vtx.x, vtx.y, vtx.z, &vtx.x, &vtx.y, &vtx.z);
-                    vtx.x = vtx.x + playerMapOffsetX;
-                    vtx.z = vtx.z + playerMapOffsetZ;
-                    ((ParticleSlot*)*updateBufferCursor)[k + row].posX = dx + (vtx.x - gobj->anim.localPosX);
-                    ((ParticleSlot*)*updateBufferCursor)[k + row].posY = dy + (vtx.y - gobj->anim.localPosY);
-                    ((ParticleSlot*)*updateBufferCursor)[k + row].posZ = dz + (vtx.z - gobj->anim.localPosZ);
-                    ((ParticleSlot*)*updateBufferCursor)[k + row].alpha = 0x9b;
-                    ((ParticleSlot*)*updateBufferCursor)[k + row].texV =
-                        (s16)(gBoneParticleInitData[k + row].texV -
-                              (gBoneParticleScrollOffset << 2));
-                    scaleA += 3;
-                    scaleB += 3;
-                    scaleC += 3;
-                    k += 1;
+                    Matrix_TransformPoint((f32*)jointMatrix, transform.x, transform.y, transform.z, &transform.x,
+                                          &transform.y, &transform.z);
+                    transform.x += playerMapOffsetX;
+                    transform.z += playerMapOffsetZ;
+                    gBoneParticleEffectBuffers[bufferIndex][cornerIndex + vertexBase].x =
+                        jointX + (transform.x - obj->anim.localPosX);
+                    gBoneParticleEffectBuffers[bufferIndex][cornerIndex + vertexBase].y =
+                        jointY + (transform.y - obj->anim.localPosY);
+                    gBoneParticleEffectBuffers[bufferIndex][cornerIndex + vertexBase].z =
+                        jointZ + (transform.z - obj->anim.localPosZ);
+                    gBoneParticleEffectBuffers[bufferIndex][cornerIndex + vertexBase].a = 0x9b;
+                    gBoneParticleEffectBuffers[bufferIndex][cornerIndex + vertexBase].t =
+                        (s16)(gBoneParticleInitVertices[cornerIndex + vertexBase].t - (gBoneParticleScrollOffset << 2));
+                    cornerIndex += 1;
                 }
-                row += 4;
-                jointIdCursor += 1;
-                j += 1;
+                vertexBase += 4;
+                jointSlot += 1;
             }
         }
-        updateBufferCursor += 1;
     }
-    vtx.x = gobj->anim.localPosX;
-    vtx.y = gobj->anim.localPosY;
-    vtx.z = gobj->anim.localPosZ;
-    vtx.scale = 0.0495f;
+    transform.x = obj->anim.localPosX;
+    transform.y = obj->anim.localPosY;
+    transform.z = obj->anim.localPosZ;
+    transform.scale = 0.0495f;
     setTextColor(ctx, 0xff, 0xff, 0xff, 0xff);
     if (gBoneParticleEffectTimer != 0) {
-        (*gPartfxInterface)->spawnObject((u8*)gobj, BONE_PARTICLE_EFFECT_PARTFX, NULL, 1, -1, NULL);
-        (*gPartfxInterface)->spawnObject((u8*)gobj, BONE_PARTICLE_EFFECT_PARTFX, NULL, 1, -1, NULL);
-        (*gPartfxInterface)->spawnObject((u8*)gobj, BONE_PARTICLE_EFFECT_PARTFX, NULL, 1, -1, NULL);
+        (*gPartfxInterface)->spawnEffect(obj, BONE_PARTICLE_EFFECT_PARTFX, NULL, 1, -1, NULL);
+        (*gPartfxInterface)->spawnEffect(obj, BONE_PARTICLE_EFFECT_PARTFX, NULL, 1, -1, NULL);
+        (*gPartfxInterface)->spawnEffect(obj, BONE_PARTICLE_EFFECT_PARTFX, NULL, 1, -1, NULL);
         if (randomGetRange(0, 1) != 0) {
             textureSelectAnimationFramePair(ctx, gBoneParticleTextureA, 0, 0, 0, 0, 0);
         } else {
@@ -229,7 +244,7 @@ void boneParticleEffect_update(void* ctx, int renderParam, u8* obj) {
     } else {
         textureSelectAnimationFramePair(ctx, gBoneParticleTextureA, 0, 0, 0, 0, 0);
     }
-    Camera_LoadModelViewMatrix((int)ctx, renderParam, &vtx, 1.0f, 0.0f, NULL);
+    Camera_LoadModelViewMatrix((int)ctx, renderParam, &transform, 1.0f, 0.0f, NULL);
     GXSetCullMode(GX_CULL_NONE);
     _textSetColor(ctx, 0xff, 0xff, 0xff, 0xff);
     gxTevResetStages();
@@ -241,8 +256,7 @@ void boneParticleEffect_update(void* ctx, int renderParam, u8* obj) {
         int i;
         i = 0;
         do {
-            lightmapDrawTriangleList(*drawBufferCursor, lbl_80310128, 0x20);
-            drawBufferCursor += 1;
+            lightmapDrawTriangleList(gBoneParticleEffectBuffers[i], (u8*)gBoneParticleTriangles, 0x20);
             i += 1;
         } while (i < BONE_PARTICLE_EFFECT_BUFFER_COUNT);
     }
@@ -252,126 +266,44 @@ void boneParticleEffect_update(void* ctx, int renderParam, u8* obj) {
 void boneParticleEffect_func06_nop(void) {
 }
 
-ParticleSlot gBoneParticleInitData[20] = {
-{-500, -900, -500, 0, 0, 0, 255, 255, 255, 255},
-    {500, -900, -500, 0, 63, 0, 255, 255, 255, 255},
-    {500, -900, 500, 0, 127, 0, 255, 255, 255, 255},
-    {-500, -900, 500, 0, 191, 0, 255, 255, 255, 255},
-    {-500, -900, -500, 0, 0, 127, 255, 255, 255, 255},
-    {500, -900, -500, 0, 63, 127, 255, 255, 255, 255},
-    {500, -900, 500, 0, 127, 127, 255, 255, 255, 255},
-    {-500, -900, 500, 0, 191, 127, 255, 255, 255, 255},
-    {-500, -900, -500, 0, 0, 255, 255, 255, 255, 255},
-    {500, -900, -500, 0, 63, 255, 255, 255, 255, 255},
-    {500, -900, 500, 0, 127, 255, 255, 255, 255, 255},
-    {-500, -900, 500, 0, 191, 255, 255, 255, 255, 255},
-    {-500, -900, -500, 0, 0, 383, 255, 255, 255, 255},
-    {500, -900, -500, 0, 63, 383, 255, 255, 255, 255},
-    {500, -900, 500, 0, 127, 383, 255, 255, 255, 255},
-    {-500, -900, 500, 0, 191, 383, 255, 255, 255, 255},
-    {-500, -900, -500, 0, 0, 511, 255, 255, 255, 255},
-    {500, -900, -500, 0, 63, 511, 255, 255, 255, 255},
-    {500, -900, 500, 0, 127, 511, 255, 255, 255, 255},
-    {-500, -900, 500, 0, 191, 511, 255, 255, 255, 255},
-};
-
-u8 lbl_80310128[744] = {
-    0, 0, 4, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 5, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 1, 5, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 1, 6, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 2, 6, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 2, 7, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 3, 7, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 3, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 4, 8, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 4, 9, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 5, 9, 10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 5, 10, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 6, 10, 11, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 6, 11, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 7, 11, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 7, 8, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 8, 12, 13, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 8, 13, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 9, 13, 14, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 9, 14, 10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 10, 14, 15, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 10, 15, 11, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 11, 15, 12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 11, 12, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 12, 16, 17, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 12, 17, 13, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 13, 17, 18, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 13, 18, 14, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 14, 18, 19, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 14, 19, 15, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 15, 19, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 15, 16, 12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 2, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 4, 6, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 4, 6, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 8, 10, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 8, 10, 11, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 12, 14, 13, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 12, 14, 15, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 16, 18, 17, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 16, 18, 19, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 1, 1,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1,
-    1, 1, 0, 0, 0, 1, 2, 3, 4, 0, 5, 6, 7, 8, 9, 10,
-    11, 13, 13, 16, 17, 18, 19, 20, 22, 23, 24, 25, 26, 15, 29, 32,
-    15, 15, 28, 28, 33, 0, 0, 0,
-};
-
-f32 lbl_80310410[70] = {
-    0.94f, 0.66f, 0.493f, 0.568f, 0.518f, 0.5f, 0.463f, 0.618f, 0.518f, 0.45f,
-    0.638f, 0.842f, 0.6f, 0.413f, 0.9f, 0.862f, 0.518f, 0.585f, 0.285f, 0.465f,
-    0.375f, 0.75f, 0.54f, 0.615f, 0.15f, 0.458f, 0.397f, 0.75f, 0.937f, 0.945f,
-    0.75f, 0.75f, 0.862f, 0.947f, 0.75f, 0.75f, 1.0f, 0.772f, 0.967f, 0.967f,
-    1.13f, 0.712f, 1.037f, 0.757f, 0.45f, 0.178f, 0.463f, 0.6f, 0.413f, 0.9f,
-    0.862f, 0.518f, 0.585f, 0.555f, 0.465f, 0.375f, 0.75f, 0.54f, 0.615f, 0.51f,
-    0.458f, 0.397f, 0.75f, 0.488f, 0.945f, 0.75f, 0.75f, 0.862f, 0.558f, 0.75f,
-};
-
-void boneParticleEffect_spawnAtBones(GameObject* obj, int effectId, void* extraArg, u8 prob, short* src) {
+void boneParticleEffect_spawnAtBones(GameObject* obj, int effectId, void* extraArg, u8 probability,
+                                     const PartFxSpawnParams* spawnParams) {
     ObjModel* model;
-    int i;
-    PartFxSpawnParams data;
+    int jointIndex;
+    PartFxSpawnParams params;
 
     model = Obj_GetActiveModel(obj);
-    for (i = 0; i < model->file->jointCount; i++) {
-        if (randomGetRange(1, 0x64) <= prob) {
-            MtxPtr mtx;
-            data.posX = (0.0f);
-            data.posY = (0.0f);
-            data.posZ = (0.0f);
-            data.scale = (1.0f);
-            data.unk4 = 0;
-            data.unk2 = 0;
-            data.unk0 = 0;
-            mtx = (MtxPtr)ObjModel_GetJointMatrix((u8*)model, i);
-            PSMTXMultVec(mtx, &data.pos, &data.pos);
-            data.posX = data.posX - (obj)->anim.worldPosX;
-            data.posY = data.posY - (obj)->anim.worldPosY;
-            data.posZ = data.posZ - (obj)->anim.worldPosZ;
-            data.posX = data.posX + playerMapOffsetX;
-            data.posZ = data.posZ + playerMapOffsetZ;
-            if (src != NULL) {
-                data.scale = *(f32*)((char*)src + 0x8);
-                data.unk0 = src[0];
-                data.unk4 = src[2];
-                data.unk2 = src[1];
-                data.effectParam = src[3];
+    for (jointIndex = 0; jointIndex < model->file->jointCount; jointIndex++) {
+        if (randomGetRange(1, 0x64) <= probability) {
+            MtxPtr jointMatrix;
+            params.posX = (0.0f);
+            params.posY = (0.0f);
+            params.posZ = (0.0f);
+            params.scale = (1.0f);
+            params.unk4 = 0;
+            params.unk2 = 0;
+            params.unk0 = 0;
+            jointMatrix = (MtxPtr)ObjModel_GetJointMatrix((u8*)model, jointIndex);
+            PSMTXMultVec(jointMatrix, &params.pos, &params.pos);
+            params.posX -= obj->anim.worldPosX;
+            params.posY -= obj->anim.worldPosY;
+            params.posZ -= obj->anim.worldPosZ;
+            params.posX += playerMapOffsetX;
+            params.posZ += playerMapOffsetZ;
+            if (spawnParams != NULL) {
+                params.scale = spawnParams->scale;
+                params.unk0 = spawnParams->unk0;
+                params.unk4 = spawnParams->unk4;
+                params.unk2 = spawnParams->unk2;
+                params.effectParam = spawnParams->effectParam;
             } else {
-                data.scale = (1.0f);
-                data.unk0 = 0;
-                data.unk4 = 0;
-                data.unk2 = 0;
-                data.effectParam = 0;
+                params.scale = (1.0f);
+                params.unk0 = 0;
+                params.unk4 = 0;
+                params.unk2 = 0;
+                params.effectParam = 0;
             }
-            (*gPartfxInterface)->spawnObject(obj, effectId, &data, 2, -1, extraArg);
+            (*gPartfxInterface)->spawnEffect(obj, effectId, &params, 2, -1, extraArg);
         }
     }
 }
@@ -383,12 +315,12 @@ void boneParticleEffect_func03_nop(void) {
 }
 
 void boneParticleEffect_release(void) {
-    int i;
-    for (i = 0; i < BONE_PARTICLE_EFFECT_BUFFER_COUNT; i++) {
-        if (gBoneParticleEffectBuffers[i] != NULL) {
-            mm_free(gBoneParticleEffectBuffers[i]);
+    int bufferIndex;
+    for (bufferIndex = 0; bufferIndex < BONE_PARTICLE_EFFECT_BUFFER_COUNT; bufferIndex++) {
+        if (gBoneParticleEffectBuffers[bufferIndex] != NULL) {
+            mm_free(gBoneParticleEffectBuffers[bufferIndex]);
         }
-        gBoneParticleEffectBuffers[i] = NULL;
+        gBoneParticleEffectBuffers[bufferIndex] = NULL;
     }
     if (gBoneParticleTextureA != NULL) {
         textureFree((Texture*)(gBoneParticleTextureA));
@@ -399,8 +331,8 @@ void boneParticleEffect_release(void) {
 }
 
 void boneParticleEffect_initialise(void) {
-    int i;
-    int j;
+    int bufferIndex;
+    int vertexIndex;
 
     gBoneParticleTextureA = textureLoadAsset(BONE_PARTICLE_TEXTURE_A_ID);
     gBoneParticleTextureB = textureLoadAsset(BONE_PARTICLE_TEXTURE_B_ID);
@@ -411,35 +343,20 @@ void boneParticleEffect_initialise(void) {
     gBoneParticleEffectBuffers[4] = mmAlloc(BONE_PARTICLE_EFFECT_BUFFER_BYTES, 0x15, 0);
     gBoneParticleEffectBuffers[5] = mmAlloc(BONE_PARTICLE_EFFECT_BUFFER_BYTES, 0x15, 0);
     gBoneParticleEffectBuffers[6] = mmAlloc(BONE_PARTICLE_EFFECT_BUFFER_BYTES, 0x15, 0);
-    for (i = 0; i < BONE_PARTICLE_EFFECT_BUFFER_COUNT; i++) {
-        for (j = 0; j < BONE_PARTICLE_EFFECT_SLOT_COUNT; j++) {
-            ((ParticleSlot*)gBoneParticleEffectBuffers[i])[j].posX = gBoneParticleInitData[j].posX;
-            ((ParticleSlot*)gBoneParticleEffectBuffers[i])[j].posY = gBoneParticleInitData[j].posY;
-            ((ParticleSlot*)gBoneParticleEffectBuffers[i])[j].posZ = gBoneParticleInitData[j].posZ;
-            ((ParticleSlot*)gBoneParticleEffectBuffers[i])[j].texU = gBoneParticleInitData[j].texU;
-            ((ParticleSlot*)gBoneParticleEffectBuffers[i])[j].texV = gBoneParticleInitData[j].texV;
-            ((ParticleSlot*)gBoneParticleEffectBuffers[i])[j].red = gBoneParticleInitData[j].red;
-            ((ParticleSlot*)gBoneParticleEffectBuffers[i])[j].green = gBoneParticleInitData[j].green;
-            ((ParticleSlot*)gBoneParticleEffectBuffers[i])[j].blue = gBoneParticleInitData[j].blue;
-            ((ParticleSlot*)gBoneParticleEffectBuffers[i])[j].alpha = 0xff;
+    for (bufferIndex = 0; bufferIndex < BONE_PARTICLE_EFFECT_BUFFER_COUNT; bufferIndex++) {
+        for (vertexIndex = 0; vertexIndex < BONE_PARTICLE_EFFECT_VERTEX_COUNT; vertexIndex++) {
+            gBoneParticleEffectBuffers[bufferIndex][vertexIndex].x = gBoneParticleInitVertices[vertexIndex].x;
+            gBoneParticleEffectBuffers[bufferIndex][vertexIndex].y = gBoneParticleInitVertices[vertexIndex].y;
+            gBoneParticleEffectBuffers[bufferIndex][vertexIndex].z = gBoneParticleInitVertices[vertexIndex].z;
+            gBoneParticleEffectBuffers[bufferIndex][vertexIndex].s = gBoneParticleInitVertices[vertexIndex].s;
+            gBoneParticleEffectBuffers[bufferIndex][vertexIndex].t = gBoneParticleInitVertices[vertexIndex].t;
+            gBoneParticleEffectBuffers[bufferIndex][vertexIndex].r = gBoneParticleInitVertices[vertexIndex].r;
+            gBoneParticleEffectBuffers[bufferIndex][vertexIndex].g = gBoneParticleInitVertices[vertexIndex].g;
+            gBoneParticleEffectBuffers[bufferIndex][vertexIndex].b = gBoneParticleInitVertices[vertexIndex].b;
+            gBoneParticleEffectBuffers[bufferIndex][vertexIndex].a = 0xff;
         }
     }
 }
-typedef struct BoneParticleEffectDllInterfaceCallbacks {
-    void* slot02;
-    __typeof__(boneParticleEffect_func03_nop)* slot03;
-    __typeof__(boneParticleEffect_func04_nop)* slot04;
-    __typeof__(boneParticleEffect_spawnAtBones)* spawnAtBones;
-    __typeof__(boneParticleEffect_func06_nop)* slot06;
-    __typeof__(boneParticleEffect_update)* update;
-    __typeof__(boneParticleEffect_func08_nop)* slot08;
-    void* slot09;
-} BoneParticleEffectDllInterfaceCallbacks;
-
-typedef struct BoneParticleEffectDllInterface {
-    ResourceDescriptorHeader header;
-    BoneParticleEffectDllInterfaceCallbacks interface;
-} BoneParticleEffectDllInterface;
 
 RESOURCE_ACQUIRE_ADAPTER(gboneParticleEffectResourceAcquire, boneParticleEffect_initialise)
 

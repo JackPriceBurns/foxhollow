@@ -7,7 +7,8 @@
  * (DR_Creator_SeqFn).
  */
 #include "main/dll/DR/dll_0265_drcreator.h"
-#include "dolphin/math.h"
+#include "main/gamebit_ids.h"
+#include "MSL_C/PPCEABI/bare/H/math_api.h"
 #include "main/debug.h"
 #include "main/frame_timing.h"
 #include "main/gamebits.h"
@@ -27,7 +28,7 @@ int DR_Creator_SeqFn(GameObject* obj, int unused, ObjSeqState* animUpdate)
     DrcreatorSetup* setup;
     GameObject* projectile;
     logPrintf(sDrCreatorTimeFormat, ObjAnim_ReadPlacementS16(&obj->anim, &(placement->behaviorMode)), animUpdate->curFrame);
-    if (Obj_IsLoadingLocked() == 0)
+    if ((u8)Obj_CanSetupObject() == 0)
     {
         return 0;
     }
@@ -36,7 +37,7 @@ int DR_Creator_SeqFn(GameObject* obj, int unused, ObjSeqState* animUpdate)
     {
         if (fhConfigRevision() == 1 && animUpdate->eventIds[i] == 10 && mainGetBit(state->spawnGameBit) != 0)
         {
-            mainSetBits(1585, 1);
+            mainSetBits(GAMEBIT_DR_HighTopRideOver, 1);
         }
         switch (ObjAnim_ReadPlacementS16(&obj->anim, &(placement->behaviorMode)))
         {
@@ -46,9 +47,9 @@ int DR_Creator_SeqFn(GameObject* obj, int unused, ObjSeqState* animUpdate)
             if (mainGetBit(state->spawnGameBit) != 0)
             {
                 setup = (DrcreatorSetup*)Obj_AllocObjectSetup(sizeof(DrcreatorSetup), DRCREATOR_CHILD_OBJ_DRHOMINGMIS);
-                setup->base.posX = (obj)->anim.localPosX;
-                setup->base.posY = (obj)->anim.localPosY;
-                setup->base.posZ = (obj)->anim.localPosZ;
+                setup->base.posX = obj->anim.localPosX;
+                setup->base.posY = obj->anim.localPosY;
+                setup->base.posZ = obj->anim.localPosZ;
                 setup->base.color[0] = 1;
                 setup->base.color[1] = 1;
                 setup->base.color[2] = 255;
@@ -61,11 +62,11 @@ int DR_Creator_SeqFn(GameObject* obj, int unused, ObjSeqState* animUpdate)
                     projectile->anim.rotX = randomGetRange(0, 65535);
                     projectile->anim.velocityX =
                         0.2f *
-                        (f32)randomGetRange(-state->timerVariance, state->timerVariance);
+                        randomGetRange(-state->timerVariance, state->timerVariance);
                     projectile->anim.velocityY = 0.2f * (f32)state->speedScale;
                     projectile->anim.velocityZ =
                         0.2f *
-                        (f32)randomGetRange(-state->timerVariance, state->timerVariance);
+                        randomGetRange(-state->timerVariance, state->timerVariance);
                     projectile->ownerObj = obj;
                 }
             }
@@ -103,7 +104,7 @@ void DR_Creator_update(GameObject* obj)
     DrcreatorState* state = obj->extra;
     DrcreatorSetup* setup;
     GameObject* projectile;
-    if (Obj_IsLoadingLocked() != 0)
+    if ((u8)Obj_CanSetupObject() != 0)
     {
         switch (ObjAnim_ReadPlacementS16(&obj->anim, &(placement->behaviorMode)))
         {
@@ -112,7 +113,7 @@ void DR_Creator_update(GameObject* obj)
             if (mainGetBit(state->spawnGameBit) != 0)
             {
                 (*gObjectTriggerInterface)->runSequence(
-                    (ObjAnim_ReadPlacementS16(&obj->anim, &(placement->behaviorMode)) == DRCREATOR_BEHAVIOR_SEQUENCE_0) ? 0 : 4, (void*)obj, -1);
+                    (ObjAnim_ReadPlacementS16(&obj->anim, &(placement->behaviorMode)) == DRCREATOR_BEHAVIOR_SEQUENCE_0) ? 0 : 4, obj, -1);
             }
             break;
         case DRCREATOR_BEHAVIOR_TIMED_PROJECTILES:
@@ -122,19 +123,16 @@ void DR_Creator_update(GameObject* obj)
                 if (state->spawnTimer <= 0)
                 {
                     setup = (DrcreatorSetup*)Obj_AllocObjectSetup(sizeof(DrcreatorSetup), DRCREATOR_CHILD_OBJ_DRHOMINGMIS);
-                    setup->base.posX = (obj)->anim.localPosX;
-                    setup->base.posY = (obj)->anim.localPosY;
-                    setup->base.posZ = (obj)->anim.localPosZ;
+                    setup->base.posX = obj->anim.localPosX;
+                    setup->base.posY = obj->anim.localPosY;
+                    setup->base.posZ = obj->anim.localPosZ;
                     setup->base.color[0] = 1;
                     setup->base.color[1] = 1;
                     setup->base.color[2] = 255;
                     setup->base.color[3] = 250;
-                    if ((obj)->anim.mapEventSlot == 2)
-                    {
+                    if (obj->anim.mapEventSlot == 2) {
                         setup->projectileVariant = 4;
-                    }
-                    else
-                    {
+                    } else {
                         setup->projectileVariant = 1;
                     }
                     projectile = objSetupObject(&setup->base, 5, -1, -1, NULL);
@@ -143,15 +141,13 @@ void DR_Creator_update(GameObject* obj)
                         projectile->anim.rotY = 0;
                         projectile->anim.rotX = randomGetRange(0, 65535);
                         projectile->anim.velocityX =
-                            0.03f *
-                            (10.0f * ((f32)state->speedScale *
-                                             -mathSinf((3.14159274f * (f32)(obj)->anim.rotX) / 32768.0f)));
+                            0.03f * (10.0f * ((f32)state->speedScale *
+                                              -mathSinf((3.14159274f * (f32)obj->anim.rotX) / 32768.0f)));
                         projectile->anim.velocityY =
-                            0.03f * ((f32)state->speedScale * (0.01f * (f32)randomGetRange(0, 1000)));
+                            0.03f * ((f32)state->speedScale * (0.01f * randomGetRange(0, 1000)));
                         projectile->anim.velocityZ =
-                            0.03f *
-                            (10.0f * ((f32)state->speedScale *
-                                             -mathCosf((3.14159274f * (f32)(obj)->anim.rotX) / 32768.0f)));
+                            0.03f * (10.0f * ((f32)state->speedScale *
+                                              -mathCosf((3.14159274f * (f32)obj->anim.rotX) / 32768.0f)));
                         projectile->ownerObj = obj;
                     }
                     state->spawnTimer = state->spawnInterval + randomGetRange(0, state->timerVariance);

@@ -8,7 +8,7 @@
 
 #include "dlls/objects/288_TrickyGuard.h"
 #include "main/audio/sfx_trigger_ids.h"
-#include "main/dll/dll_00C4_tricky.h"
+#include "dlls/objects/196_Tricky.h"
 #include "main/dll/partfx_interface.h"
 #include "sys/objects/lifecycle.h"
 #include "main/audio/sfx.h"
@@ -57,24 +57,24 @@ void dimicewall_update(GameObject* obj) {
             spawnParams.posZ = 0.0f;
             for (i = DIM_ICE_WALL_PRIMARY_PARTICLE_COUNT; i != 0; i--) {
                 spawnParams.posX = spawnParams.scale * (DIM_ICE_WALL_RANDOM_OFFSET_SCALE *
-                                                        (f32)randomGetRange(DIM_ICE_WALL_HORIZONTAL_RANDOM_MIN,
-                                                                            DIM_ICE_WALL_HORIZONTAL_RANDOM_MAX));
+                                                        randomGetRange(DIM_ICE_WALL_HORIZONTAL_RANDOM_MIN,
+                                                                                 DIM_ICE_WALL_HORIZONTAL_RANDOM_MAX));
                 spawnParams.posY = spawnParams.scale * (DIM_ICE_WALL_RANDOM_OFFSET_SCALE *
-                                                        (f32)randomGetRange(DIM_ICE_WALL_VERTICAL_RANDOM_MIN,
-                                                                            DIM_ICE_WALL_VERTICAL_RANDOM_MAX));
+                                                        randomGetRange(DIM_ICE_WALL_VERTICAL_RANDOM_MIN,
+                                                                                 DIM_ICE_WALL_VERTICAL_RANDOM_MAX));
                 (*gPartfxInterface)
-                    ->spawnObject((int*)obj, DIM_ICE_WALL_PRIMARY_PARTICLE_ID, &spawnParams,
-                                  DIM_ICE_WALL_PARTICLE_SPAWN_MODE, -1, NULL);
+                    ->spawnEffect(obj, DIM_ICE_WALL_PRIMARY_PARTICLE_ID, &spawnParams, DIM_ICE_WALL_PARTICLE_SPAWN_MODE,
+                                  -1, NULL);
             }
             for (i = DIM_ICE_WALL_SECONDARY_PARTICLE_COUNT; i != 0; i--) {
                 spawnParams.posX = spawnParams.scale * (DIM_ICE_WALL_RANDOM_OFFSET_SCALE *
-                                                        (f32)randomGetRange(DIM_ICE_WALL_HORIZONTAL_RANDOM_MIN,
-                                                                            DIM_ICE_WALL_HORIZONTAL_RANDOM_MAX));
+                                                        randomGetRange(DIM_ICE_WALL_HORIZONTAL_RANDOM_MIN,
+                                                                                 DIM_ICE_WALL_HORIZONTAL_RANDOM_MAX));
                 spawnParams.posY = spawnParams.scale * (DIM_ICE_WALL_RANDOM_OFFSET_SCALE *
-                                                        (f32)randomGetRange(DIM_ICE_WALL_VERTICAL_RANDOM_MIN,
-                                                                            DIM_ICE_WALL_VERTICAL_RANDOM_MAX));
+                                                        randomGetRange(DIM_ICE_WALL_VERTICAL_RANDOM_MIN,
+                                                                                 DIM_ICE_WALL_VERTICAL_RANDOM_MAX));
                 (*gPartfxInterface)
-                    ->spawnObject((int*)obj, DIM_ICE_WALL_SECONDARY_PARTICLE_ID, &spawnParams,
+                    ->spawnEffect(obj, DIM_ICE_WALL_SECONDARY_PARTICLE_ID, &spawnParams,
                                   DIM_ICE_WALL_PARTICLE_SPAWN_MODE, -1, NULL);
             }
             if ((u32)placement->base.ident != DIM_ICE_WALL_SILENT_MAP_ID) {
@@ -89,7 +89,8 @@ void dimicewall_update(GameObject* obj) {
 
             if (tricky != NULL) {
                 if ((obj->anim.resetHitboxFlags & INTERACT_FLAG_IN_RANGE) != 0) {
-                    TRICKY_INTERFACE(tricky)->sideCommandEnable(tricky, obj, 1, 4);
+                    TRICKY_INTERFACE(tricky)->sideCommandEnable(tricky, obj, TRICKY_COMMAND_KIND_PRIORITY,
+                                                               TRICKY_COMMAND_TYPE_FLAME);
                 }
                 obj->anim.resetHitboxFlags &= ~INTERACT_FLAG_DISABLED;
                 objUpdateHitVolumeTransforms(obj);

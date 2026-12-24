@@ -23,9 +23,9 @@
 #include "string.h"
 #include "sys/objects.h"
 #include "sys/objects/lifecycle.h"
-#include "main/dll/dll_00C4_tricky.h"
+#include "dlls/objects/196_Tricky.h"
 #include "main/dll/partfx_interface.h"
-#include "main/dll/path_control_interface.h"
+#include "main/dll/obj_collision.h"
 #include "main/gamebit_ids.h"
 #include "main/gamebits.h"
 #include "main/gameloop_gamebit.h"
@@ -36,7 +36,6 @@
 #define TUMBLEWEED_BUSH_SEQUENCE_C           0x4b9
 #define TUMBLEWEED_BUSH_SEQUENCE_D           0x4be
 #define TUMBLEWEED_BUSH_SIBLING_A            0x39d
-#define TUMBLEWEED_BUSH_SIBLING_B            0x3fb
 #define TUMBLEWEED_BUSH_SIBLING_C            0x4ba
 #define TUMBLEWEED_BUSH_SIBLING_D            0x4c1
 #define TUMBLEWEED_BUSH_OBJECT_GROUP         0x31
@@ -73,6 +72,7 @@ s8 tumbleweedbush_spawnSibling(GameObject* obj) {
     GameObject** objects;
     int siblingCount;
     TumbleweedBushPlacement* newPlacement;
+    u8 canSetupObject;
 
     state = obj->extra;
     placement = (TumbleweedBushPlacement*)obj->anim.placementData;
@@ -119,7 +119,8 @@ s8 tumbleweedbush_spawnSibling(GameObject* obj) {
     if (siblingCount >= TUMBLEWEED_BUSH_MAX_SIBLINGS) {
         return -1;
     }
-    if (Obj_IsLoadingLocked() == 0) {
+    canSetupObject = Obj_CanSetupObject();
+    if (canSetupObject == 0) {
         return -1;
     }
 
@@ -157,7 +158,7 @@ s8 tumbleweedbush_spawnSibling(GameObject* obj) {
 
     {
         GameObject* spawnedObj = objSetupObject((ObjPlacement*)newPlacement, TUMBLEWEED_BUSH_SIBLING_SETUP_FLAGS,
-                                                 obj->anim.mapEventSlot, -1, obj->anim.parent);
+                                                obj->anim.mapEventSlot, -1, obj->anim.parent);
 
         state->pieceObjects[freePieceIndex] = spawnedObj;
         {
@@ -196,7 +197,7 @@ void TumbleWeedBush_free(GameObject* obj) {
     (void)obj;
 }
 
-const f32 gTumbleweedBushRenderScale[1] = {1.0f};
+const f32 gTumbleweedBushRenderScale[] = {1.0f};
 
 void TumbleWeedBush_render(GameObject* obj, int fwdArg2, int fwdArg3, int fwdArg4, int fwdArg5, s8 visible) {
     s32 visibleInt = visible;
@@ -217,7 +218,6 @@ void TumbleWeedBush_update(GameObject* obj) {
     f32 sunTime;
     GameObject* hitObject;
     f32 deltaX, deltaZ, distance;
-    GameObject** pieceSlot;
     int pieceIndex;
 
     state = obj->extra;
@@ -228,14 +228,14 @@ void TumbleWeedBush_update(GameObject* obj) {
                                        TUMBLEWEED_BUSH_HIT_COLOR_G, TUMBLEWEED_BUSH_HIT_COLOR_B);
             Sfx_PlayFromObject(obj, SFXTRIG_wp_swdtest222_280);
             for (pieceIndex = 0; (u8)pieceIndex < state->pieceCount; pieceIndex++) {
-                pieceSlot = &state->pieceObjects[(u8)pieceIndex];
-                if (*pieceSlot != NULL) {
+                if (state->pieceObjects[(u8)pieceIndex] != NULL) {
                     if (obj->anim.romDefNo == TUMBLEWEED_BUSH_SEQUENCE_A) {
                         if ((*gSkyInterface)->getSunPosition(&sunTime) == 0) {
                             continue;
                         }
                     }
-                    TUMBLEWEED_INTERFACE(*pieceSlot)->fall(*pieceSlot);
+                    TUMBLEWEED_INTERFACE(state->pieceObjects[(u8)pieceIndex])
+                        ->fall(state->pieceObjects[(u8)pieceIndex]);
                 }
             }
         }
@@ -249,17 +249,17 @@ void TumbleWeedBush_update(GameObject* obj) {
     }
     pieceIndex = 0;
     for (; (u8)pieceIndex < state->pieceCount; pieceIndex++) {
-        pieceSlot = &state->pieceObjects[(u8)pieceIndex];
-        if (*pieceSlot != NULL) {
-            if (TUMBLEWEED_INTERFACE(*pieceSlot)->getPhase(*pieceSlot) > 1) {
-                *pieceSlot = NULL;
+        if (state->pieceObjects[(u8)pieceIndex] != NULL) {
+            if (TUMBLEWEED_INTERFACE(state->pieceObjects[(u8)pieceIndex])
+                    ->getPhase(state->pieceObjects[(u8)pieceIndex]) > 1) {
+                state->pieceObjects[(u8)pieceIndex] = NULL;
             }
         }
     }
 }
 
-const f32 gTumbleweedBushInitScale[1] = {0.0f};
-const f32 gTumbleweedBushHitRadius[1] = {15.0f};
+const f32 gTumbleweedBushInitScale[] = {0.0f};
+const f32 gTumbleweedBushHitRadius[] = {15.0f};
 
 void TumbleWeedBush_init(GameObject* obj, TumbleweedBushPlacement* placement, int flags) {
     TumbleweedBushState* state;
@@ -328,17 +328,16 @@ GameObject* tumbleweedbush_findNearestActive(f32* position) {
         objects = objectList;
     }
     while (objectIndex < objectCount) {
-        if ((*objects)->anim.romDefNo == TUMBLEWEED_BUSH_SIBLING_B) {
-            if (((TumbleweedState*)(*objects)->extra)->phase > TUMBLEWEED_PHASE_ARMED) {
-                f32 distance = vec3f_distanceSquared(&(*objects)->anim.worldPosX, position);
+        if (objects[objectIndex]->anim.romDefNo == TUMBLEWEED_BUSH_SIBLING_B) {
+            if (((TumbleweedState*)objects[objectIndex]->extra)->phase > TUMBLEWEED_PHASE_ARMED) {
+                f32 distance = vec3f_distanceSquared(&objects[objectIndex]->anim.worldPosX, position);
 
                 if (distance < nearestDistance) {
                     nearestDistance = distance;
-                    nearestObj = *objects;
+                    nearestObj = objects[objectIndex];
                 }
             }
         }
-        objects++;
         objectIndex++;
     }
     return nearestObj;
@@ -354,8 +353,8 @@ void tumbleweedbush_updateDetachedPiece(GameObject* piece, TumbleweedState* stat
     f32 groundDistance;
 
     piece->anim.velocityX /= TUMBLEWEED_PIECE_HORIZONTAL_DAMPING;
-    if (trackGetHeightAboveGround(piece, piece->anim.localPosX, piece->anim.localPosY, piece->anim.localPosZ, &groundDistance, 0) !=
-        0) {
+    if (trackGetHeightAboveGround(piece, piece->anim.localPosX, piece->anim.localPosY, piece->anim.localPosZ,
+                                  &groundDistance, 0) != 0) {
         if (groundDistance > TUMBLEWEED_PIECE_GROUND_CLEARANCE) {
             piece->anim.velocityY += TUMBLEWEED_PIECE_GRAVITY * timeDelta;
         } else {
@@ -400,9 +399,6 @@ f32 gTumbleweedBushPieceOffsetTable[2][4][3] = {
 #define TUMBLEWEED_MESSAGE_PICKUP         0x7000b /* player collected: award and burst */
 #define TUMBLEWEED_OBJECT_GROUP           3
 #define TUMBLEWEED_SECONDARY_OBJECT_GROUP 0x31
-#define TUMBLEWEED_TRICKY_COMMAND_KIND 0
-#define TUMBLEWEED_TRICKY_COMMAND_TYPE 1
-
 f32 gTumbleweedCollisionPointData[2] = {25.0f, 0.0f};
 
 void tumbleweed_updateRollingMotion(GameObject* obj, TumbleweedState* state) {
@@ -418,8 +414,7 @@ void tumbleweed_updateRollingMotion(GameObject* obj, TumbleweedState* state) {
 
     groundHits[0] = NULL;
     nearestHeightDelta = 10000.0f;
-    hitCount =
-        trackGetHeight(obj, obj->anim.localPosX, obj->anim.localPosY, obj->anim.localPosZ, groundHits, 0, 0);
+    hitCount = trackGetHeight(obj, obj->anim.localPosX, obj->anim.localPosY, obj->anim.localPosZ, groundHits, 0, 0);
     for (hitIndex = 0, nearestHitIndex = 0, hitEntry = groundHits[0]; hitIndex < hitCount; hitIndex++) {
         heightDelta = obj->anim.localPosY - (*hitEntry)->height;
         if (heightDelta < 0.0f) {
@@ -591,7 +586,7 @@ void tumbleweed_updateStateMachine(GameObject* obj) {
 
         if (phase == TUMBLEWEED_PHASE_GROWING) {
             if (obj->anim.rootMotionScale < state->targetScale) {
-                obj->anim.rootMotionScale += state->phaseValue * timeDelta;
+                obj->anim.rootMotionScale += state->growRate * timeDelta;
             } else {
                 state->phase = TUMBLEWEED_PHASE_ARMED;
             }
@@ -615,8 +610,8 @@ void tumbleweed_updateStateMachine(GameObject* obj) {
             if (tricky != NULL && tricky->anim.romDefNo == TRICKY_SEQ_ID) {
                 f32 trickyOffsetX, trickyOffsetZ, trickyDistanceSquared;
                 if (targetDistanceSquared < 30625.0f) {
-                    TRICKY_INTERFACE(tricky)->sideCommandEnable(tricky, obj, TUMBLEWEED_TRICKY_COMMAND_KIND,
-                                                               TUMBLEWEED_TRICKY_COMMAND_TYPE);
+                    TRICKY_INTERFACE(tricky)->sideCommandEnable(tricky, obj, TRICKY_COMMAND_KIND_NORMAL,
+                                                                TRICKY_COMMAND_TYPE_FIND_SECRET);
                 }
                 trickyOffsetX = obj->anim.localPosX - tricky->anim.localPosX;
                 trickyOffsetZ = obj->anim.localPosZ - tricky->anim.localPosZ;
@@ -654,7 +649,7 @@ void tumbleweed_updateStateMachine(GameObject* obj) {
                 }
             }
             tumbleweed_updateRollingMotion(obj, state);
-            (*gPathControlInterface)->advance(obj, &state->pathState, timeDelta);
+            (*gObjCollisionInterface)->resolve(obj, &state->pathState, timeDelta);
             state->phaseTimer -= timeDelta;
             if (state->phaseTimer < 0.0f) {
                 state->flags |= TUMBLEWEED_EFFECT_FLAGS_ALL;
@@ -664,7 +659,7 @@ void tumbleweed_updateStateMachine(GameObject* obj) {
                     state->flags |= TUMBLEWEED_EFFECT_FLAGS_BURST_PUFF;
                     state->flags &= ~TUMBLEWEED_EFFECT_FLAG_HIT_PULSE;
                     state->phase = TUMBLEWEED_PHASE_PICKUP_APPROACH;
-                    state->phaseValue = 300.0f;
+                    state->growRate = 300.0f;
                     state->phaseTimer = 1200.0f;
                     Obj_SetActiveModelIndex(obj, 1);
                 } else {
@@ -676,17 +671,17 @@ void tumbleweed_updateStateMachine(GameObject* obj) {
             player = Obj_GetPlayerObject();
             playerDistance = getXZDistanceSquared(&player->anim.worldPosX, &obj->anim.worldPosX);
             if (playerDistance < 625.0f) {
-                state->triggerGameBit = 0x195;
+                state->triggerGameBit = GAMEBIT_TumbleWeedPickup0195;
                 state->pickupMsgValue = 0;
                 state->unk29C = 0.5f;
-                ObjMsg_SendToObject(player, TUMBLEWEED_MESSAGE_IN_RANGE, obj, (uintptr_t)&state->triggerGameBit);
+                ObjMsg_SendToObject(player, TUMBLEWEED_MESSAGE_IN_RANGE, obj, &state->triggerGameBit);
                 state->phase = TUMBLEWEED_PHASE_PICKUP_WAIT;
             } else {
-                state->phaseValue -= timeDelta;
+                state->growRate -= timeDelta;
                 state->phaseTimer -= timeDelta;
                 if (state->phaseTimer < 0.0f) {
                     state->flags |= TUMBLEWEED_EFFECT_FLAGS_ALL;
-                } else if (state->phaseValue <= 0.0f) {
+                } else if (state->growRate <= 0.0f) {
                     state->flags |= TUMBLEWEED_EFFECT_FLAGS_ALL;
                 } else if (ObjHits_GetPriorityHit(obj, &hitObject, &sphereIndex, &hitVolume) != 0 &&
                            hitObject->anim.romDefNo != obj->anim.romDefNo) {
@@ -694,7 +689,7 @@ void tumbleweed_updateStateMachine(GameObject* obj) {
                 }
             }
             tumbleweedbush_updateDetachedPiece(obj, state);
-            (*gPathControlInterface)->advance(obj, &state->pathState, timeDelta);
+            (*gObjCollisionInterface)->resolve(obj, &state->pathState, timeDelta);
         } else if (phase == TUMBLEWEED_PHASE_PICKUP_WAIT) {
             while (ObjMsg_Pop(obj, &messageId, 0, 0) != 0) {
                 if (messageId == TUMBLEWEED_MESSAGE_PICKUP) {
@@ -752,10 +747,10 @@ void tumbleweed_updateStateMachine(GameObject* obj) {
             obj->anim.localPosX = state->targetPos[0];
             obj->anim.localPosY = state->targetPos[1];
             obj->anim.localPosZ = state->targetPos[2];
-        } else if (state->phaseValue <= 0.0f) {
+        } else if (state->growRate <= 0.0f) {
             Obj_FreeObject(obj);
         } else {
-            state->phaseValue -= timeDelta;
+            state->growRate -= timeDelta;
         }
     }
 }
@@ -774,7 +769,7 @@ void tumbleweed_updateTargetedStateMachine(GameObject* obj) {
     if (phase == TUMBLEWEED_PHASE_GROWING) {
         if ((*gSkyInterface)->getSunPosition(&sunPosition) != 0) {
             if (obj->anim.rootMotionScale < state->targetScale) {
-                obj->anim.rootMotionScale += state->phaseValue * timeDelta;
+                obj->anim.rootMotionScale += state->growRate * timeDelta;
             } else {
                 state->phase = TUMBLEWEED_PHASE_ARMED;
             }
@@ -789,7 +784,7 @@ void tumbleweed_updateTargetedStateMachine(GameObject* obj) {
             state->distToTarget = targetDistance;
             if (state->distToTarget < state->triggerRange) {
                 state->phase = TUMBLEWEED_PHASE_ROLLING;
-                obj->anim.resetHitboxFlags = obj->anim.resetHitboxFlags & ~INTERACT_FLAG_DISABLED;
+                obj->anim.resetHitboxFlags &= ~INTERACT_FLAG_DISABLED;
                 ObjHits_EnableObject(obj);
             }
         }
@@ -815,15 +810,15 @@ void tumbleweed_updateTargetedStateMachine(GameObject* obj) {
             obj->anim.velocityZ = -(bounceScale * obj->anim.velocityZ);
         }
         tumbleweed_updateRollingMotion(obj, state);
-        (*gPathControlInterface)->advance(obj, &state->pathState, timeDelta);
+        (*gObjCollisionInterface)->resolve(obj, &state->pathState, timeDelta);
         if (ObjHits_GetPriorityHit(obj, &hitObject, &sphereIndex, &hitVolume) != 0) {
             mainSetBits(GAMEBIT_TumbleweedRelated642, 1);
             state->flags |= TUMBLEWEED_EFFECT_FLAGS_ALL;
         }
-    } else if (state->phaseValue <= 0.0f) {
+    } else if (state->growRate <= 0.0f) {
         Obj_FreeObject(obj);
     } else {
-        state->phaseValue -= timeDelta;
+        state->growRate -= timeDelta;
     }
 }
 
@@ -839,8 +834,7 @@ void tumbleweed_updateEffects(GameObject* obj) {
             spawnCount = TUMBLEWEED_EFFECT_SPAWN_COUNT;
             do {
                 (*gPartfxInterface)
-                    ->spawnObject((void*)obj, TUMBLEWEED_EFFECT_BURST_SPECIAL, NULL, TUMBLEWEED_PARTFX_MODE_ACTIVE, -1,
-                                  NULL);
+                    ->spawnEffect(obj, TUMBLEWEED_EFFECT_BURST_SPECIAL, NULL, TUMBLEWEED_PARTFX_MODE_ACTIVE, -1, NULL);
                 --spawnCount;
             } while (spawnCount != 0);
             break;
@@ -848,8 +842,7 @@ void tumbleweed_updateEffects(GameObject* obj) {
             spawnCount = TUMBLEWEED_EFFECT_SPAWN_COUNT;
             do {
                 (*gPartfxInterface)
-                    ->spawnObject((void*)obj, TUMBLEWEED_EFFECT_BURST_DEFAULT, NULL, TUMBLEWEED_PARTFX_MODE_ACTIVE, -1,
-                                  NULL);
+                    ->spawnEffect(obj, TUMBLEWEED_EFFECT_BURST_DEFAULT, NULL, TUMBLEWEED_PARTFX_MODE_ACTIVE, -1, NULL);
                 --spawnCount;
             } while (spawnCount != 0);
             break;
@@ -864,13 +857,11 @@ void tumbleweed_updateEffects(GameObject* obj) {
         case TUMBLEWEED_TYPE_1:
         case TUMBLEWEED_TYPE_4:
             (*gPartfxInterface)
-                ->spawnObject((void*)obj, TUMBLEWEED_EFFECT_PUFF_SPECIAL, NULL, TUMBLEWEED_PARTFX_MODE_ACTIVE, -1,
-                              NULL);
+                ->spawnEffect(obj, TUMBLEWEED_EFFECT_PUFF_SPECIAL, NULL, TUMBLEWEED_PARTFX_MODE_ACTIVE, -1, NULL);
             break;
         default:
             (*gPartfxInterface)
-                ->spawnObject((void*)obj, TUMBLEWEED_EFFECT_PUFF_DEFAULT, NULL, TUMBLEWEED_PARTFX_MODE_ACTIVE, -1,
-                              NULL);
+                ->spawnEffect(obj, TUMBLEWEED_EFFECT_PUFF_DEFAULT, NULL, TUMBLEWEED_PARTFX_MODE_ACTIVE, -1, NULL);
             break;
         }
         state->flags &= ~TUMBLEWEED_EFFECT_FLAG_PUFF;
@@ -879,13 +870,12 @@ void tumbleweed_updateEffects(GameObject* obj) {
     if ((state->flags & TUMBLEWEED_EFFECT_FLAG_DESPAWN) != 0) {
         obj->anim.alpha = 0;
         state->phase = TUMBLEWEED_PHASE_DESPAWNING;
-        state->phaseValue = 120.0f;
+        state->despawnTimer = 120.0f;
         ObjHits_DisableObject(obj);
         state->flags &= ~TUMBLEWEED_EFFECT_FLAG_DESPAWN;
     }
 
-    if ((state->flags & TUMBLEWEED_EFFECT_FLAG_HIT_PULSE) != 0 &&
-        (obj->objectFlags & OBJECT_OBJFLAG_RENDERED) != 0) {
+    if ((state->flags & TUMBLEWEED_EFFECT_FLAG_HIT_PULSE) != 0 && (obj->objectFlags & OBJECT_OBJFLAG_RENDERED) != 0) {
         ObjHits_SetHitVolumeSlot((ObjAnimComponent*)obj, TUMBLEWEED_HIT_PULSE_VOLUME_SLOT, 1, 0);
         if ((int)(u8)(++state->hitPulseCounter) % TUMBLEWEED_HIT_PULSE_PERIOD != 0) {
             objfx_spawnPulseBurst(obj, obj->anim.rootMotionScale, 1, 0, 0, NULL);
@@ -913,13 +903,13 @@ void tumbleweed_init(GameObject* obj, TumbleweedPlacement* placement) {
     state->triggerRange = (u16)(2.0f * ObjAnim_ReadPlacementF32(&obj->anim, &(placement->scale)));
     state->variant = placement->variant;
     state->targetScale = obj->anim.rootMotionScale;
-    state->phaseValue = state->targetScale / (f32)(s32)randomGetRange(0xc8, 0x1f4);
+    state->growRate = state->targetScale / (f32)(s32)randomGetRange(0xc8, 0x1f4);
     state->targetObj = NULL;
     obj->anim.rootMotionScale = 0.001f;
-    (*gPathControlInterface)->init(&state->pathState, 0, 0x40000, 1);
-    (*gPathControlInterface)
-        ->setLocalPointCollision(&state->pathState, 1, gTumbleweedCollisionPoint, gTumbleweedCollisionPointData, 8);
-    (*gPathControlInterface)->attachObject(obj, &state->pathState);
+    (*gObjCollisionInterface)->init(&state->pathState, 0, 0x40000, 1);
+    (*gObjCollisionInterface)
+        ->setLocalPoints(&state->pathState, 1, gTumbleweedCollisionPoint, gTumbleweedCollisionPointData, 8);
+    (*gObjCollisionInterface)->reset(obj, &state->pathState);
     state->phase = TUMBLEWEED_PHASE_GROWING;
     state->phaseTimer = 1200.0f + (f32)(s32)randomGetRange(-0x12c, 0x12c);
     objAddObjectType(obj, TUMBLEWEED_OBJECT_GROUP);

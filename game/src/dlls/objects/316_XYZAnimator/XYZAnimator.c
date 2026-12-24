@@ -62,22 +62,21 @@ void XyzAnimator_captureGeometry(XyzAnimatorPlacement* placement, XyzAnimatorSta
         mapEntry = (u16*)mapBlockGetPolygonGroup(blockAddress, blockIndex);
         t = mapBlockGetPolygonGroupType(mapEntry);
         if ((int)placement->blockLayer == t) {
-            *(s16*)(state->posABuffer + groupDataOffset[0]) = ((MapTriGroup*)mapEntry)->minY;
-            *(s16*)(state->posBBuffer + groupDataOffset[0]) = ((MapTriGroup*)mapEntry)->maxY;
+            *(s16*)(state->posABuffer + groupDataOffset[0]) = ((CollisionPolygonGroup*)mapEntry)->minY;
+            *(s16*)(state->posBBuffer + groupDataOffset[0]) = ((CollisionPolygonGroup*)mapEntry)->maxY;
             groupDataOffset[0] += 2;
             triangleEnd = mapEntry[10];
             triangle = *mapEntry;
             vertexDataOffset[0] = triangleDataOffset[0];
             for (; triangle < triangleEnd; triangle++) {
-                mapEntry = mapBlockGetPolygon(blockAddress, triangle);
+                mapEntry = mapBlockGetPolygon(blockAddress, triangle)->vert;
                 dataOffset = vertexDataOffset[0];
-                for (index = 3; index != 0; index--) {
-                    vertex = (Vec3s*)(blockData->vertices + (u32)*mapEntry * 6);
+                for (index = 0; index != 3; index++) {
+                    vertex = &((Vec3s*)blockData->vertices)[mapEntry[index]];
                     ((Vec3s*)(state->geometryBuffer + dataOffset))->x = vertex->x;
                     ((Vec3s*)(state->geometryBuffer + dataOffset))->y = vertex->y;
                     ((Vec3s*)(state->geometryBuffer + dataOffset))->z = vertex->z;
                     dataOffset += 6;
-                    mapEntry++;
                 }
                 vertexDataOffset[0] += 0x12;
                 triangleDataOffset[0] += 0x12;
@@ -109,15 +108,15 @@ void XyzAnimator_free(GameObject* obj, int flags) {
     XyzAnimatorPlacement* placement;
     f32 zeroOffset;
 
-    state = (XyzAnimatorState*)(obj)->extra;
+    state = (XyzAnimatorState*)obj->extra;
     placement = (XyzAnimatorPlacement*)obj->anim.placementData;
     zeroOffset = 0.0f;
     state->offsetX = zeroOffset;
     state->offsetY = zeroOffset;
     state->offsetZ = zeroOffset;
     if (flags == 0) {
-        blockIndex = objPosToMapBlockIdx((double)(obj)->anim.localPosX, (double)(obj)->anim.localPosY,
-                                        (double)(obj)->anim.localPosZ);
+        blockIndex =
+            objPosToMapBlockIdx((double)obj->anim.localPosX, (double)obj->anim.localPosY, (double)obj->anim.localPosZ);
         blockAddress = mapGetBlock(blockIndex);
         if (blockAddress != NULL && state->vertexCount != 0) {
             XyzAnimator_applyToMapBlock(placement, state, blockAddress);
@@ -161,9 +160,9 @@ void XyzAnimator_applyToMapBlock(XyzAnimatorPlacement* placement, XyzAnimatorSta
         mapEntry = (u16*)mapBlockGetPolygonGroup(blockAddress, polygonGroupIndex);
         polygonGroupType = mapBlockGetPolygonGroupType(mapEntry);
         if ((int)placement->blockLayer == polygonGroupType) {
-            ((MapTriGroup*)mapEntry)->minY =
+            ((CollisionPolygonGroup*)mapEntry)->minY =
                 (s16)(state->offsetY + (f32) * (s16*)(state->posABuffer + groupDataOffset[0]));
-            ((MapTriGroup*)mapEntry)->maxY =
+            ((CollisionPolygonGroup*)mapEntry)->maxY =
                 (s16)(state->offsetY + (f32) * (s16*)(state->posBBuffer + groupDataOffset[0]));
             groupDataOffset[0] += 2;
             triangleEnd = mapEntry[10];
@@ -171,17 +170,16 @@ void XyzAnimator_applyToMapBlock(XyzAnimatorPlacement* placement, XyzAnimatorSta
             vertexIndex = vertexOffset[0];
             scale = 8.0f;
             for (; triangle < triangleEnd; triangle++) {
-                mapEntry = mapBlockGetPolygon(blockAddress, triangle);
+                mapEntry = mapBlockGetPolygon(blockAddress, triangle)->vert;
                 dataOffset = vertexIndex;
-                for (index = 3; index != 0; index--) {
-                    vertex = (Vec3s*)(blockData->vertices + (u32)*mapEntry * 6);
+                for (index = 0; index != 3; index++) {
+                    vertex = &((Vec3s*)blockData->vertices)[mapEntry[index]];
                     vertex->x = (s16)(scale * state->offsetX + (f32)((Vec3s*)(state->geometryBuffer + dataOffset))->x);
                     vertex->y = (s16)(scale * state->offsetY + (f32)((Vec3s*)(state->geometryBuffer + dataOffset))->y);
                     vertex->z = (s16)(scale * state->offsetZ + (f32)((Vec3s*)(state->geometryBuffer + dataOffset))->z);
                     dataOffset += 6;
                     vertexIndex += 6;
                     vertexOffset[0] += 6;
-                    mapEntry++;
                 }
             }
         }
@@ -217,14 +215,15 @@ void XyzAnimator_update(GameObject* obj) {
     XyzAnimatorPlacement* placement = (XyzAnimatorPlacement*)obj->anim.placementData;
     XyzAnimatorState* state = (XyzAnimatorState*)obj->extra;
     MapBlockData* blockAddress;
-    MapTriGroup* polygonGroup;
+    CollisionPolygonGroup* polygonGroup;
     int polygonGroupIndex;
     int completedAxes;
     u8* bufferAddress;
     int streamSize;
     int value;
 
-    blockAddress = (MapBlockData*)mapGetBlock(objPosToMapBlockIdx(obj->anim.localPosX, obj->anim.localPosY, obj->anim.localPosZ));
+    blockAddress =
+        (MapBlockData*)mapGetBlock(objPosToMapBlockIdx(obj->anim.localPosX, obj->anim.localPosY, obj->anim.localPosZ));
     if (blockAddress == NULL) {
         state->passCount = 0;
         return;
@@ -233,13 +232,12 @@ void XyzAnimator_update(GameObject* obj) {
         return;
     }
     if (state->vertexCount == 0) {
-        for (polygonGroupIndex = 0; polygonGroupIndex < blockAddress->polyGroupCount;
-             polygonGroupIndex++) {
+        for (polygonGroupIndex = 0; polygonGroupIndex < blockAddress->polyGroupCount; polygonGroupIndex++) {
             polygonGroup = mapBlockGetPolygonGroup((void*)blockAddress, polygonGroupIndex);
             value = mapBlockGetPolygonGroupType(polygonGroup);
             if (placement->blockLayer == value) {
                 state->polygonGroupCount++;
-                state->vertexCount += ((MapTriGroup*)polygonGroup)[1].firstTri - polygonGroup->firstTri;
+                state->vertexCount += (polygonGroup)[1].firstTri - polygonGroup->firstTri;
             }
         }
         if (state->vertexCount == 0) {
@@ -268,35 +266,35 @@ void XyzAnimator_update(GameObject* obj) {
         streamSize = state->polygonGroupCount * 2;
         bufferAddress = bufferAddress + state->vertexCount * 6;
         state->polygonBuffer0 = bufferAddress;
-        bufferAddress = bufferAddress + streamSize;
+        bufferAddress += streamSize;
         state->polygonBuffer1 = bufferAddress;
-        bufferAddress = bufferAddress + streamSize;
+        bufferAddress += streamSize;
         state->posABuffer = bufferAddress;
-        bufferAddress = bufferAddress + streamSize;
+        bufferAddress += streamSize;
         state->posBBuffer = bufferAddress;
-        bufferAddress = bufferAddress + streamSize;
+        bufferAddress += streamSize;
         state->polygonBuffer4 = bufferAddress;
-        bufferAddress = bufferAddress + streamSize;
+        bufferAddress += streamSize;
         state->polygonBuffer5 = bufferAddress;
-        bufferAddress = bufferAddress + streamSize;
+        bufferAddress += streamSize;
         streamSize = state->displayListCount * 2;
         state->minXBuffer = bufferAddress;
-        bufferAddress = bufferAddress + streamSize;
+        bufferAddress += streamSize;
         state->maxXBuffer = bufferAddress;
-        bufferAddress = bufferAddress + streamSize;
+        bufferAddress += streamSize;
         state->minYBuffer = bufferAddress;
-        bufferAddress = bufferAddress + streamSize;
+        bufferAddress += streamSize;
         state->maxYBuffer = bufferAddress;
-        bufferAddress = bufferAddress + streamSize;
+        bufferAddress += streamSize;
         state->minZBuffer = bufferAddress;
-        bufferAddress = bufferAddress + streamSize;
+        bufferAddress += streamSize;
         state->maxZBuffer = bufferAddress;
-        XyzAnimator_captureGeometry(placement, state, (MapBlockData*)blockAddress);
+        XyzAnimator_captureGeometry(placement, state, blockAddress);
         if (placement->mode != XYZ_ANIMATOR_MODE_DEFERRED_ONESHOT) {
-            XyzAnimator_applyToMapBlock(placement, state, (MapBlockData*)blockAddress);
-            blockAddress->flags4 = blockAddress->flags4 ^ 1;
-            XyzAnimator_applyToMapBlock(placement, state, (MapBlockData*)blockAddress);
-            blockAddress->flags4 = blockAddress->flags4 ^ 1;
+            XyzAnimator_applyToMapBlock(placement, state, blockAddress);
+            blockAddress->flags4 ^= 1;
+            XyzAnimator_applyToMapBlock(placement, state, blockAddress);
+            blockAddress->flags4 ^= 1;
         }
     }
     if (placement->mode == XYZ_ANIMATOR_MODE_GATED) {
@@ -509,7 +507,7 @@ void XyzAnimator_update(GameObject* obj) {
         }
         break;
     }
-    XyzAnimator_applyToMapBlock(placement, state, (MapBlockData*)blockAddress);
+    XyzAnimator_applyToMapBlock(placement, state, blockAddress);
     return;
 }
 
@@ -520,7 +518,7 @@ void XyzAnimator_init(GameObject* obj) {
     objAddObjectType(obj, XYZ_ANIMATOR_OBJECT_GROUP);
     mapId = obj->anim.placement->ident;
     switch (mapId) {
-    case 0x46406:
+    case XYZ_ANIMATOR_DRAGON_ROCK_FIREPIPE_IDENT:
     case 0x4BAB1:
         state->loopSfxId = 0x7D;
         break;

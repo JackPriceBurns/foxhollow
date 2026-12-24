@@ -53,7 +53,7 @@ void VFP_ObjCreator_update(GameObject* obj) {
     VfpObjCreatorPlacement* placement = (VfpObjCreatorPlacement*)obj->anim.placementData;
     VfpObjCreatorState* state = obj->extra;
 
-    if (Obj_IsLoadingLocked() == 0) {
+    if ((u8)Obj_CanSetupObject() == 0) {
         return;
     }
     switch (ObjAnim_ReadPlacementS16(&obj->anim, &(placement->spawnMode))) {
@@ -73,9 +73,9 @@ void VFP_ObjCreator_update(GameObject* obj) {
             setupBuf->base.color[3] = 0xff;
             setupBuf->base.color[0] = 2;
             setupBuf->base.color[1] = 1;
-            setupBuf->base.posX = obj->anim.localPosX + (f32)randomGetRange(-state->spawnRadius, state->spawnRadius);
+            setupBuf->base.posX = obj->anim.localPosX + randomGetRange(-state->spawnRadius, state->spawnRadius);
             setupBuf->base.posY = obj->anim.localPosY;
-            setupBuf->base.posZ = obj->anim.localPosZ + (f32)randomGetRange(-state->spawnRadius, state->spawnRadius);
+            setupBuf->base.posZ = obj->anim.localPosZ + randomGetRange(-state->spawnRadius, state->spawnRadius);
             setupBuf->unk20 = 0x50;
             setupBuf->unk1E = (s16)(randomGetRange(0, 2) + 0x16a);
             setupBuf->unk22 = -1;
@@ -87,9 +87,9 @@ void VFP_ObjCreator_update(GameObject* obj) {
             if (spawned == NULL) {
                 break;
             }
-            spawned->anim.velocityY = 0.01f * (f32)randomGetRange(0, 10) + 0.1f;
-            spawned->anim.velocityX = 0.2f * (f32)randomGetRange(-10, 10);
-            spawned->anim.velocityZ = 0.2f * (f32)randomGetRange(-10, 10);
+            spawned->anim.velocityY = 0.01f * randomGetRange(0, 10) + 0.1f;
+            spawned->anim.velocityX = 0.2f * randomGetRange(-10, 10);
+            spawned->anim.velocityZ = 0.2f * randomGetRange(-10, 10);
         }
         break;
     case VFP_OBJCREATOR_PROJECTILE_MODE:
@@ -134,9 +134,9 @@ void VFP_ObjCreator_update(GameObject* obj) {
             launch.ang[0] = obj->anim.rotX;
             vecRotateZXY(launch.ang, &spawned->anim.velocityX);
             Sfx_PlayFromObject(spawned, SFXTRIG_id_10c);
-            (*gPartfxInterface)->spawnObject(spawned, 0x39a, NULL, 0x10002, -1, NULL);
-            (*gPartfxInterface)->spawnObject(spawned, 0x39b, NULL, 0x10002, -1, NULL);
-            (*gPartfxInterface)->spawnObject(spawned, 0x39c, NULL, 0x10002, -1, NULL);
+            (*gPartfxInterface)->spawnEffect(spawned, 0x39a, NULL, 0x10002, -1, NULL);
+            (*gPartfxInterface)->spawnEffect(spawned, 0x39b, NULL, 0x10002, -1, NULL);
+            (*gPartfxInterface)->spawnEffect(spawned, 0x39c, NULL, 0x10002, -1, NULL);
         }
         break;
     }

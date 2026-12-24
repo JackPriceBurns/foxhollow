@@ -4,7 +4,7 @@
 #include "types.h"
 #include "global.h"
 #include "game/objects/object_fwd.h"
-#include "main/dll/curves_collision_state.h"
+#include "main/dll/obj_collision_state.h"
 
 typedef struct Arw339Flags {
     u8 scoreFlag : 1;
@@ -48,19 +48,19 @@ typedef struct ArwingState {
     f32 accelZRollL;
     f32 accelZRollR;
     f32 accelZNeutral;
-    f32 rollEnergy;                   /* 0x09c */
-    f32 rollEnergyMax;                /* 0x0a0 */
-    f32 altRollEnergy;                /* 0x0a4 current, reset to altRollEnergyMax in lockstep with rollEnergy */
-    f32 altRollEnergyMax;             /* 0x0a8 init/max value (set to a constant on spawn) */
-    f32 wingFlexCur;                  /* 0x0ac */
-    f32 wingFlexTarget;               /* 0x0b0 */
-    f32 rollCooldown;                 /* 0x0b4 */
-    f32 rollCooldownInit;             /* 0x0b8 */
-    f32 rollRegenDelay;               /* 0x0bc */
-    CurvesCollisionState pathControl; /* 0x0c0: gPathControlInterface block */
-    f32 damageFlashTimer;             /* 0x328 */
-    f32 knockVelX;                    /* 0x32c */
-    f32 knockVelZ;                    /* 0x330 */
+    f32 rollEnergy;      /* 0x09c */
+    f32 rollEnergyMax;   /* 0x0a0 */
+    f32 altRollEnergy;    /* 0x0a4 current, reset to altRollEnergyMax in lockstep with rollEnergy */
+    f32 altRollEnergyMax; /* 0x0a8 init/max value (set to a constant on spawn) */
+    f32 wingFlexCur;     /* 0x0ac */
+    f32 wingFlexTarget;  /* 0x0b0 */
+    f32 rollCooldown;    /* 0x0b4 */
+    f32 rollCooldownInit;/* 0x0b8 */
+    f32 rollRegenDelay;  /* 0x0bc */
+    ObjCollisionState pathControl; /* 0x0c0: gObjCollisionInterface block */
+    f32 damageFlashTimer;/* 0x328 */
+    f32 knockVelX;       /* 0x32c */
+    f32 knockVelZ;       /* 0x330 */
     u8 pad334[4];
     u8 hitShake; /* 0x338: damage camera-shake active */
     Arw339Flags flags339;

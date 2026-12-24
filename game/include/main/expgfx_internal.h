@@ -8,8 +8,6 @@
 #define EXPGFX_POOL_COUNT                        0x50
 #define EXPGFX_POOL_RESET_BATCH_SIZE             8
 #define EXPGFX_POOL_GROUP_COUNT                  (EXPGFX_POOL_COUNT / EXPGFX_POOL_RESET_BATCH_SIZE)
-#define EXPGFX_POOL_SEARCH_BATCH_SIZE            5
-#define EXPGFX_POOL_SEARCH_BATCH_COUNT           (EXPGFX_POOL_COUNT / EXPGFX_POOL_SEARCH_BATCH_SIZE)
 #define EXPGFX_SLOTS_PER_POOL                    0x19
 #define EXPGFX_SLOT_SIZE                         0xA0
 #define EXPGFX_POOL_BYTES                        (EXPGFX_SLOTS_PER_POOL * EXPGFX_SLOT_SIZE)
@@ -35,26 +33,6 @@
 #define EXPGFX_SLOT_TABLE_INDEX_MASK             0x7F
 #define EXPGFX_BYTE_VALUE_MASK                   0xff
 #define EXPGFX_SEQUENCE_COUNTER_MAX              30000
-
-#define EXPGFX_RESOURCE_TABLE_OFFSET             0x000
-#define EXPGFX_POOL_BOUNDS_OFFSET                0x200
-#define EXPGFX_EXPTAB_OFFSET                     0x980
-#define EXPGFX_EXPTAB_TEXTURE_RESOURCE_OFFSET    0x988
-#define EXPGFX_EXPTAB_REFCOUNT_OFFSET            0x98C
-#define EXPGFX_POOL_SOURCE_MODES_OFFSET          0xE80
-#define EXPGFX_POOL_SOURCE_IDS_OFFSET            0xED0
-#define EXPGFX_TRACKED_SOURCE_FRAME_MASKS_OFFSET 0x1010
-#define EXPGFX_POOL_PLANE_OFFSET_SET_IDS_OFFSET  0x1020
-#define EXPGFX_POOL_ACTIVE_COUNTS_OFFSET         0x1070
-#define EXPGFX_POOL_ACTIVE_MASKS_OFFSET          0x10C0
-#define EXPGFX_SLOT_POOL_BASES_OFFSET            0x1200
-
-#define EXPGFX_STATIC_POOL_SLOT_TYPE_IDS_OFFSET         0x30
-#define EXPGFX_STATIC_POOL_FRAME_FLAGS_OFFSET           0xD0
-#define EXPGFX_STATIC_QUAD_TEMPLATE_A_OFFSET            0x150
-#define EXPGFX_STATIC_QUAD_TEMPLATE_B_OFFSET            0x168
-#define EXPGFX_STATIC_MISMATCH_ADD_REMOVE_STRING_OFFSET 0x358
-#define EXPGFX_STATIC_NO_TEXTURE_STRING_OFFSET          0x384
 
 /*
  * Flag names describe observed behavior in expgfx_addremove and drawGlow. Keep
@@ -143,7 +121,7 @@
 #define EXPGFX_SOURCE_SEQID_MATCH_ALL         0xD4
 #define EXPGFX_QUAD_TEXCOORD_MAX              0x80
 #define EXPGFX_QUEUE_DEPTH_SLOT_TYPE_MASK     0x21
-#define EXPGFX_STATIC_PLANE_OFFSET_SET_COUNT  (EXPGFX_STATIC_POOL_SLOT_TYPE_IDS_OFFSET / sizeof(ExpgfxPlaneOffsets))
+#define EXPGFX_STATIC_PLANE_OFFSET_SET_COUNT  2
 
 typedef struct ExpgfxBounds {
     float minX;
@@ -158,13 +136,6 @@ typedef struct ExpgfxPlaneOffsets {
     f32 offsets[6];
 } ExpgfxPlaneOffsets;
 
-typedef struct ExpgfxPoolSourcePosition {
-    u8 pad00[0x0C];
-    f32 x;
-    f32 y;
-    f32 z;
-} ExpgfxPoolSourcePosition;
-
 typedef union ExpgfxFloatWord {
     int bits;
     f32 value;
@@ -173,24 +144,27 @@ typedef union ExpgfxFloatWord {
 STATIC_ASSERT(sizeof(ExpgfxFloatWord) == 4);
 
 /*
- * Retail warning strings call this structure "exptab". The key fields are
- * still only partially understood, but the table's role and lifetime rules
- * are stable enough to stop treating it as raw integer arrays.
+ * Retail warning strings call this structure "exptab". Live slots share an
+ * entry keyed by source, copied-source parent and texture; refCount counts
+ * their references.
  */
+struct GameObject;
+
 typedef struct ExpgfxTableEntry {
-    /* The add/remove paths key entries by source identity plus an optional attached-source key. */
-    uintptr_t sourceId;
-    uintptr_t attachedTableKey;
+    /* Copied sources retain their parent for the local-to-world transform. */
+    struct GameObject* sourceObject;
+    struct GameObject* sourceParent;
     void* resource;
     u16 refCount;
     s16 resourceId;
 } ExpgfxTableEntry;
 
-STATIC_ASSERT(offsetof(ExpgfxTableEntry, sourceId) == 0x00);
-STATIC_ASSERT(offsetof(ExpgfxTableEntry, attachedTableKey) == sizeof(uintptr_t));
-STATIC_ASSERT(offsetof(ExpgfxTableEntry, resource) == sizeof(uintptr_t) * 2);
-STATIC_ASSERT(offsetof(ExpgfxTableEntry, refCount) == sizeof(uintptr_t) * 3);
-STATIC_ASSERT(offsetof(ExpgfxTableEntry, resourceId) == sizeof(uintptr_t) * 3 + sizeof(u16));
+STATIC_ASSERT(sizeof(ExpgfxTableEntry) == EXPGFX_TABLE_ENTRY_SIZE);
+STATIC_ASSERT(offsetof(ExpgfxTableEntry, sourceObject) == 0x00);
+STATIC_ASSERT(offsetof(ExpgfxTableEntry, sourceParent) == 0x04);
+STATIC_ASSERT(offsetof(ExpgfxTableEntry, resource) == 0x08);
+STATIC_ASSERT(offsetof(ExpgfxTableEntry, refCount) == 0x0C);
+STATIC_ASSERT(offsetof(ExpgfxTableEntry, resourceId) == 0x0E);
 
 #define EXPGFX_EXPTAB_BYTES (EXPGFX_EXPTAB_ENTRY_COUNT * sizeof(ExpgfxTableEntry))
 
@@ -214,83 +188,6 @@ typedef struct ExpgfxAttachedSourceState {
     int attachedTableKey;
 } ExpgfxAttachedSourceState;
 
-typedef union ExpgfxSpawnTextureWord {
-    u32 word;
-    struct {
-        u16 setupFlags;
-        s16 textureId;
-    } parts;
-} ExpgfxSpawnTextureWord;
-
-typedef union ExpgfxSpawnColorPair {
-    u16 word;
-    u8 bytes[2];
-} ExpgfxSpawnColorPair;
-
-/*
- * Spawn requests are sourced from the current expgfx context. Not every word
- * is understood yet, but the stable fields are worth naming directly.
- */
-typedef struct ExpgfxSpawnConfig {
-    void* attachedSource;
-    s32 quadVertex3Pad06;
-    s32 lifetimeFrames;
-    union {
-        struct {
-            s16 sourceVecX;
-            s16 sourceVecY;
-            s16 sourceVecZ;
-            u8 pad12[0x14 - 0x12];
-            ExpgfxFloatWord sourceScale;
-            ExpgfxFloatWord sourcePosX;
-            ExpgfxFloatWord sourcePosY;
-            ExpgfxFloatWord sourcePosZ;
-        };
-        struct {
-            f32 localOffsetX;
-            f32 localOffsetY;
-            f32 localOffsetZ;
-            u8 padLocalOffset18[0x24 - 0x18];
-        } actorAimOffset;
-    };
-    float velocityX;
-    float velocityY;
-    float velocityZ;
-    ExpgfxFloatWord startPosX;
-    ExpgfxFloatWord startPosY;
-    ExpgfxFloatWord startPosZ;
-    float scale;
-    ExpgfxSpawnTextureWord texture;
-    u32 behaviorFlags;
-    u32 renderFlags;
-    u32 overrideColor0;
-    u32 overrideColor1;
-    u32 overrideColor2;
-    ExpgfxSpawnColorPair colorByte0;
-    ExpgfxSpawnColorPair colorByte1;
-    ExpgfxSpawnColorPair colorByte2;
-    u8 pad5E[0x60 - 0x5E];
-    u8 initialAlpha;
-    u8 linkGroup;
-} ExpgfxSpawnConfig;
-
-STATIC_ASSERT(offsetof(ExpgfxSpawnConfig, attachedSource) == 0x00);
-STATIC_ASSERT(offsetof(ExpgfxSpawnConfig, quadVertex3Pad06) == 0x04);
-STATIC_ASSERT(offsetof(ExpgfxSpawnConfig, sourceVecX) == 0x0C);
-STATIC_ASSERT(offsetof(ExpgfxSpawnConfig, actorAimOffset.localOffsetX) == 0x0C);
-STATIC_ASSERT(offsetof(ExpgfxSpawnConfig, actorAimOffset.localOffsetY) == 0x10);
-STATIC_ASSERT(offsetof(ExpgfxSpawnConfig, actorAimOffset.localOffsetZ) == 0x14);
-STATIC_ASSERT(offsetof(ExpgfxSpawnConfig, sourceScale) == 0x14);
-STATIC_ASSERT(offsetof(ExpgfxSpawnConfig, sourcePosZ) == 0x20);
-STATIC_ASSERT(offsetof(ExpgfxSpawnConfig, velocityX) == 0x24);
-STATIC_ASSERT(offsetof(ExpgfxSpawnConfig, startPosX) == 0x30);
-STATIC_ASSERT(offsetof(ExpgfxSpawnConfig, scale) == 0x3C);
-STATIC_ASSERT(offsetof(ExpgfxSpawnConfig, texture) == 0x40);
-STATIC_ASSERT(offsetof(ExpgfxSpawnConfig, texture.parts.textureId) == 0x42);
-STATIC_ASSERT(offsetof(ExpgfxSpawnConfig, behaviorFlags) == 0x44);
-STATIC_ASSERT(offsetof(ExpgfxSpawnConfig, colorByte0) == 0x58);
-STATIC_ASSERT(sizeof(ExpgfxSpawnConfig) == 0x64);
-
 typedef struct ExpgfxResourceEntry {
     void* resource;
     s32 evictionScore;
@@ -304,63 +201,6 @@ STATIC_ASSERT(offsetof(ExpgfxResourceEntry, resourceId) == 0x08);
 STATIC_ASSERT(offsetof(ExpgfxResourceEntry, reserved) == 0x0C);
 STATIC_ASSERT(sizeof(ExpgfxResourceEntry) == 0x10);
 
-/*
- * Recovered shape of the static expgfx data blob. The warning strings and
- * quad templates sit in the same source corridor as the exptab diagnostics,
- * so keeping the layout together makes future offset-to-field promotion
- * less error-prone.
- */
-typedef struct ExpgfxStaticDataLayout {
-    ExpgfxPlaneOffsets planeOffsetSets[EXPGFX_STATIC_PLANE_OFFSET_SET_COUNT];
-    s16 poolSlotTypeIds[EXPGFX_POOL_COUNT];
-    u8 poolFrameFlags[EXPGFX_POOL_COUNT];
-    u8 pad120[EXPGFX_STATIC_QUAD_TEMPLATE_A_OFFSET - (EXPGFX_STATIC_POOL_FRAME_FLAGS_OFFSET + EXPGFX_POOL_COUNT)];
-    Vec3s quadTemplateA[4];
-    Vec3s quadTemplateB[4];
-    u8 pad180[EXPGFX_STATIC_MISMATCH_ADD_REMOVE_STRING_OFFSET -
-              (EXPGFX_STATIC_QUAD_TEMPLATE_B_OFFSET + sizeof(Vec3s) * 4)];
-    char mismatchInAddRemoveString[EXPGFX_STATIC_NO_TEXTURE_STRING_OFFSET -
-                                   EXPGFX_STATIC_MISMATCH_ADD_REMOVE_STRING_OFFSET];
-    char noTextureString[1];
-} ExpgfxStaticDataLayout;
-
-STATIC_ASSERT(offsetof(ExpgfxStaticDataLayout, poolSlotTypeIds) == EXPGFX_STATIC_POOL_SLOT_TYPE_IDS_OFFSET);
-STATIC_ASSERT(offsetof(ExpgfxStaticDataLayout, poolFrameFlags) == EXPGFX_STATIC_POOL_FRAME_FLAGS_OFFSET);
-STATIC_ASSERT(offsetof(ExpgfxStaticDataLayout, quadTemplateA) == EXPGFX_STATIC_QUAD_TEMPLATE_A_OFFSET);
-STATIC_ASSERT(offsetof(ExpgfxStaticDataLayout, quadTemplateB) == EXPGFX_STATIC_QUAD_TEMPLATE_B_OFFSET);
-STATIC_ASSERT(offsetof(ExpgfxStaticDataLayout, mismatchInAddRemoveString) ==
-              EXPGFX_STATIC_MISMATCH_ADD_REMOVE_STRING_OFFSET);
-
-/*
- * Retail diagnostics call the 0x980 table "exptab". This layout captures the
- * surrounding runtime pool state that expgfxRemove, expgfxGetSlot, and
- * expgfx_addremove currently access through offsets.
- */
-typedef struct ExpgfxRuntimeDataLayout {
-    ExpgfxResourceEntry resourceTable[EXPGFX_RESOURCE_TABLE_COUNT];
-    ExpgfxBounds poolBounds[EXPGFX_POOL_COUNT];
-    ExpgfxTableEntry expTab[EXPGFX_EXPTAB_ENTRY_COUNT];
-    u8 poolSourceModes[EXPGFX_POOL_COUNT];
-    uintptr_t poolSourceIds[EXPGFX_POOL_COUNT];
-    s64 trackedSourceFrameMasks[2];
-    u8 poolPlaneOffsetSetIds[EXPGFX_POOL_COUNT];
-    s8 poolActiveCounts[EXPGFX_POOL_COUNT];
-    u32 poolActiveMasks[EXPGFX_POOL_COUNT];
-    uintptr_t slotPoolBases[EXPGFX_POOL_COUNT];
-} ExpgfxRuntimeDataLayout;
-
-STATIC_ASSERT(offsetof(ExpgfxRuntimeDataLayout, resourceTable) == EXPGFX_RESOURCE_TABLE_OFFSET);
-STATIC_ASSERT(offsetof(ExpgfxRuntimeDataLayout, poolBounds) == EXPGFX_POOL_BOUNDS_OFFSET);
-STATIC_ASSERT(offsetof(ExpgfxRuntimeDataLayout, expTab) == EXPGFX_EXPTAB_OFFSET);
-STATIC_ASSERT(offsetof(ExpgfxRuntimeDataLayout, poolSourceModes) == EXPGFX_POOL_SOURCE_MODES_OFFSET);
-STATIC_ASSERT(offsetof(ExpgfxRuntimeDataLayout, poolSourceIds) == EXPGFX_POOL_SOURCE_IDS_OFFSET);
-STATIC_ASSERT(offsetof(ExpgfxRuntimeDataLayout, trackedSourceFrameMasks) == EXPGFX_TRACKED_SOURCE_FRAME_MASKS_OFFSET);
-STATIC_ASSERT(offsetof(ExpgfxRuntimeDataLayout, poolPlaneOffsetSetIds) == EXPGFX_POOL_PLANE_OFFSET_SET_IDS_OFFSET);
-STATIC_ASSERT(offsetof(ExpgfxRuntimeDataLayout, poolActiveCounts) == EXPGFX_POOL_ACTIVE_COUNTS_OFFSET);
-STATIC_ASSERT(offsetof(ExpgfxRuntimeDataLayout, poolActiveMasks) == EXPGFX_POOL_ACTIVE_MASKS_OFFSET);
-STATIC_ASSERT(offsetof(ExpgfxRuntimeDataLayout, slotPoolBases) == EXPGFX_SLOT_POOL_BASES_OFFSET);
-STATIC_ASSERT(sizeof(ExpgfxRuntimeDataLayout) == 0x1340);
-
 typedef struct ExpgfxSlotStateBits {
     u8 value;
 } ExpgfxSlotStateBits;
@@ -368,7 +208,8 @@ typedef struct ExpgfxSlotStateBits {
 /*
  * The first 0x40 bytes of each slot double as the cached quad stream rendered
  * by drawGlow. Several lifetime fields below intentionally alias otherwise
- * unused or alpha bytes in this stream.
+ * unused or alpha bytes in this stream. Only vertex 0 supplies the rendered
+ * color; the other alpha bytes hold the start RGB for the lifetime countdown.
  */
 typedef struct ExpgfxQuadVertex {
     s16 x;
@@ -384,17 +225,27 @@ typedef struct ExpgfxQuadVertex {
 } ExpgfxQuadVertex;
 
 typedef struct ExpgfxSlot {
-    u8 pad00[0x06];
-    s16 lifetimeFrame;
-    u8 pad08[0x0F - 0x08];
-    u8 initialAlpha;
-    u8 pad10[0x16 - 0x10];
-    s16 lifetimeFrameLimit;
-    u8 pad18[0x26 - 0x18];
-    s16 sequenceId;
-    u8 pad28[0x36 - 0x28];
-    s16 impactEffectId;
-    u8 pad38[0x40 - 0x38];
+    union {
+        ExpgfxQuadVertex quad[4];
+        struct {
+            u8 pad00[0x06];
+            s16 lifetimeFrame;
+            u8 pad08[0x0F - 0x08];
+            u8 initialAlpha;
+            u8 pad10[0x16 - 0x10];
+            s16 lifetimeFrameLimit;
+            u8 pad18[0x1F - 0x18];
+            u8 startColorR;
+            u8 pad20[0x26 - 0x20];
+            s16 sequenceId;
+            u8 pad28[0x2F - 0x28];
+            u8 startColorG;
+            u8 pad30[0x36 - 0x30];
+            s16 impactEffectId;
+            u8 pad38[0x3F - 0x38];
+            u8 startColorB;
+        };
+    };
     s16 sourceVecX;
     s16 sourceVecY;
     s16 sourceVecZ;
@@ -419,9 +270,9 @@ typedef struct ExpgfxSlot {
     u16 scaleStep;
     u8 encodedTableIndex;
     ExpgfxSlotStateBits stateBits;
-    u8 colorByte0;
-    u8 colorByte1;
-    u8 colorByte2;
+    u8 endColorR;
+    u8 endColorG;
+    u8 endColorB;
     u8 pad8F[0x90 - 0x8F];
     f32 renderX;
     f32 renderY;
@@ -430,6 +281,14 @@ typedef struct ExpgfxSlot {
 } ExpgfxSlot;
 
 STATIC_ASSERT(sizeof(ExpgfxSlot) == EXPGFX_SLOT_SIZE);
+STATIC_ASSERT(sizeof(ExpgfxQuadVertex) == 0x10);
+STATIC_ASSERT(offsetof(ExpgfxQuadVertex, texS) == 0x08);
+STATIC_ASSERT(offsetof(ExpgfxQuadVertex, colorR) == 0x0C);
+STATIC_ASSERT(offsetof(ExpgfxQuadVertex, alpha) == 0x0F);
+STATIC_ASSERT(offsetof(ExpgfxSlot, quad) == 0x00);
+STATIC_ASSERT(offsetof(ExpgfxSlot, startColorR) == 0x1F);
+STATIC_ASSERT(offsetof(ExpgfxSlot, startColorG) == 0x2F);
+STATIC_ASSERT(offsetof(ExpgfxSlot, startColorB) == 0x3F);
 STATIC_ASSERT(offsetof(ExpgfxSlot, lifetimeFrame) == 0x06);
 STATIC_ASSERT(offsetof(ExpgfxSlot, initialAlpha) == 0x0F);
 STATIC_ASSERT(offsetof(ExpgfxSlot, lifetimeFrameLimit) == 0x16);
@@ -448,32 +307,30 @@ STATIC_ASSERT(offsetof(ExpgfxSlot, scaleTarget) == 0x86);
 STATIC_ASSERT(offsetof(ExpgfxSlot, scaleStep) == 0x88);
 STATIC_ASSERT(offsetof(ExpgfxSlot, encodedTableIndex) == 0x8A);
 STATIC_ASSERT(offsetof(ExpgfxSlot, stateBits) == 0x8B);
-STATIC_ASSERT(offsetof(ExpgfxSlot, colorByte0) == 0x8C);
+STATIC_ASSERT(offsetof(ExpgfxSlot, endColorR) == 0x8C);
+STATIC_ASSERT(offsetof(ExpgfxSlot, endColorG) == 0x8D);
+STATIC_ASSERT(offsetof(ExpgfxSlot, endColorB) == 0x8E);
 STATIC_ASSERT(offsetof(ExpgfxSlot, renderX) == 0x90);
 
-#define EXPGFX_STATIC_DATA  ((ExpgfxStaticDataLayout*)gExpgfxStaticData)
-#define EXPGFX_RUNTIME_DATA ((ExpgfxRuntimeDataLayout*)gExpgfxRuntimeData)
-
-extern ExpgfxPlaneOffsets gExpgfxStaticData[];
-extern u8 gExpgfxRuntimeData[];
-extern ExpgfxTableEntry gExpgfxTableEntries[];
-extern ObjAnimComponent* gExpgfxTrackedPoolSourceIds[];
-extern u64 gExpgfxTrackedSourceFrameMasks[];
-extern s16 gExpgfxStaticPoolSlotTypeIds[];
-extern u8 gExpgfxStaticPoolFrameFlags[];
-extern u32 gExpgfxSlotActiveMasks[];
-extern uintptr_t gExpgfxSlotPoolBases[];
+extern ExpgfxPlaneOffsets gExpgfxStaticData[EXPGFX_STATIC_PLANE_OFFSET_SET_COUNT];
+extern ExpgfxResourceEntry gExpgfxResourceEntries[EXPGFX_RESOURCE_TABLE_COUNT];
+extern ExpgfxBounds gExpgfxPoolBounds[EXPGFX_POOL_COUNT];
+extern u8 gExpgfxPoolSourceModes[EXPGFX_POOL_COUNT];
+extern u8 gExpgfxPoolPlaneOffsetSetIds[EXPGFX_POOL_COUNT];
+extern s8 gExpgfxPoolActiveCounts[EXPGFX_POOL_COUNT];
+extern Vec3s gExpgfxQuadTemplateA[4];
+extern Vec3s gExpgfxQuadTemplateB[4];
+extern ExpgfxTableEntry gExpgfxTableEntries[EXPGFX_EXPTAB_ENTRY_COUNT];
+extern struct GameObject* gExpgfxPoolSourceObjects[EXPGFX_POOL_COUNT];
+extern u64 gExpgfxTrackedSourceFrameMasks[2];
+extern s16 gExpgfxStaticPoolSlotTypeIds[EXPGFX_POOL_COUNT];
+extern u8 gExpgfxStaticPoolFrameFlags[EXPGFX_POOL_COUNT];
+extern u32 gExpgfxSlotActiveMasks[EXPGFX_POOL_COUNT];
+extern void* gExpgfxSlotPoolBases[EXPGFX_POOL_COUNT];
 extern int gExpgfxTextureFreeInProgress;
 extern s16 gExpgfxSequenceCounter;
 extern u8 gExpgfxFrameParityBit;
-extern u8 gExpgfxUpdatingActivePools;
 extern u8 gExpgfxRenderResetPending;
-extern uintptr_t gExpgfxLastAddedSlot;
-extern char sExpgfxAddToTableUsageOverflow[];
-extern char sExpgfxExpTabIsFull[];
-extern char sExpgfxInvalidTabIndex[];
-extern char sExpgfxMismatchInAddRemove[];
-extern char sExpgfxScaleOverflow[];
-extern char sExpgfxNoTexture[];
+extern ExpgfxSlot* gExpgfxLastAddedSlot;
 
 #endif /* MAIN_EXPGFX_INTERNAL_H_ */

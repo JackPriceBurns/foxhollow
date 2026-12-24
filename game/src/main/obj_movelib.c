@@ -9,7 +9,7 @@
  * integrator, the RomCurve follow-velocity drivers and a heading/roll/pitch
  * smoother.
  */
-#include "dolphin/math.h"
+#include "MSL_C/PPCEABI/bare/H/math_api.h"
 #include "dolphin/mtx.h"
 #include "main/frame_timing.h"
 #include "main/model_light.h"
@@ -30,8 +30,8 @@
 #include "main/curve.h"
 #include "main/vecmath.h"
 
-f32 gObjLightningClusterRadiusX = 2.0f;
-f32 gObjLightningClusterRadiusY = 0.2f;
+f32 gObjLightningClusterBoltSegmentDensity = 2.0f;
+f32 gObjLightningClusterStrandSegmentDensity = 0.2f;
 f32 gObjLightningClusterLifetime = 20.0f;
 u16 gObjLightningClusterWidth = 0x40;
 
@@ -81,9 +81,9 @@ int Obj_UpdateLightningCluster(GameObject* obj, LightningEffect** entries, int c
             pos[0] += 0.001f * (intensity * (f32)(int)(randomGetRange(0, 0x7d0) - 0x3e8));
             pos[1] += 0.001f * (intensity * (f32)(int)(randomGetRange(0, 0x7d0) - 0x3e8));
             pos[2] += 0.001f * (intensity * (f32)(int)(randomGetRange(0, 0x7d0) - 0x3e8));
-            entries[i] =
-                lightningCreate((const Vec3f*)&obj->anim.localPosX, (const Vec3f*)pos, gObjLightningClusterRadiusX,
-                                           gObjLightningClusterRadiusY, gObjLightningClusterLifetime, gObjLightningClusterWidth, 0);
+            entries[i] = lightningCreate(
+                (const Vec3f*)&obj->anim.localPosX, (const Vec3f*)pos, gObjLightningClusterBoltSegmentDensity,
+                gObjLightningClusterStrandSegmentDensity, gObjLightningClusterLifetime, gObjLightningClusterWidth, 0);
             spawned = 1;
         }
     }
@@ -112,18 +112,18 @@ int Obj_PredictInterceptPoint(GameObject* obj, f32 dt, const Vec3f* targetPos, V
 
     if (obj != Obj_GetPlayerObject())
     {
-        PSVECSubtract((const Vec*)&(obj)->anim.localPosX, (const Vec*)&(obj)->anim.previousLocalPosX, (Vec*)vel);
+        PSVECSubtract((const Vec*)&obj->anim.localPosX, (const Vec*)&obj->anim.previousLocalPosX, (Vec*)vel);
     }
     else
     {
-        vel[0] = (obj)->anim.velocityX;
-        vel[1] = (obj)->anim.velocityY;
-        vel[2] = (obj)->anim.velocityZ;
+        vel[0] = obj->anim.velocityX;
+        vel[1] = obj->anim.velocityY;
+        vel[2] = obj->anim.velocityZ;
     }
     PSVECScale((const Vec*)vel, (Vec*)vel, oneOverTimeDelta);
-    pos[0] = (obj)->anim.localPosX;
-    pos[1] = 15.0f + (obj)->anim.localPosY;
-    pos[2] = (obj)->anim.localPosZ;
+    pos[0] = obj->anim.localPosX;
+    pos[1] = 15.0f + obj->anim.localPosY;
+    pos[2] = obj->anim.localPosZ;
     for (i = 0; i < 5; i++)
     {
         PSVECScale((const Vec*)vel, (Vec*)step,
@@ -276,7 +276,7 @@ int Obj_UpdateRomCurveFollowVelocityIndexed(GameObject* obj, RomCurveWalker* rou
             if ((*gRomCurveInterface)->goNextPointIndexed(route, *pickIdx) != 0)
                 result = -1;
             else
-                result = ((RomCurveDef*)route->node9C)->action;
+                result = ((RomCurveDef*)route->previousNode)->action;
             *pickIdx = 0;
         }
         speed = 2.0f * advanceStep;
@@ -325,7 +325,7 @@ int Obj_UpdateRomCurveFollowVelocity(GameObject* obj, RomCurveWalker* route, f32
             if ((*gRomCurveInterface)->goNextPoint(route) != 0)
                 result = -1;
             else
-                result = ((RomCurveDef*)route->node9C)->action;
+                result = ((RomCurveDef*)route->previousNode)->action;
         }
         speed = 2.0f * advanceStep;
     }

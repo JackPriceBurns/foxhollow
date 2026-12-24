@@ -19,7 +19,7 @@
 #include "main/vecmath.h"
 #include "sys/objects.h"
 #include "main/audio/sfx.h"
-#include "main/dll/dll_02B1_cmbsrc.h"
+#include "dlls/objects/689_CmbSrc.h"
 #include "main/objtype.h"
 #include "sys/objects/lifecycle.h"
 #include "main/objseq.h"
@@ -33,7 +33,6 @@
 #define FIREBALL_FLAG_DISABLED    0x8
 
 #define FIREBALL_SEQID_HIDDEN         0x83E
-#define FIREBALL_SEQID_CMBSRC_RECOLOR 0x6E8
 
 #define FIREBALL_SPIRAL_AMPLITUDE 8.0f
 #define FIREBALL_PI               3.1415927f
@@ -142,7 +141,7 @@ void Fireball_homeToTarget(GameObject* obj, FireballState* state, GameObject* ta
         {
             f32 cosP = mathCosf(dx);
             if (cosP != 0.0f) {
-                t = t / cosP;
+                t /= cosP;
             }
         }
         obj->anim.velocityY = t;
@@ -169,7 +168,7 @@ void Fireball_free(GameObject* obj) {
     if (light != NULL) {
         ModelLightStruct_free(light);
     }
-    (*gExpgfxInterface)->freeSource2((uintptr_t)obj);
+    (*gExpgfxInterface)->freeSource2(obj);
     objFreeObjectType(obj, FIREBALL_OBJECT_GROUP);
 }
 
@@ -242,8 +241,8 @@ void Fireball_hitDetect(GameObject* obj) {
     if (target == NULL) {
         return;
     }
-    if (target->anim.romDefNo == FIREBALL_SEQID_CMBSRC_RECOLOR) {
-        int colorIndex = cmbsrc_getColorIndex(target);
+    if (target->anim.romDefNo == CMBSRC_OBJECT_ID) {
+        int colorIndex = cmbsrc_getColorCycleIndex(target);
         if ((s8)colorIndex != -1) {
             state->colorIndex = (u8)colorIndex;
             if (state->light != NULL) {
@@ -317,7 +316,8 @@ void Fireball_update(GameObject* obj) {
                 (*gWaterfxInterface)
                     ->spawnSplashBurst(obj, obj->anim.localPosX, obj->anim.localPosY, obj->anim.localPosZ, 6.0f);
                 (*gWaterfxInterface)
-                    ->spawnRipple(obj->anim.localPosX, obj->anim.localPosY, obj->anim.localPosZ, *(s16*)obj, 0.0f, 2);
+                    ->spawnCircularRipple(obj->anim.localPosX, obj->anim.localPosY, obj->anim.localPosZ, obj->anim.rotX,
+                                          0.0f, 2);
             }
             {
                 u8 colorIndex = state->colorIndex;

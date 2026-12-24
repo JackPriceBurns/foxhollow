@@ -78,7 +78,7 @@ void MagicLight_free(GameObject* obj) {
     if (state->inRange != 0) {
         getLActions(obj, obj, (u16)state->leaveAction, 0, 0, 0);
     }
-    (*gExpgfxInterface)->freeSource2((uintptr_t)obj);
+    (*gExpgfxInterface)->freeSource2(obj);
 }
 
 void MagicLight_render(GameObject* obj, int renderArg2, int renderArg3, int renderArg4, int renderArg5, s8 visible) {

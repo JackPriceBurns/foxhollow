@@ -4,7 +4,7 @@
  * object callbacks, and rendering code.
  */
 #include "dlls/objects/373_DFropenode.h"
-#include "dolphin/math.h"
+#include "MSL_C/PPCEABI/bare/H/math_api.h"
 #include "dolphin/mtx/vec.h"
 #include "game/objects/object.h"
 #include "main/audio/sfx.h"
@@ -101,7 +101,7 @@ void DFropenode_buildRopeSegmentMesh(const LightmapVertex* templateVertices, int
     out[5].z += endZ;
 }
 
-const f32 gDFropenodeOneHundredth[1] = {0.01f};
+const f32 gDFropenodeOneHundredth[] = {0.01f};
 
 static inline void DFropenode_applyRopeSway(DFropenodeRope* rope) {
     DFropenodeRopeNode* nodes = rope->nodes;
@@ -198,7 +198,7 @@ static inline s16 DFropenode_calculateRopeYaw(f32 dx, f32 dz) {
         angle = angle - 0xffff;
     }
     if (angle < -0x8000) {
-        angle = angle + 0xffff;
+        angle += 0xffff;
     }
 
     return angle;

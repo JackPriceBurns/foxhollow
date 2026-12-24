@@ -71,8 +71,13 @@ void WM_Planets_update(GameObject* obj) {
 
 void WM_Planets_init(GameObject* obj, WmPlanetsMapData* mapData) {
     WmPlanetsState* inner = obj->extra;
-    obj->anim.rootMotionScale = 0.1f * obj->anim.modelInstance->rootMotionScaleBase * (1.0f + mapData->scaleByte);
-    inner->orbitRadius = mapData->base.objectId != 0 ? -(mapData->radiusByte << 4) : 0.0f;
+    f32 a = 0.1f * obj->anim.modelInstance->rootMotionScaleBase;
+    obj->anim.rootMotionScale = a * (1.0f + (f32)(s32)mapData->scaleByte);
+    if (mapData->base.objectId != 0) {
+        inner->orbitRadius = -(f32)(s32)(mapData->radiusByte << 4);
+    } else {
+        inner->orbitRadius = 0.0f;
+    }
     inner->orbitYawStep = randomGetRange(0x64, 0xc8);
     inner->yawStep = randomGetRange(0xc8, 0x190);
     inner->orbitYaw = 0;

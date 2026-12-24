@@ -1,6 +1,7 @@
 #include "main/audio/sfx.h"
+#include "main/dll/dll_0000_gameui.h"
 #include "main/dll/partfx_interface.h"
-#include "dolphin/math.h"
+#include "MSL_C/PPCEABI/bare/H/math_api.h"
 #include "dolphin/mtx.h"
 #include "main/frame_timing.h"
 #include "main/gamebits.h"
@@ -53,9 +54,10 @@
 
 #define ARWSQUADRON_CHILD_OBJ_PROJECTILE 0x6ae
 
-const u32 gArwSquadronDefaultCurveMode = 0x28;
+union ArwSquadronConstU32 { u32 u; };
+const union ArwSquadronConstU32 gArwSquadronDefaultCurveMode = { 0x28 };
 
-const f32 gArwSquadronRangeZBehind[1] = {-100.0f};
+const f32 gArwSquadronRangeZBehind[] = {-100.0f};
 
 static inline int arwsquadron_isPlayerWithinRangeZ(GameObject* obj, f32 range) {
     GameObject* craft = (GameObject*)getArwing();
@@ -80,14 +82,14 @@ void arwsquadron_emitEffects(GameObject* obj, ArwSquadronState* state) {
             } else {
                 pfx.arg3 = -0x63c0;
             }
-            (*gPartfxInterface)->spawnObject(obj, ARW_SQUADRON_PARTFX_SMOKE, &pfx, 4, -1, &flag);
+            (*gPartfxInterface)->spawnEffect(obj, ARW_SQUADRON_PARTFX_SMOKE, &pfx, 4, -1, &flag);
         }
     }
     if ((s8)state->health <= 1) {
         pfx.arg3 = 0xc0a;
         ObjPath_GetPointLocalPosition(obj, 5, &pfx.posX, &pfx.posY, &pfx.posZ);
         pfx.scale = state->fireFxScale;
-        (*gPartfxInterface)->spawnObject(obj, ARW_SQUADRON_PARTFX_FIRE, &pfx, 4, -1, &flag);
+        (*gPartfxInterface)->spawnEffect(obj, ARW_SQUADRON_PARTFX_FIRE, &pfx, 4, -1, &flag);
     }
     if (state->muzzleCount != 0 && (s8)state->health > 1) {
         pfx.arg0 = 0;
@@ -105,7 +107,7 @@ void arwsquadron_emitEffects(GameObject* obj, ArwSquadronState* state) {
 
 void arwsquadron_applyCommandParams(GameObject* obj, ArwSquadronState* state) {
     SquadCmdFlags* flags = &state->flags.cmd;
-    ArwSquadronPathCommand* cmds = (ArwSquadronPathCommand*)state->curve.node9C;
+    ArwSquadronPathCommand* cmds = (ArwSquadronPathCommand*)state->curve.previousNode;
     int i;
 
     if (cmds->signature == 0x28) {
@@ -229,7 +231,9 @@ void arwsquadron_spawnProjectile(GameObject* obj, int pathIdx, int angle, int fl
     f32 pz, py, px;
     GameObject* proj;
     ArwProjectileSetup* setup;
-    if (Obj_IsLoadingLocked() == 0) {
+    u8 canSetupObject;
+    canSetupObject = Obj_CanSetupObject();
+    if (canSetupObject == 0) {
         return;
     }
     ObjPath_GetPointWorldPosition(obj, pathIdx, &px, &py, &pz, 0);
@@ -237,8 +241,8 @@ void arwsquadron_spawnProjectile(GameObject* obj, int pathIdx, int angle, int fl
     setup->base.posX = px;
     setup->base.posY = py;
     setup->base.posZ = pz;
-    setup->rotXByte = ((obj)->anim.rotX + 0x10000 + angle - 0x8000) >> 8;
-    setup->rotYByte = -(obj)->anim.rotY >> 8;
+    setup->rotXByte = (obj->anim.rotX + 0x10000 + angle - 0x8000) >> 8;
+    setup->rotYByte = -obj->anim.rotY >> 8;
     setup->rotZByte = 0;
     setup->base.color[0] = 1;
     setup->base.color[1] = 1;
@@ -260,7 +264,7 @@ void arwsquadron_handleDamage(GameObject* obj, ArwSquadronState* squad) {
     u32 hitVol;
     GameObject* arwing;
 
-    if ((obj)->anim.hitReactState == NULL) {
+    if (obj->anim.hitReactState == NULL) {
         return;
     }
     if (squad->hitFlashActive != 0) {
@@ -274,7 +278,7 @@ void arwsquadron_handleDamage(GameObject* obj, ArwSquadronState* squad) {
         }
     }
     if (ObjHits_GetPriorityHit(obj, &hitObj, 0, &hitVol) != 0 ||
-        ((ObjHitsPriorityState*)(obj)->anim.hitReactState)->lastHitObject != 0) {
+        ((ObjHitsPriorityState*)obj->anim.hitReactState)->lastHitObject != 0) {
         if (flags->acceptsDamage) {
             if (squad->hitFlashActive == 0) {
                 Sfx_PlayFromObjectLimited(obj, SFXTRIG_wmap_nameoff_29e, 4);
@@ -289,17 +293,17 @@ void arwsquadron_handleDamage(GameObject* obj, ArwSquadronState* squad) {
                 storeZeroToFloatParam(&squad->deathTimer);
                 s16toFloat(&squad->deathTimer, 0x78);
                 if (squad->variant == ARW_SQUADRON_VARIANT_FIGHTER) {
-                    spawnExplosion((GameObject*)obj, 100.0f, 1, 0, 1, 1, 0, 0, 0);
-                    (obj)->anim.flags |= OBJANIM_FLAG_HIDDEN;
+                    spawnExplosion(obj, 100.0f, 1, 0, 1, 1, 0, 0, 0);
+                    obj->anim.flags |= OBJANIM_FLAG_HIDDEN;
                     ObjHits_DisableObject(obj);
                     squad->phase = ARW_SQUADRON_STATE_DISABLED;
                     squad->phase = ARW_SQUADRON_STATE_DEAD;
                     if (squad->dialogueVariant == 3) {
-                        headDisplayOpen(0xe);
+                        headDisplayOpen(HEADDISP_KEEPGOING);
                     }
                 } else {
-                    spawnExplosion((GameObject*)obj, 100.0f, 1, 0, 0, 1, 0, 0, 3);
-                    (obj)->anim.flags |= OBJANIM_FLAG_HIDDEN;
+                    spawnExplosion(obj, 100.0f, 1, 0, 0, 1, 0, 0, 3);
+                    obj->anim.flags |= OBJANIM_FLAG_HIDDEN;
                     ObjHits_DisableObject(obj);
                     squad->phase = ARW_SQUADRON_STATE_DEAD;
                 }
@@ -384,9 +388,9 @@ void ARWSquadron_update(GameObject* obj) {
     if (state->dialogueVariant == 1) {
         if (arwsquadron_isPlayerWithinRangeZ(obj, 2700.0f)) {
             if (randomGetRange(0, 1) != 0) {
-                headDisplayOpen(0x10);
+                headDisplayOpen(HEADDISP_ENEMYAPPROACHING);
             } else {
-                headDisplayOpen(0xd);
+                headDisplayOpen(HEADDISP_DANGERAHEAD);
             }
             state->dialogueVariant = 0;
         }
@@ -501,7 +505,7 @@ void ARWSquadron_init(GameObject* obj, ArwSquadronSetup* setup) {
     f32 fxScale;
     f32 pathSpeedScale = 0.25f;
 
-    curveMode = gArwSquadronDefaultCurveMode;
+    curveMode = gArwSquadronDefaultCurveMode.u;
     state = (ArwSquadronState*)obj->extra;
     setupData = setup;
     flags = &state->flags.init;
@@ -607,7 +611,7 @@ void ARWSquadron_init(GameObject* obj, ArwSquadronSetup* setup) {
     state->swayPhaseY = randomGetRange(0, 0xffff);
     state->swaySpeedX = randomGetRange(0xc8, 0x12c);
     state->swaySpeedY = randomGetRange(0xc8, 0x12c);
-    state->rollAmplitude = (f32)randomGetRange(0x3e8, 0x7d0);
+    state->rollAmplitude = randomGetRange(0x3e8, 0x7d0);
     state->dialogueVariant = setupData->dialogueVariant;
 }
 

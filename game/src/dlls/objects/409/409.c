@@ -79,10 +79,10 @@ int dll409_processAnimEvents(GameObject* obj, int unused, ObjSeqState* animUpdat
                 getEnvfxAct(obj, obj, DLL199_ENVFX_A, 0);
                 break;
             case 2:
-                if (gSky2EnvfxActIndex == -1) {
+                if (gSky2EnvfxActIndices[0] == -1) {
                     getEnvfxAct(obj, obj, DLL199_ENVFX_B, 0);
                 } else {
-                    getEnvfxAct(obj, obj, gSky2EnvfxActIndex, 0);
+                    getEnvfxAct(obj, obj, gSky2EnvfxActIndices[0], 0);
                 }
                 break;
             case 3:
@@ -171,9 +171,9 @@ void dll409_update(GameObject* obj) {
     GameObject* player;
     GameObject* found;
     f32 dist;
-    u32 flags;
+    void* flags;
     u32 msg;
-    uintptr_t param;
+    GameObject* param;
     f32 dz;
     u32 brightness;
     int delta;

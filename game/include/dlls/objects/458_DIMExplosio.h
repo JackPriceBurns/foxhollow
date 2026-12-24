@@ -1,6 +1,8 @@
 #ifndef DLLS_OBJECTS_458_DIMEXPLOSIO_H_
 #define DLLS_OBJECTS_458_DIMEXPLOSIO_H_
 
+#include "main/dll/partfx_interface.h"
+
 #include "dlls/object_descriptor.h"
 #include "game/objects/object_fwd.h"
 #include "game/objects/object_setup.h"
@@ -148,7 +150,33 @@ STATIC_ASSERT(offsetof(DimExplosionState, modelKind) == 0xA5D);
 STATIC_ASSERT(offsetof(DimExplosionState, unknownA5E) == 0xA5E);
 STATIC_ASSERT(sizeof(DimExplosionState) == 0xA60);
 
-void explosion_spawnFlame(GameObject* obj, u8 generation, f32 speed, f32 x, f32 y, f32 z);
+typedef struct DimExplosionPartfxSource {
+    PartFxSpawnParams transform;
+    f32 worldPosX;
+    f32 worldPosY;
+    f32 worldPosZ;
+    f32 velocityX;
+    f32 velocityY;
+    f32 velocityZ;
+    void* parent;
+    u8 hostedMapSlot;
+    s8 transformMatrixIndex;
+    u8 alpha;
+    u8 renderAlpha;
+} DimExplosionPartfxSource;
+
+typedef struct DimExplosionTextureTable {
+    int assetIds[4];
+} DimExplosionTextureTable;
+
+STATIC_ASSERT(sizeof(DimExplosionPartfxSource) == 0x38);
+STATIC_ASSERT(offsetof(DimExplosionPartfxSource, transform.scale) == 0x08);
+STATIC_ASSERT(offsetof(DimExplosionPartfxSource, transform.posX) == 0x0C);
+STATIC_ASSERT(offsetof(DimExplosionPartfxSource, worldPosX) == 0x18);
+STATIC_ASSERT(offsetof(DimExplosionPartfxSource, velocityX) == 0x24);
+STATIC_ASSERT(sizeof(DimExplosionTextureTable) == 0x10);
+
+void explosion_spawnFlame(GameObject* obj, f32 speed, u8 generation, f32 x, f32 y, f32 z);
 void explosion_computeColor(f32 age, f32 lifetime, u8 colorMode, u8* outputColor);
 int explosion_getExtraSize(void);
 int explosion_getObjectTypeId(GameObject* obj);

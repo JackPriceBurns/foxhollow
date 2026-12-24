@@ -1,7 +1,8 @@
 /* Runs the final Andross boss fight from the Arwing. */
 #include "main/dll/dll_02BC_andross.h"
+#include "dlls/objects/694_CNThitObjec.h"
 #include "main/audio/music.h"
-#include "dolphin/math.h"
+#include "MSL_C/PPCEABI/bare/H/math_api.h"
 #include "main/pi_dolphin.h"
 #include "main/map_load.h"
 #include "main/audio/sfx.h"
@@ -73,8 +74,10 @@ void andross_spawnBombCollector(GameObject* obj, AndrossState* state) {
     f32 maxDist = 10000.0f;
     GameObject* target;
     ObjPlacement* setup;
+    u8 canSetupObject;
 
-    if (!Obj_IsLoadingLocked()) {
+    canSetupObject = Obj_CanSetupObject();
+    if (canSetupObject == 0) {
         return;
     }
     target = ObjList_FindNearestObjectByDefNo(obj, 0x7e5, &maxDist);
@@ -124,8 +127,10 @@ void andross_spawnSuckAsteroid(GameObject* obj, AndrossState* state) {
     GameObject* projectile;
     int yaw;
     s16 radialAngle;
+    u8 canSetupObject;
 
-    if (!Obj_IsLoadingLocked()) {
+    canSetupObject = Obj_CanSetupObject();
+    if (canSetupObject == 0) {
         return;
     }
     yaw = gAndrossProjectileYaw;
@@ -155,8 +160,10 @@ void andross_spawnAsteroid(GameObject* obj, AndrossState* state) {
     int yawOffset;
     int pitch;
     GfProjectileSetup* setup;
+    u8 canSetupObject;
 
-    if (!Obj_IsLoadingLocked()) {
+    canSetupObject = Obj_CanSetupObject();
+    if (canSetupObject == 0) {
         return;
     }
     yawOffset = (s16)(randomGetRange(-0x1f40, 0x1f40) - 0x8000);
@@ -182,8 +189,10 @@ void andross_spawnAimedRing(GameObject* obj, AndrossState* state, int unused) {
     f32 dx, dz, horizontalDistance;
     int yaw;
     GfProjectileSetup* setup;
+    u8 canSetupObject;
 
-    if (!Obj_IsLoadingLocked()) {
+    canSetupObject = Obj_CanSetupObject();
+    if (canSetupObject == 0) {
         return;
     }
     dx = state->cachedPosX - state->arwingObj->anim.localPosX;
@@ -287,12 +296,12 @@ void andross_processPartHits(GameObject* obj, AndrossState* state) {
                 primaryTextureState = 0;
             }
             texture = objFindTexture(obj, textureIndex * 2, 0);
-            texture->textureId = primaryTextureState << 8;
+            texture->frameFixed = primaryTextureState << 8;
             if ((u32)textureIndex == 2 && (u8)textureState == 1) {
                 textureState = 0;
             }
             texture = objFindTexture(obj, textureIndex * 2 + 1, 0);
-            texture->textureId = (u8)textureState << 8;
+            texture->frameFixed = (u8)textureState << 8;
         }
     }
 }
@@ -533,7 +542,7 @@ void andross_updateBombCollector(GameObject* obj, AndrossState* state) {
             andross_spawnBombCollector(obj, state);
         }
     } else if (mainGetBit(GAMEBIT_AndrossRelated0012) != 0) {
-        state->spawnCooldown = (f32)randomGetRange(1, 0x14);
+        state->spawnCooldown = randomGetRange(1, 0x14);
         mainSetBits(GAMEBIT_AndrossRelated0012, 0);
     }
 }
@@ -555,7 +564,7 @@ int andross_getObjectTypeId(void) {
 }
 
 void andross_free(GameObject* obj) {
-    freeNewShadowDistortionTexture();
+    newshadows_freeDistortionTexture();
     Rcp_DisableDistortionFilter();
 }
 
@@ -577,8 +586,6 @@ f32 gAndrossMoveAnimSpeeds[23] = {
     0.01f, 0.01f, 0.005f, 0.005f, 0.08f, 0.007f, 0.007f, 0.007f, 0.007f, 0.007f, 0.007f, 0.007f,
     0.03f, 0.03f, 0.02f,  0.02f,  0.01f, 0.02f,  0.02f,  0.02f,  0.02f,  0.007f, 0.003f,
 };
-
-
 
 void andross_update(GameObject* boss) {
     AndrossState* state = boss->extra;
@@ -1245,6 +1252,7 @@ void andross_update(GameObject* boss) {
         u8 ringSpawnIndex;
         AndrossChildSetup* ringSetup;
         s16 spawnDelay;
+        u8 canSetupObject;
 
         if (actionChanged) {
             andross_setMove(boss, 0x13);
@@ -1272,20 +1280,23 @@ void andross_update(GameObject* boss) {
         }
         for (ringSpawnIndex = 0; ringSpawnIndex < 2; ringSpawnIndex++) {
             if (state->silverRing == NULL && state->actionTimer <= (spawnDelay = ringSpawnDelays[ringSpawnIndex]) &&
-                previousDuration > spawnDelay && Obj_IsLoadingLocked() != 0) {
-                ringSetup =
-                    (AndrossChildSetup*)Obj_AllocObjectSetup(sizeof(AndrossChildSetup), ANDROSS_CHILD_OBJ_SILVER_RING);
-                ringSetup->base.posX = state->cachedPosX;
-                ringSetup->base.posY = state->cachedPosY;
-                ringSetup->base.posZ = state->cachedPosZ;
-                ringSetup->base.color[0] = 1;
-                ringSetup->base.color[1] = 1;
-                ringSetup->flags = -1;
-                state->silverRing = loadObjectAtObject(boss, &ringSetup->base);
-                if (state->silverRing != NULL) {
-                    state->silverRing->anim.alpha = 0xff;
-                    state->silverRing->anim.renderAlpha = 0xff;
-                    state->silverRingLifetime = gAndrossSpawnedObjectLifetime;
+                previousDuration > spawnDelay) {
+                canSetupObject = Obj_CanSetupObject();
+                if (canSetupObject > 0) {
+                    ringSetup = (AndrossChildSetup*)Obj_AllocObjectSetup(sizeof(AndrossChildSetup),
+                                                                         ANDROSS_CHILD_OBJ_SILVER_RING);
+                    ringSetup->base.posX = state->cachedPosX;
+                    ringSetup->base.posY = state->cachedPosY;
+                    ringSetup->base.posZ = state->cachedPosZ;
+                    ringSetup->base.color[0] = 1;
+                    ringSetup->base.color[1] = 1;
+                    ringSetup->flags = -1;
+                    state->silverRing = loadObjectAtObject(boss, &ringSetup->base);
+                    if (state->silverRing != NULL) {
+                        state->silverRing->anim.alpha = 0xff;
+                        state->silverRing->anim.renderAlpha = 0xff;
+                        state->silverRingLifetime = gAndrossSpawnedObjectLifetime;
+                    }
                 }
             }
         }
@@ -1371,9 +1382,9 @@ void andross_update(GameObject* boss) {
                 }
             } else {
                 state->actionTimer = randomGetRange(0x14, 0x1e);
-                state->targetPosX = (f32)randomGetRange((int)-gAndrossSpawnRandX, gAndrossSpawnRandX) + state->homePosX;
-                state->targetPosY = (f32)randomGetRange((int)-gAndrossSpawnRandY, gAndrossSpawnRandY) + state->homePosY;
-                state->targetPosZ = (f32)randomGetRange((int)-gAndrossSpawnRandZ, gAndrossSpawnRandZ) + state->homePosZ;
+                state->targetPosX = randomGetRange((int)-gAndrossSpawnRandX, gAndrossSpawnRandX) + state->homePosX;
+                state->targetPosY = randomGetRange((int)-gAndrossSpawnRandY, gAndrossSpawnRandY) + state->homePosY;
+                state->targetPosZ = randomGetRange((int)-gAndrossSpawnRandZ, gAndrossSpawnRandZ) + state->homePosZ;
             }
         }
         if ((state->signalFlags & ANDROSS_SIGNAL_BRAIN_DEFEATED) != 0) {
@@ -1424,7 +1435,7 @@ void andross_update(GameObject* boss) {
             rotationError = rotationError - 0xffff;
         }
         if (rotationError < -0x8000) {
-            rotationError = rotationError + 0xffff;
+            rotationError += 0xffff;
         }
         rotationDelta = rotationError;
         if (rotationDelta < 0) {
@@ -1597,7 +1608,7 @@ void andross_update(GameObject* boss) {
     }
 
     if (rotationError < -0x8000) {
-        rotationError = rotationError + 0xffff;
+        rotationError += 0xffff;
     }
 
     state->rotXSpeed +=
@@ -1625,7 +1636,7 @@ void andross_update(GameObject* boss) {
         andross_updateAimTarget(boss, 0x1e);
         andross_updateAimTarget(boss, 0x76f);
         andross_updateAimTarget(boss, 0x814);
-        andross_updateAimTarget(boss, 0x6cf);
+        andross_updateAimTarget(boss, CNTHIT_OBJECT_ID);
     }
 }
 
@@ -1651,7 +1662,7 @@ void andross_init(GameObject* obj, ObjPlacement* setup) {
     state->handsInitialized = 1;
     ObjHits_SetTargetMask(obj, 4);
     obj->animEventCallback = andross_SeqFn;
-    createNewShadowDistortionTexture();
+    newshadows_createDistortionTexture();
     andross_setModelAlpha(Obj_GetActiveModel(obj)->file, 0.0f);
     mainSetBits(GAMEBIT_AndrossRelated000D, 0);
     unlockLevel(0, 0, 1);

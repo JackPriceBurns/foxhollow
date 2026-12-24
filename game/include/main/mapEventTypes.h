@@ -6,7 +6,7 @@
 typedef struct TrickyStats {
     u8 energy;
     u8 maxEnergy;
-    u8 ballReturnCount;
+    u8 ballReturnCount; /* increments per successful fetch; color selector changes every 10 returns */
     u8 unknown03;
 } TrickyStats;
 
@@ -25,7 +25,7 @@ typedef struct MapEventInterface {
     void (*clearRestartPoint)(void);
     int (*getRestartGameNotCleared)(void);
     void (*pad34_slots[3])(void);
-    u8 (*getMapAct)(s32 mapId);
+    u8 (*getMapAct)(int mapId);
     void (*setMapAct)(int mapId, int act);
     void (*setMapActLut)(int value, int idx);
     u8 (*getObjGroupStatus)(int mapId, int shift);
@@ -49,7 +49,7 @@ typedef struct MapEventInterface {
 
 extern MapEventInterface** gMapEventInterface;
 
-static inline u8 mapEventGetMapAct(s32 mapId) {
+static inline u8 mapEventGetMapAct(int mapId) {
     return (*gMapEventInterface)->getMapAct(mapId);
 }
 

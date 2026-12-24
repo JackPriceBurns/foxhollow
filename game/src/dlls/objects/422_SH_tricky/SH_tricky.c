@@ -6,7 +6,8 @@
  * The command bits are restored after Tricky returns to the EarthWalker Queen.
  */
 #include "dlls/objects/422_SH_tricky.h"
-#include "main/dll/dll_00C4_tricky.h"
+
+#include "dlls/objects/196_Tricky.h"
 #include "main/gamebit_ids.h"
 #include "main/gamebits.h"
 #include "sys/objects/lifecycle.h"
@@ -27,8 +28,8 @@ void shTricky_update(GameObject* obj) {
     switch (state->phase) {
     case SH_TRICKY_PHASE_WAIT_TRIGGER:
         if (mainGetBit(SH_TRICKY_TRIGGER_GAMEBIT) != 0) {
-            mainSetBits(GAMEBIT_Tricky_Usable, 0);
-            mainSetBits(GAMEBIT_TrickyWarpEnabled, 0);
+            mainSetBits(GAMEBIT_Tricky_Unlocked_Sidekick_Commands, 0);
+            mainSetBits(GAMEBIT_Tricky_Spawns, 0);
             mainSetBits(GAMEBIT_MaybeHaveTricky, 1);
             state->phase = SH_TRICKY_PHASE_REQUEST_DELAY;
         }
@@ -43,8 +44,8 @@ void shTricky_update(GameObject* obj) {
         break;
     case SH_TRICKY_PHASE_WAIT_RETURN_TO_QUEEN:
         if (mainGetBit(GAMEBIT_SH_ReturnedToQueen) != 0) {
-            mainSetBits(GAMEBIT_Tricky_Usable, 1);
-            mainSetBits(GAMEBIT_TrickyWarpEnabled, 1);
+            mainSetBits(GAMEBIT_Tricky_Unlocked_Sidekick_Commands, 1);
+            mainSetBits(GAMEBIT_Tricky_Spawns, 1);
             mainSetBits(GAMEBIT_MaybeHaveTricky, 0);
         }
         break;
@@ -55,11 +56,16 @@ void shTricky_update(GameObject* obj) {
 
 void shTricky_init(GameObject* obj) {
     ShTrickyState* state = obj->extra;
-    if (fhConfigRevision() == 1 && mainGetBit(GAMEBIT_Tricky_Usable) != 0) {
-        mainSetBits(GAMEBIT_SH_ReturnedToQueen, 0);
-    }
     if (mainGetBit(GAMEBIT_SH_ReturnedToQueen) != 0) {
-        state->phase = SH_TRICKY_PHASE_COMPLETE;
+        if (fhConfigRevision() == 1) {
+            if (mainGetBit(GAMEBIT_Tricky_Unlocked_Sidekick_Commands) != 0) {
+                state->phase = SH_TRICKY_PHASE_COMPLETE;
+            } else {
+                mainSetBits(GAMEBIT_SH_ReturnedToQueen, 0);
+            }
+        } else {
+            state->phase = SH_TRICKY_PHASE_COMPLETE;
+        }
     } else {
         state->phase = SH_TRICKY_PHASE_WAIT_TRIGGER;
     }

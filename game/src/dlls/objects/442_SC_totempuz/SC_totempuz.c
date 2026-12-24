@@ -79,7 +79,7 @@ static void sc_totempuzzle_setTexture(GameObject* obj, enum ScTotemPuzzleTexture
     ObjTextureRuntimeSlot* texture = objFindTexture(obj, 0, 0);
 
     if (texture != NULL) {
-        texture->textureId = textureId;
+        texture->frameFixed = textureId;
     }
 }
 

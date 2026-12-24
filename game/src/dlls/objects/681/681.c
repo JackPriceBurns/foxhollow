@@ -15,10 +15,9 @@
  * point lights within a radius; pointlight_setEffectState is the entry point
  * it calls.
  */
+#include "main/dll/LGT/dll_02A9_lgtpointlight.h"
 #include "main/frame_timing.h"
 #include "main/gamebits.h"
-#include "dlls/object_descriptor.h"
-#include "main/dll/LGT/dll_02A9_lgtpointlight.h"
 #include "main/objtype.h"
 #include "main/sky.h"
 #include "sys/objects.h"
@@ -52,7 +51,7 @@ int PointLight_getObjectTypeId(void)
 
 void PointLight_free(GameObject* obj)
 {
-    PointLightState* state = (obj)->extra;
+    PointLightState* state = obj->extra;
     if (state->light != NULL)
     {
         ModelLightStruct_free(state->light);
@@ -126,12 +125,12 @@ void PointLight_init(GameObject* obj, PointLightSetup* setup)
     u8 colorR, colorG, colorB;
     Vec3f vec;
     PointLightSetup* setupData = setup;
-    PointLightState* state = (obj)->extra;
+    PointLightState* state = obj->extra;
 
     vec = *(Vec3f*)gPointLightInitialDirection;
 
-    (obj)->anim.rotX = (s16)(setupData->rotXByte << 8);
-    (obj)->anim.rotY = (s16)(setupData->rotYByte << 8);
+    obj->anim.rotX = (s16)(setupData->rotXByte << 8);
+    obj->anim.rotY = (s16)(setupData->rotYByte << 8);
 
     if (state->light == NULL)
     {

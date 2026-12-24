@@ -10,7 +10,7 @@
 
 #include "main/audio/sfx.h"
 #include "main/audio/sfx_trigger_ids.h"
-#include "main/dll/baddie_placement.h"
+#include "dlls/objects/201_Baddie.h"
 #include "main/dll/dll_0082_modgfx.h"
 #include "main/frame_timing.h"
 #include "main/gamebit_ids.h"
@@ -58,6 +58,7 @@ void dfshObjCreator_update(GameObject* obj) {
     DFSHObjCreatorState* state;
     Dll82Interface** effectResource;
     EnemyPlacement* sharpClawSetup;
+    u8 canSetupObject;
 
     placement = (const DFSHObjCreatorPlacement*)obj->anim.placementData;
     state = obj->extra;
@@ -81,7 +82,8 @@ void dfshObjCreator_update(GameObject* obj) {
         state->spawnTimer = (s16)(state->spawnTimer - state->spawnTimerRate * (int)timeDelta);
     }
 
-    if (Obj_IsLoadingLocked() != 0 && state->spawnTimer <= 0) {
+    canSetupObject = Obj_CanSetupObject();
+    if (canSetupObject > 0 && state->spawnTimer <= 0) {
         sharpClawSetup = (EnemyPlacement*)Obj_AllocObjectSetup(sizeof(EnemyPlacement),
                                                                              DFSH_OBJ_CREATOR_SHARPCLAW_OBJECT_ID);
         sharpClawSetup->base.posX = placement->base.posX;
@@ -93,7 +95,7 @@ void dfshObjCreator_update(GameObject* obj) {
         sharpClawSetup->base.color[2] = placement->base.color[2];
         sharpClawSetup->base.color[3] = placement->base.color[3];
         sharpClawSetup->initialWeaponId = DFSH_OBJ_CREATOR_SHARPCLAW_INITIAL_WEAPON;
-        sharpClawSetup->gameBit = GAMEBIT_SHARPCLAW_STATE_01E7;
+        sharpClawSetup->gameBit = GAMEBIT_Dll199Related01E7;
         sharpClawSetup->unk30 = -1;
         sharpClawSetup->gameBit2 = -1;
         sharpClawSetup->unk1C = -1;

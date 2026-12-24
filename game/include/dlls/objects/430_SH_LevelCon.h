@@ -5,6 +5,10 @@
 #include "game/objects/object_fwd.h"
 #include "main/gamebit_latch.h"
 
+typedef struct GameBitLatchState {
+    int activeMask;
+} GameBitLatchState;
+
 typedef struct ShLevelControlState {
     u32 flags;
     u8 sceneDelay;
@@ -16,6 +20,9 @@ typedef struct ShLevelControlState {
     s16 dayNightMusicLatch;
     s16 musicLatch;
 } ShLevelControlState;
+
+STATIC_ASSERT(sizeof(GameBitLatchState) == 0x04);
+STATIC_ASSERT(offsetof(GameBitLatchState, activeMask) == 0x00);
 
 STATIC_ASSERT(sizeof(ShLevelControlState) == 0x14);
 STATIC_ASSERT(offsetof(ShLevelControlState, flags) == 0x00);

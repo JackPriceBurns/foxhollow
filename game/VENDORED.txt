@@ -1,3 +1,3 @@
 source: github.com/zcanann/SFA-Decomp
-commit: efab99b48437af0bde4ec48b5f9a1a13629ae0b2
-vendored: src/main src/dlls src/track src/musyx include (minus include/dolphin)
+commit: 0c78175e0e339e2acf0ee2c9631c93c745075c6a
+vendored: src/main src/dlls src/track src/musyx src/MSL_C include (minus include/dolphin)

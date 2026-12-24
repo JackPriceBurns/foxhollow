@@ -522,8 +522,8 @@ static void fhBjmBlendPass(const FhBjmPass* ctx, u8* srcABase, u8* srcBBase, f32
     for (j = 0; j < ctx->jointCount; j++)
     {
         const ModelBone* bone = &ctx->joints[j];
-        size_t idxA = (size_t)bone->idx[1] * FH_BJM_RECORD_STRIDE;
-        size_t idxB = (size_t)bone->idx[2] * FH_BJM_RECORD_STRIDE;
+        size_t idxA = (size_t)bone->animationMatrixSlots[0] * FH_BJM_RECORD_STRIDE;
+        size_t idxB = (size_t)bone->animationMatrixSlots[1] * FH_BJM_RECORD_STRIDE;
         const u8* srcA = srcABase + idxA;
         const u8* srcB = srcBBase + idxB;
         u8* dst = dstBase + idxA;
@@ -531,7 +531,7 @@ static void fhBjmBlendPass(const FhBjmPass* ctx, u8* srcABase, u8* srcBBase, f32
 
         if ((mode & FH_BJM_MODE_SCRATCH_ANY) != 0)
         {
-            size_t outOff = (size_t)(bone->idx[0] & 0x7f) * FH_BJM_RECORD_STRIDE;
+            size_t outOff = (size_t)(bone->outputMatrixIndexFlags & 0x7f) * FH_BJM_RECORD_STRIDE;
 
             dst = dstBase + outOff;
             if ((mode & (FH_BJM_MODE_SRC_A_SCRATCH | FH_BJM_MODE_SRC_B_SCRATCH)) != 0)
@@ -581,8 +581,8 @@ static void fhBjmBlendPass(const FhBjmPass* ctx, u8* srcABase, u8* srcBBase, f32
     for (j = 0; j < ctx->jointCount; j++)
     {
         const ModelBone* bone = &ctx->joints[j];
-        size_t outOff = (size_t)(bone->idx[0] & 0x7f) * FH_BJM_RECORD_STRIDE;
-        const u8* rec = dstBase + (size_t)bone->idx[1] * FH_BJM_RECORD_STRIDE;
+        size_t outOff = (size_t)(bone->outputMatrixIndexFlags & 0x7f) * FH_BJM_RECORD_STRIDE;
+        const u8* rec = dstBase + (size_t)bone->animationMatrixSlots[0] * FH_BJM_RECORD_STRIDE;
         f32 qa[4];
         f32 qb[4];
         f32 q[4];
@@ -623,7 +623,7 @@ static void fhBjmBlendPass(const FhBjmPass* ctx, u8* srcABase, u8* srcBBase, f32
         }
         else
         {
-            fhBjmQuatFromEuler(srcABase + (size_t)bone->idx[1] * FH_BJM_RECORD_STRIDE, qa);
+            fhBjmQuatFromEuler(srcABase + (size_t)bone->animationMatrixSlots[0] * FH_BJM_RECORD_STRIDE, qa);
         }
 
         if ((mode & FH_BJM_MODE_SRC_B_SCRATCH) != 0)
@@ -637,7 +637,7 @@ static void fhBjmBlendPass(const FhBjmPass* ctx, u8* srcABase, u8* srcBBase, f32
         }
         else
         {
-            fhBjmQuatFromEuler(srcBBase + (size_t)bone->idx[2] * FH_BJM_RECORD_STRIDE, qb);
+            fhBjmQuatFromEuler(srcBBase + (size_t)bone->animationMatrixSlots[1] * FH_BJM_RECORD_STRIDE, qb);
         }
 
         dot = ((qa[0] * qb[0]) + (qa[1] * qb[1])) + (qa[2] * qb[2]);
@@ -655,7 +655,7 @@ static void fhBjmBlendPass(const FhBjmPass* ctx, u8* srcABase, u8* srcBBase, f32
         }
         qa[3] *= oneMinusT;
 
-        tag = (s32)(s8)bone->idx[0];
+        tag = (s32)(s8)bone->outputMatrixIndexFlags;
         if ((tag & ctx->flags) < 0)
         {
             continue;
@@ -773,7 +773,7 @@ static void fhBjmEulerPass(const FhBjmPass* ctx, const u8* recBase)
     for (j = 0; j < ctx->jointCount; j++)
     {
         const ModelBone* bone = &ctx->joints[j];
-        s32 tag = (s32)(s8)bone->idx[0];
+        s32 tag = (s32)(s8)bone->outputMatrixIndexFlags;
         s32 outIdx = tag & ctx->flags;
         const u8* rec;
         u8* mtx;
@@ -801,7 +801,7 @@ static void fhBjmEulerPass(const FhBjmPass* ctx, const u8* recBase)
         }
 
         mtx = ctx->mtxBase + (size_t)outIdx * FH_BJM_MTX_STRIDE;
-        rec = recBase + (size_t)bone->idx[1] * FH_BJM_RECORD_STRIDE;
+        rec = recBase + (size_t)bone->animationMatrixSlots[0] * FH_BJM_RECORD_STRIDE;
 
         fhBjmSinCos((s32)fhBjmGetU16(rec, 0), &cx, &sx);
         fhBjmSinCos((s32)fhBjmGetU16(rec, 2), &cy, &sy);
@@ -883,7 +883,7 @@ static void fhBjmConcatPass(const FhBjmPass* ctx, u8* dst, int mode)
     for (j = 0; j < ctx->jointCount; j++)
     {
         const ModelBone* bone = &ctx->joints[j];
-        s32 tag = (s32)(s8)bone->idx[0];
+        s32 tag = (s32)(s8)bone->outputMatrixIndexFlags;
         s32 outIdx = tag & ctx->flags;
         MtxPtr parent;
         MtxPtr child;
@@ -911,22 +911,24 @@ static void fhBjmConcatPass(const FhBjmPass* ctx, u8* dst, int mode)
     }
 }
 
-void modelAnimBuildJointMatrices(int* out, u8* dst, void* animState, u8* jointData, int jointCount,
-                                 u8* scratch, int flags, int mode)
+void modelAnimBuildJointMatrices(u8** jointWorkspace, f32* rootTransform, struct ObjAnimState* animState,
+                                 const struct ModelBone* bones, int jointCount,
+                                 const struct ModelJointAdjustment* jointAdjustments, int flags, int mode)
 {
-    ObjAnimState* work = (ObjAnimState*)animState;
+    ObjAnimState* work = animState;
     FhBjmPass ctx;
-    const s16* overrides = (const s16*)scratch;
+    const s16* overrides = (const s16*)jointAdjustments;
+    u8* dst = (u8*)rootTransform;
     u8* recA = sFhBjmRecords;
     u8* recB = sFhBjmRecords + FH_BJM_RECORD_CHANNEL_B;
 
-    if (out == NULL || animState == NULL || jointData == NULL || jointCount <= 0)
+    if (jointWorkspace == NULL || animState == NULL || bones == NULL || jointCount <= 0)
     {
         return;
     }
 
-    ctx.mtxBase = *(u8**)out;
-    ctx.joints = (const ModelBone*)jointData;
+    ctx.mtxBase = *jointWorkspace;
+    ctx.joints = bones;
     ctx.jointCount = jointCount;
     ctx.flags = flags;
 

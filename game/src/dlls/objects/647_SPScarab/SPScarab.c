@@ -20,7 +20,7 @@
 #include "main/objfx.h"
 #include "main/vecmath.h"
 #include "main/audio/sfx_trigger_ids.h"
-#include "dolphin/math.h"
+#include "MSL_C/PPCEABI/bare/H/math_api.h"
 #include "main/audio/sfx.h"
 
 const u8 gSpScarabPaletteBytes[3] = {0x02, 0x13, 0x16};
@@ -75,7 +75,7 @@ void SPScarab_update(GameObject* obj) {
     f32 distance;
     f32 phase;
     f32 outV[3];
-    TrackBBoxHit hit_buf;
+    TrackLineIntersectResult hit_buf;
 
     state = (SpscarabState*)obj->extra;
     placement = (SpscarabPlacement*)obj->anim.placementData;
@@ -89,7 +89,7 @@ void SPScarab_update(GameObject* obj) {
 
     distance = sqrtf(obj->anim.velocityX * obj->anim.velocityX + obj->anim.velocityZ * obj->anim.velocityZ);
 
-    ObjAnim_SampleRootCurvePhase(&obj->anim, distance, &phase);
+    ObjAnim_SampleRootCurvePhase(obj, distance, &phase);
     ObjAnim_AdvanceCurrentMove(obj, phase, timeDelta, 0);
 
     if (obj->anim.localPosY < state->groundY) {
@@ -109,8 +109,8 @@ void SPScarab_update(GameObject* obj) {
     if (getXZDistanceSquared(&Obj_GetPlayerObject()->anim.worldPosX, &obj->anim.worldPosX) < 100.0f) {
         Sfx_PlayFromObject(obj, (u16)state->sfxId);
         itemPickupDoParticleFx(obj, 1.0f, state->mode, 0x28);
-        obj->objectFlags = obj->objectFlags | OBJECT_OBJFLAG_UPDATE_DISABLED;
-        obj->anim.flags = obj->anim.flags | OBJANIM_FLAG_HIDDEN;
+        obj->objectFlags |= OBJECT_OBJFLAG_UPDATE_DISABLED;
+        obj->anim.flags |= OBJANIM_FLAG_HIDDEN;
 
         {
             int notifyArgB = (placement->kind == 0) ? 1 : 0;
@@ -134,11 +134,11 @@ void SPScarab_init(GameObject* obj, SpscarabPlacement* def) {
 
     objAnim = &obj->anim;
     state = (SpscarabState*)obj->extra;
-    (obj)->objectFlags = (obj)->objectFlags | (OBJECT_OBJFLAG_HIDDEN | OBJECT_OBJFLAG_HITDETECT_DISABLED);
-    (obj)->anim.rotX = (s16)((s32)def->rotXByte << 8);
+    obj->objectFlags |= (OBJECT_OBJFLAG_HIDDEN | OBJECT_OBJFLAG_HITDETECT_DISABLED);
+    obj->anim.rotX = (s16)((s32)def->rotXByte << 8);
 
-    (obj)->anim.velocityX = -mathSinf(3.1415927f * (f32)(s32)(obj)->anim.rotX / 32768.0f);
-    (obj)->anim.velocityZ = -mathCosf(3.1415927f * (f32)(s32)(obj)->anim.rotX / 32768.0f);
+    obj->anim.velocityX = -mathSinf(3.1415927f * (f32)(s32)obj->anim.rotX / 32768.0f);
+    obj->anim.velocityZ = -mathCosf(3.1415927f * (f32)(s32)obj->anim.rotX / 32768.0f);
 
     objAnim->bankIndex = (s8)(1 - def->kind);
 

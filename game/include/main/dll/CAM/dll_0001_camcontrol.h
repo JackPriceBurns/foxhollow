@@ -6,6 +6,7 @@
 #include "main/camera_object.h"
 #include "main/dll/DR/dr_types.h"
 #include "main/camera_interface.h"
+#include "main/dll/dll_0042_cameramodenormal.h"
 #include "main/resource.h"
 
 typedef struct CamcontrolResourceDescriptor {
@@ -21,8 +22,62 @@ STATIC_ASSERT(offsetof(CamcontrolResourceDescriptor, interface) == 0x18);
 STATIC_ASSERT(offsetof(CamcontrolResourceDescriptor, queueSavedAction) == 0x88);
 STATIC_ASSERT(sizeof(CamcontrolResourceDescriptor) == 0x8C);
 
-/* Camera modes and camcontrol operate on the same allocation. */
-typedef CameraObject CamcontrolCameraState;
+typedef void (*CamcontrolHandlerReservedFn)(void);
+typedef void (*CamcontrolHandlerActivateFn)(CameraObject* camera, int startFlags, void* actionData);
+typedef void (*CamcontrolHandlerUpdateFn)(CameraObject* camera);
+typedef void (*CamcontrolHandlerReleaseFn)(CameraObject* camera);
+typedef void (*CamcontrolHandlerActionCallbackFn)(void* actionData, int dataSize);
+
+typedef struct CamcontrolHandlerVTable {
+    CamcontrolHandlerReservedFn reserved18;
+    CamcontrolHandlerActivateFn activate;
+    CamcontrolHandlerUpdateFn update;
+    CamcontrolHandlerReleaseFn release;
+    CamcontrolHandlerActionCallbackFn actionCallback;
+} CamcontrolHandlerVTable;
+
+typedef struct CamcontrolDefaultHandlerVTable {
+    CamcontrolHandlerReservedFn reserved18;
+    CamcontrolHandlerActivateFn activate;
+    CamcontrolHandlerUpdateFn update;
+    CamcontrolHandlerReleaseFn release;
+    CamcontrolHandlerActionCallbackFn actionCallback;
+    CameraModeNormalFollowFn follow;
+    CameraModeNormalUpdatePitchFn updatePitch;
+    CameraModeNormalUpdateSlideFn updateSlide;
+    CameraModeNormalGetSettingsFn getSettings;
+    CameraModeNormalUpdateVerticalBoundsFn updateVerticalBounds;
+} CamcontrolDefaultHandlerVTable;
+
+typedef struct CamcontrolHandler {
+    CamcontrolHandlerVTable* vtable;
+} CamcontrolHandler;
+
+typedef struct CamcontrolDefaultHandler {
+    CamcontrolDefaultHandlerVTable* vtable;
+} CamcontrolDefaultHandler;
+
+typedef struct CamcontrolDefaultHandlerEntry {
+    u16 actionId;
+    u8 pad02[2];
+    CamcontrolDefaultHandler* handler;
+    u8 priority;
+    u8 pad09[3];
+} CamcontrolDefaultHandlerEntry;
+
+STATIC_ASSERT(sizeof(CamcontrolHandlerVTable) == 0x14);
+STATIC_ASSERT(offsetof(CamcontrolHandlerVTable, activate) == 0x04);
+STATIC_ASSERT(offsetof(CamcontrolHandlerVTable, actionCallback) == 0x10);
+STATIC_ASSERT(offsetof(CamcontrolDefaultHandlerVTable, follow) == 0x14);
+STATIC_ASSERT(offsetof(CamcontrolDefaultHandlerVTable, updatePitch) == 0x18);
+STATIC_ASSERT(offsetof(CamcontrolDefaultHandlerVTable, updateSlide) == 0x1C);
+STATIC_ASSERT(offsetof(CamcontrolDefaultHandlerVTable, getSettings) == 0x20);
+STATIC_ASSERT(offsetof(CamcontrolDefaultHandlerVTable, updateVerticalBounds) == 0x24);
+STATIC_ASSERT(sizeof(CamcontrolHandler) == 0x04);
+STATIC_ASSERT(sizeof(CamcontrolDefaultHandler) == 0x04);
+STATIC_ASSERT(sizeof(CamcontrolDefaultHandlerEntry) == 0x0C);
+STATIC_ASSERT(offsetof(CamcontrolDefaultHandlerEntry, handler) == 0x04);
+STATIC_ASSERT(offsetof(CamcontrolDefaultHandlerEntry, priority) == 0x08);
 
 enum CamcontrolBlendFlags {
     CAMCONTROL_BLEND_YAW = 0x01,
@@ -42,6 +97,12 @@ enum CamcontrolTargetKind {
     CAMCONTROL_TARGET_KIND_TALK_ICON = 6,
     CAMCONTROL_TARGET_KIND_SUPPRESSED = 8,
     CAMCONTROL_TARGET_KIND_CONTEXT_B = 9
+};
+
+enum CamcontrolCameraTargetFlags {
+    CAMCONTROL_CAMERA_TARGET_FLAG_FORCE_COMBAT = 0x02,
+    CAMCONTROL_CAMERA_TARGET_FLAG_APPLY_MODE_MASK = 0x18,
+    CAMCONTROL_CAMERA_TARGET_FLAG_PROMPT_SUPPRESSED = 0x20
 };
 
 enum CamcontrolTriggerKind {
@@ -82,12 +143,12 @@ void camcontrol_updateTargetReticle(GameObject* fallbackTarget, int unused2, u32
 int camcontrol_aButtonIconTextureCallback(GameObject* obj, ObjModel* model, u32 renderOpIndex);
 int camcontrol_lockIconTextureCallback(GameObject* obj, ObjModel* model, int renderOpIndex);
 void camcontrol_initialiseTargetReticle(void);
-GameObject* camcontrol_findBestTarget(CamcontrolCameraState* cameraState, ObjAnimComponent* focus);
-void camcontrol_updateMoveAverage(CamcontrolCameraState* cameraState, ObjAnimComponent* focus);
+GameObject* camcontrol_findBestTarget(CameraObject* cameraState, ObjAnimComponent* focus);
+void camcontrol_updateMoveAverage(CameraObject* cameraState, ObjAnimComponent* focus);
 void camcontrol_activateHandler(u16 actionId, void* actionData);
 void firstPersonZoomOutOnExit(u8 blendFrames, u8 blendFlags);
 void Camera_setBlendCurveMode(u8 mode);
-void camcontrol_applyState(CamcontrolCameraState* camera);
+void camcontrol_applyState(CameraObject* camera);
 void camcontrol_applyQueuedAction(void);
 void Camera_applyTargetFlags(int targetFlagMode);
 void Camera_setTargetFlag2(int enable);

@@ -1,140 +1,104 @@
+/*
+ * WCTrexStatu (DLL 658). The two statues beside the Walled City boss door
+ * display the gold and silver teeth when the player places them.
+ */
+#include "dlls/objects/658_WCTrexStatu.h"
+
+#include "game/objects/object.h"
 #include "main/dll/partfx_interface.h"
-#include "main/dll/WC/dll_0292_wctrexstatu.h"
-#include "game/objects/object_setup.h"
 #include "main/gamebits.h"
 #include "main/mapEventTypes.h"
-#include "main/objtexture.h"
 #include "main/object_render.h"
-#include "main/vecmath.h"
 #include "main/objseq.h"
+#include "main/objtexture.h"
+#include "main/vecmath.h"
 
-typedef enum WcTrexStatueEvent {
-    WC_TREX_STATUE_EVENT_TRIGGER = 1
-} WcTrexStatueEvent;
-
-typedef enum WcTrexStatueTextureId {
-    WC_TREX_STATUE_TEXTURE_TRIGGERED = 0x100
-} WcTrexStatueTextureId;
-
-typedef enum WcTrexStatueParticleId {
-    WC_TREX_STATUE_PARTICLE_BANK_0 = 0x73F,
-    WC_TREX_STATUE_PARTICLE_BANK_1 = 0x740
-} WcTrexStatueParticleId;
-
-typedef enum WcTrexStatueMapAct {
-    WC_TREX_STATUE_MAP_ACT_RAISED = 2
-} WcTrexStatueMapAct;
-
-struct WcTrexStatuePlacement {
-    ObjPlacement base;
-    s8 rotationX;
-    s8 modelIndex;
-    u8 pad1A[4];
-    s16 raisedGameBit;
-    u8 pad20[4];
+enum WCTrexStatueModel {
+    WCTREXSTATU_MODEL_GOLD_TOOTH = 0,
+    WCTREXSTATU_MODEL_SILVER_TOOTH = 1,
 };
 
-STATIC_ASSERT(offsetof(WcTrexStatuePlacement, rotationX) == 0x18);
-STATIC_ASSERT(offsetof(WcTrexStatuePlacement, modelIndex) == 0x19);
-STATIC_ASSERT(offsetof(WcTrexStatuePlacement, raisedGameBit) == 0x1E);
-STATIC_ASSERT(sizeof(WcTrexStatuePlacement) == 0x24);
-
-static void wctrexstatu_setTriggered(GameObject* obj) {
+static inline void wctrexstatu_showTooth(GameObject* obj) {
     ObjTextureRuntimeSlot* texture = objFindTexture(obj, 0, 0);
 
     if (texture != NULL) {
-        texture->textureId = WC_TREX_STATUE_TEXTURE_TRIGGERED;
+        texture->frameFixed = 1 << 8;
     }
     obj->userData1 = 1;
 }
 
-int wctrexstatu_interactCallback(GameObject* obj, int unused, ObjSeqState* animUpdate)
-{
-    for (s32 eventIndex = 0; eventIndex < animUpdate->eventCount; eventIndex++)
-    {
-        if (animUpdate->eventIds[eventIndex] == WC_TREX_STATUE_EVENT_TRIGGER)
-        {
-            wctrexstatu_setTriggered(obj);
+int wctrexstatu_animEventCallback(GameObject* obj, int unused, ObjSeqState* seq) {
+    int i;
+
+    for (i = 0; i < seq->eventCount; i++) {
+        if (seq->eventIds[i] == 1) {
+            wctrexstatu_showTooth(obj);
         }
     }
 
     return 0;
 }
 
-int wctrexstatu_getExtraSize(void)
-{
+int wctrexstatu_getExtraSize(void) {
     return 0;
 }
 
-int wctrexstatu_getObjectTypeId(GameObject* obj)
-{
-    const WcTrexStatuePlacement* placement = (const WcTrexStatuePlacement*)obj->anim.placementData;
-    int modelIndex = placement->modelIndex;
-    int modelCount = obj->anim.modelInstance->modelCount;
+int wctrexstatu_getObjectTypeId(GameObject* obj) {
+    WCTrexStatueSetup* setup = (WCTrexStatueSetup*)obj->anim.placementData;
+    int modelIndex = setup->modelIndex;
 
-    if (modelIndex >= modelCount)
-    {
+    if (modelIndex >= obj->anim.modelInstance->modelCount) {
         modelIndex = 0;
     }
-    return modelIndex * 0x800 | 0x400;
+
+    return (modelIndex << 11) | 0x0400;
 }
 
-void wctrexstatu_free(void)
-{
+void wctrexstatu_free(void) {
 }
 
-void wctrexstatu_render(GameObject* obj, int p2, int p3, int p4, int p5, s8 visible)
-{
-    if (visible != 0)
-    {
-        objRenderModelAndHitVolumes(obj, p2, p3, p4, p5, 1.0f);
+void wctrexstatu_render(GameObject* obj, int p2, int p3, int p4, int p5, s8 visible) {
+    if (visible == 0) {
+        return;
+    }
+
+    objRenderModelAndHitVolumes(obj, p2, p3, p4, p5, 1.0f);
+}
+
+void wctrexstatu_hitDetect(GameObject* obj) {
+    if (obj->userData1 != 0 && randomGetRange(0, 5) == 0) {
+        if (obj->anim.bankIndex == WCTREXSTATU_MODEL_GOLD_TOOTH) {
+            (*gPartfxInterface)->spawnEffect(obj, 0x73F, NULL, PARTFXFLAG_2, -1, obj);
+        } else {
+            (*gPartfxInterface)->spawnEffect(obj, 0x740, NULL, PARTFXFLAG_2, -1, obj);
+        }
     }
 }
 
-void wctrexstatu_hitDetect(GameObject* obj)
-{
-    if (obj->userData1 != 0 && randomGetRange(0, 5) == 0)
-    {
-        WcTrexStatueParticleId particleId = obj->anim.bankIndex == 0 ? WC_TREX_STATUE_PARTICLE_BANK_0
-                                                                    : WC_TREX_STATUE_PARTICLE_BANK_1;
-        (*gPartfxInterface)->spawnObject(obj, particleId, NULL, 2, -1, obj);
-    }
+void wctrexstatu_update(void) {
 }
 
-void wctrexstatu_update(void)
-{
-}
-
-void wctrexstatu_init(GameObject* obj, const WcTrexStatuePlacement* placement, int fromLoad)
-{
-    obj->animEventCallback = wctrexstatu_interactCallback;
-    obj->anim.bankIndex = placement->modelIndex;
-    if (obj->anim.bankIndex >= obj->anim.modelInstance->modelCount)
-    {
+void wctrexstatu_init(GameObject* obj, WCTrexStatueSetup* setup, int initFlags) {
+    obj->animEventCallback = wctrexstatu_animEventCallback;
+    obj->anim.bankIndex = setup->modelIndex;
+    if (obj->anim.bankIndex >= obj->anim.modelInstance->modelCount) {
         obj->anim.bankIndex = 0;
     }
 
-    obj->anim.rotX = placement->rotationX * 256;
-    if (fromLoad == 0)
-    {
-        if ((*gMapEventInterface)->getMapAct(obj->anim.mapEventSlot) == WC_TREX_STATUE_MAP_ACT_RAISED)
-        {
-            obj->anim.localPosY += 30.0f;
-        }
+    obj->anim.rotX = setup->rotXByte << 8;
+    if (initFlags == 0 && (*gMapEventInterface)->getMapAct(obj->anim.mapEventSlot) == 2) {
+        obj->anim.localPosY += 30.0f;
     }
 
-    if (mainGetBit(ObjAnim_ReadPlacementS16(&obj->anim, &placement->raisedGameBit)) != 0)
-    {
-        wctrexstatu_setTriggered(obj);
+    if (mainGetBit(ObjAnim_ReadPlacementS16(&obj->anim, &setup->toothUsedBit)) != 0) {
+        wctrexstatu_showTooth(obj);
     }
 }
 
-void wctrexstatu_release(void)
-{
+void wctrexstatu_release(void) {
 }
 
-void wctrexstatu_initialise(void)
-{
+void wctrexstatu_initialise(void) {
 }
 
 OBJECT_INIT_ADAPTER(gWCTrexStatuObjDescriptorInitAdapter, wctrexstatu_init, obj, placement, flags)

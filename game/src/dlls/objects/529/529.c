@@ -1,16 +1,19 @@
+#include "dlls/objects/529.h"
+#include "dlls/objects/common/vehicle.h"
+
 /*
  * DLL 0x0211 - wall crawler enemy logic.
  *
  * Each crawler waits at its spawn point, dives toward a nearby target,
  * and then attacks or retreats according to its variant flags.
  */
-#include "dolphin/math.h"
+#include "MSL_C/PPCEABI/bare/H/math_api.h"
 #include "dlls/object_descriptor.h"
 #include "main/audio/sfx_trigger_ids.h"
-#include "main/dll/WM/dll_0211_wmwallcrawler.h"
-#include "main/dll/dll_00C4_tricky.h"
+#include "dlls/objects/196_Tricky.h"
 #include "main/dll/partfx_interface.h"
 #include "main/frame_timing.h"
+#include "main/gamebit_ids.h"
 #include "main/gamebits.h"
 #include "main/object_render.h"
 #include "main/objtype.h"
@@ -24,18 +27,17 @@
 #include "main/obj_message.h"
 #include "main/object_update_list.h"
 #include "main/objhits.h"
-#include "main/dll/path_control_interface.h"
+#include "main/dll/obj_collision.h"
 
 f32 gWallCrawlerSpeedCap = 0.1f;
-u8 sWallCrawlerCollisionBone[3] = {0x41, 0x20, 0};
+f32 sWallCrawlerLocalCollisionRadius = 10.0f;
 
 #define WMWALLCRAWLER_OBJGROUP        3
 #define WMWALLCRAWLER_PARTFX          0x1a3
-#define WMWALLCRAWLER_TARGET_OBJGROUP 0xa /* nearest group-10 object targeted by the TARGET_NEAREST variant */
 
 /* state->flags, from the per-variant table gWallCrawlerVariantFlags */
 #define WMWALLCRAWLER_FLAG_START_ACTIVE   0x1   /* spawn already diving (rotZ 0) */
-#define WMWALLCRAWLER_FLAG_PATH_CONTROL   0x2   /* drive movement through gPathControlInterface */
+#define WMWALLCRAWLER_FLAG_PATH_CONTROL   0x2   /* drive movement through gObjCollisionInterface */
 #define WMWALLCRAWLER_FLAG_FLOOR_SNAP     0x4   /* snap Y to the nearest floor (trackGetHeight) */
 #define WMWALLCRAWLER_FLAG_TIMED_EXPLODE  0x8   /* burst into particles when explodeTimer expires */
 #define WMWALLCRAWLER_FLAG_TARGET_NEAREST 0x10  /* chase the nearest group-10 object, not the player */
@@ -48,6 +50,8 @@ u8 sWallCrawlerCollisionBone[3] = {0x41, 0x20, 0};
 
 #define WMWALLCRAWLER_MSG_PLAYER_BURST 0x60004 /* knock the player back with a burst hit */
 
+#define WMWALLCRAWLER_PLACEMENT_IDENT(obj) (((ObjPlacement*)(obj)->anim.placementData)->ident)
+
 /* state->mode */
 enum {
     WMWALLCRAWLER_MODE_IDLE = 0,    /* perched at spawn height */
@@ -58,8 +62,6 @@ enum {
 };
 
 u8 gWallCrawlerHitCount;
-extern u16 gWallCrawlerVariantFlags[];
-extern f32 gWallCrawlerPointCollision[];
 
 int wmwallcrawler_animEventCallback(GameObject* obj) {
     ((WmwallcrawlerState*)obj->extra)->mode = WMWALLCRAWLER_MODE_DESCEND;
@@ -100,7 +102,7 @@ void wmwallcrawler_free(GameObject* obj) {
 }
 
 void wmwallcrawler_render(GameObject* obj, int p2, int p3, int p4, int p5, s8 vis) {
-    ObjAnimComponent* objAnim = &(obj)->anim;
+    ObjAnimComponent* objAnim = &obj->anim;
     WmwallcrawlerState* state = obj->extra;
     if ((state->flags & WMWALLCRAWLER_FLAG_FADE_IN) != 0 && objAnim->alpha < 0xff) {
         if (objAnim->alpha > 0xff - framesThisStep) {
@@ -116,26 +118,26 @@ void wmwallcrawler_render(GameObject* obj, int p2, int p3, int p4, int p5, s8 vi
 }
 
 void wmwallcrawler_hitDetect(GameObject* obj) {
-    WmwallcrawlerState* state = (obj)->extra;
+    WmwallcrawlerState* state = obj->extra;
     f32 stk = 100000.0f;
     if (ObjHits_GetPriorityHit(obj, 0, 0, 0) != 0) {
         if ((state->flags & WMWALLCRAWLER_FLAG_DEATH_ANIM) != 0) {
             state->mode = WMWALLCRAWLER_MODE_DIE;
-        } else if (((ObjPlacement*)obj->anim.placementData)->ident == 0) {
+        } else if (WMWALLCRAWLER_PLACEMENT_IDENT(obj) == 0) {
             ObjHits_DisableObject(obj);
             Obj_FreeObject(obj);
         } else {
             Obj_RemoveFromUpdateList(obj);
             ObjHits_DisableObject(obj);
             objFreeObjectType(obj, WMWALLCRAWLER_OBJGROUP);
-            (obj)->anim.flags = (obj)->anim.flags | OBJANIM_FLAG_HIDDEN;
+            obj->anim.flags |= OBJANIM_FLAG_HIDDEN;
         }
     } else if (state->hitBits.hit != 0) {
         GameObject* target;
         if ((state->flags & WMWALLCRAWLER_FLAG_TARGET_NEAREST) == 0) {
             target = (GameObject*)Obj_GetPlayerObject();
         } else {
-            target = objGetNearestTypeTo(WMWALLCRAWLER_TARGET_OBJGROUP, obj, &stk);
+            target = objGetNearestTypeTo(VEHICLE_OBJECT_GROUP, obj, &stk);
         }
         ObjHits_RecordObjectHit(target, obj, 0xb, 1, 0);
         state->mode = WMWALLCRAWLER_MODE_DIE;
@@ -151,7 +153,6 @@ void wmwallcrawler_update(GameObject* obj) {
     f32 speed;
     int k;
     int hitCount;
-    int idx;
     GameObject* tricky;
     u8 sum;
     int ang;
@@ -173,15 +174,15 @@ void wmwallcrawler_update(GameObject* obj) {
     best = 10000.0f;
     player = (state->flags & WMWALLCRAWLER_FLAG_TARGET_NEAREST) == 0
                  ? Obj_GetPlayerObject()
-                 : objGetNearestTypeTo(WMWALLCRAWLER_TARGET_OBJGROUP, ob, &best);
+                 : objGetNearestTypeTo(VEHICLE_OBJECT_GROUP, ob, &best);
     if (player != 0) {
-        sq = mainGetBit(0x789);
+        sq = mainGetBit(GAMEBIT_WallCrawlerSpeedLevel);
         gWallCrawlerSpeedCap = 0.1f * sq + 0.1f;
         if (state->mode == WMWALLCRAWLER_MODE_DIE) {
             ob->anim.resetHitboxFlags |= INTERACT_FLAG_DISABLED;
             if (ob->anim.currentMove != 1) {
                 ObjAnim_SetCurrentMove(ob, 1, 0.0f, 0);
-                Sfx_PlayFromObject((GameObject*)ob, SFXTRIG_id_73);
+                Sfx_PlayFromObject(ob, SFXTRIG_id_73);
             }
             if (ob->anim.currentMoveProgress > 0.4f) {
                 ob->anim.rootMotionScale *= 0.95f;
@@ -190,12 +191,12 @@ void wmwallcrawler_update(GameObject* obj) {
                 if (state->counterGameBit != 0 && state->counterGameBit != -1) {
                     mainSetBits(state->counterGameBit, mainGetBit(state->counterGameBit) + 1);
                 }
-                if (((ObjPlacement*)ob->anim.placementData)->ident == 0) {
-                    ObjHits_DisableObject((GameObject*)ob);
-                    Obj_FreeObject((GameObject*)ob);
+                if (WMWALLCRAWLER_PLACEMENT_IDENT(ob) == 0) {
+                    ObjHits_DisableObject(ob);
+                    Obj_FreeObject(ob);
                 } else {
-                    Obj_RemoveFromUpdateList((GameObject*)ob);
-                    ObjHits_DisableObject((GameObject*)ob);
+                    Obj_RemoveFromUpdateList(ob);
+                    ObjHits_DisableObject(ob);
                     objFreeObjectType(ob, WMWALLCRAWLER_OBJGROUP);
                     ob->anim.flags |= OBJANIM_FLAG_HIDDEN;
                 }
@@ -204,19 +205,19 @@ void wmwallcrawler_update(GameObject* obj) {
             if ((state->flags & WMWALLCRAWLER_FLAG_TIMED_EXPLODE) != 0) {
                 if (timerCountDown((f32*)&state->explodeTimer) != 0) {
                     for (k = 0; k < 0x1e; k++) {
-                        (*gPartfxInterface)->spawnObject((void*)ob, WMWALLCRAWLER_PARTFX, NULL, 0, -1, NULL);
+                        (*gPartfxInterface)->spawnEffect(ob, WMWALLCRAWLER_PARTFX, NULL, 0, -1, NULL);
                     }
                     s16toFloat((f32*)&state->despawnTimer, 100);
                     return;
                 }
                 if (timerCountDown((f32*)&state->despawnTimer) != 0) {
                     ob->anim.resetHitboxFlags |= INTERACT_FLAG_DISABLED;
-                    if (((ObjPlacement*)ob->anim.placementData)->ident == 0) {
-                        ObjHits_DisableObject((GameObject*)ob);
-                        Obj_FreeObject((GameObject*)ob);
+                    if (WMWALLCRAWLER_PLACEMENT_IDENT(ob) == 0) {
+                        ObjHits_DisableObject(ob);
+                        Obj_FreeObject(ob);
                     } else {
-                        Obj_RemoveFromUpdateList((GameObject*)ob);
-                        ObjHits_DisableObject((GameObject*)ob);
+                        Obj_RemoveFromUpdateList(ob);
+                        ObjHits_DisableObject(ob);
                         objFreeObjectType(ob, WMWALLCRAWLER_OBJGROUP);
                         ob->anim.flags |= OBJANIM_FLAG_HIDDEN;
                     }
@@ -227,12 +228,12 @@ void wmwallcrawler_update(GameObject* obj) {
                 sum += mainGetBit(k + 0x2aa);
             }
             if (sum >= 6) {
-                if (((ObjPlacement*)ob->anim.placementData)->ident == 0) {
-                    ObjHits_DisableObject((GameObject*)ob);
-                    Obj_FreeObject((GameObject*)ob);
+                if (WMWALLCRAWLER_PLACEMENT_IDENT(ob) == 0) {
+                    ObjHits_DisableObject(ob);
+                    Obj_FreeObject(ob);
                 } else {
-                    Obj_RemoveFromUpdateList((GameObject*)ob);
-                    ObjHits_DisableObject((GameObject*)ob);
+                    Obj_RemoveFromUpdateList(ob);
+                    ObjHits_DisableObject(ob);
                     objFreeObjectType(ob, WMWALLCRAWLER_OBJGROUP);
                     ob->anim.flags |= OBJANIM_FLAG_HIDDEN;
                 }
@@ -252,24 +253,24 @@ void wmwallcrawler_update(GameObject* obj) {
                         } else if (1000.0f < state->fleeChaseThreshold) {
                             state->lifeTimer -= framesThisStep;
                             if (randomChanceOneIn(0x32) != 0) {
-                                Sfx_PlayFromObject((GameObject*)ob, SFXTRIG_id_74);
+                                Sfx_PlayFromObject(ob, SFXTRIG_id_74);
                             }
                             if (state->lifeTimer <= 0) {
                                 if ((state->flags & WMWALLCRAWLER_FLAG_DEATH_ANIM) != 0) {
                                     state->mode = WMWALLCRAWLER_MODE_DIE;
-                                } else if (((ObjPlacement*)ob->anim.placementData)->ident == 0) {
-                                    ObjHits_DisableObject((GameObject*)ob);
-                                    Obj_FreeObject((GameObject*)ob);
+                                } else if (WMWALLCRAWLER_PLACEMENT_IDENT(ob) == 0) {
+                                    ObjHits_DisableObject(ob);
+                                    Obj_FreeObject(ob);
                                 } else {
-                                    Obj_RemoveFromUpdateList((GameObject*)ob);
-                                    ObjHits_DisableObject((GameObject*)ob);
+                                    Obj_RemoveFromUpdateList(ob);
+                                    ObjHits_DisableObject(ob);
                                     objFreeObjectType(ob, WMWALLCRAWLER_OBJGROUP);
                                     ob->anim.flags |= OBJANIM_FLAG_HIDDEN;
                                 }
                                 return;
                             }
                             if (state->mode != WMWALLCRAWLER_MODE_FLEE) {
-                                Sfx_StopObjectChannel((GameObject*)ob, 0x10);
+                                Sfx_StopObjectChannel(ob, 0x10);
                                 state->mode = WMWALLCRAWLER_MODE_FLEE;
                                 ob->anim.velocityX = -ob->anim.velocityX * (d = 0.25f);
                                 ob->anim.velocityZ = -ob->anim.velocityZ * d;
@@ -279,15 +280,15 @@ void wmwallcrawler_update(GameObject* obj) {
                     if ((state->flags & WMWALLCRAWLER_FLAG_TRICKY_FLEE) != 0 &&
                         state->mode != WMWALLCRAWLER_MODE_FLEE && (tricky = getTrickyObject()) != 0 &&
                         Vec_distance(&ob->anim.worldPosX, &tricky->anim.worldPosX) < 30.0f &&
-                        TRICKY_INTERFACE(tricky)->isGuarding((GameObject*)tricky) != 0) {
+                        TRICKY_INTERFACE(tricky)->isGuarding(tricky) != 0) {
                         state->mode = WMWALLCRAWLER_MODE_FLEE;
-                        Sfx_PlayFromObject((GameObject*)ob, SFXTRIG_id_74);
+                        Sfx_PlayFromObject(ob, SFXTRIG_id_74);
                     }
                     if (state->mode == WMWALLCRAWLER_MODE_FLEE) {
                         if ((state->flags & WMWALLCRAWLER_FLAG_PATH_CONTROL) != 0) {
-                            (*gPathControlInterface)->update((void*)ob, &state->pathState, timeDelta);
-                            (*gPathControlInterface)->apply((void*)ob, &state->pathState);
-                            (*gPathControlInterface)->advance((void*)ob, &state->pathState, timeDelta);
+                            (*gObjCollisionInterface)->updateQueryBounds(ob, &state->pathState, timeDelta);
+                            (*gObjCollisionInterface)->gatherTrackTriangles(ob, &state->pathState);
+                            (*gObjCollisionInterface)->resolve(ob, &state->pathState, timeDelta);
                         }
                         sq = ob->anim.velocityX * ob->anim.velocityX + ob->anim.velocityZ * ob->anim.velocityZ;
                         if (sq != 0.0f) {
@@ -300,23 +301,21 @@ void wmwallcrawler_update(GameObject* obj) {
                         state->lifeTimer -= framesThisStep;
                         if ((state->flags & WMWALLCRAWLER_FLAG_FLOOR_SNAP) != 0) {
                             best = 10000.0f;
-                            hitCount = trackGetHeight((GameObject*)ob, ob->anim.localPosX, ob->anim.localPosY,
-                                                      ob->anim.localPosZ, &list, 0, 0);
-                            idx = 0;
+                            hitCount = trackGetHeight(ob, ob->anim.localPosX, ob->anim.localPosY, ob->anim.localPosZ,
+                                                      &list, 0, 0);
                             for (k = 0; k < hitCount; k++) {
-                                d = list[idx]->height - ob->anim.localPosY;
+                                d = list[k]->height - ob->anim.localPosY;
                                 if (d < 0.0f) {
                                     d *= -1.0f;
                                 }
                                 if (d < best) {
-                                    bestIdx = idx;
+                                    bestIdx = k;
                                     best = d;
                                 }
-                                idx++;
                             }
                             if (list != 0) {
                                 ob->anim.localPosY = list[bestIdx]->height;
-                                wmwallcrawler_alignToFloorNormal((GameObject*)ob, list[bestIdx]);
+                                wmwallcrawler_alignToFloorNormal(ob, list[bestIdx]);
                             } else {
                                 ob->anim.localPosY = state->homeY;
                             }
@@ -328,7 +327,7 @@ void wmwallcrawler_update(GameObject* obj) {
                                 state->mode = WMWALLCRAWLER_MODE_DIE;
                             } else {
                                 state->mode = WMWALLCRAWLER_MODE_IDLE;
-                                Sfx_StopObjectChannel((GameObject*)ob, 0x18);
+                                Sfx_StopObjectChannel(ob, 0x18);
                                 ob->anim.localPosX = state->homeX;
                                 ob->anim.localPosY = state->homeY + (f32)state->heightOffset;
                                 ob->anim.localPosZ = state->homeZ;
@@ -340,7 +339,7 @@ void wmwallcrawler_update(GameObject* obj) {
                         }
                     } else {
                         dist = Vec_xzDistance(&player->anim.worldPosX, &ob->anim.worldPosX);
-                        if (dist < state->triggerRadius || mainGetBit(0x1d9) != 0) {
+                        if (dist < state->triggerRadius || mainGetBit(GAMEBIT_CC_BridgeNeedBit) != 0) {
                             mode = state->mode;
                             if (mode == WMWALLCRAWLER_MODE_IDLE) {
                                 state->mode = WMWALLCRAWLER_MODE_DESCEND;
@@ -359,31 +358,29 @@ void wmwallcrawler_update(GameObject* obj) {
                                     ObjAnim_SetCurrentMove(ob, 0, 0.0f, 0);
                                 }
                             } else if (mode == WMWALLCRAWLER_MODE_CHASE) {
-                                Sfx_PlayFromObject((GameObject*)ob, SFXTRIG_id_47);
+                                Sfx_PlayFromObject(ob, SFXTRIG_id_47);
                                 if ((state->flags & WMWALLCRAWLER_FLAG_PATH_CONTROL) != 0) {
-                                    (*gPathControlInterface)->update((void*)ob, &state->pathState, timeDelta);
-                                    (*gPathControlInterface)->apply((void*)ob, &state->pathState);
-                                    (*gPathControlInterface)->advance((void*)ob, &state->pathState, timeDelta);
+                                    (*gObjCollisionInterface)->updateQueryBounds(ob, &state->pathState, timeDelta);
+                                    (*gObjCollisionInterface)->gatherTrackTriangles(ob, &state->pathState);
+                                    (*gObjCollisionInterface)->resolve(ob, &state->pathState, timeDelta);
                                 }
                                 if ((state->flags & WMWALLCRAWLER_FLAG_FLOOR_SNAP) != 0) {
                                     best = 10000.0f;
-                                    hitCount = trackGetHeight((GameObject*)ob, ob->anim.localPosX, ob->anim.localPosY,
+                                    hitCount = trackGetHeight(ob, ob->anim.localPosX, ob->anim.localPosY,
                                                               ob->anim.localPosZ, &list, 0, 0);
-                                    idx = 0;
                                     for (k = 0; k < hitCount; k++) {
-                                        d = list[idx]->height - ob->anim.localPosY;
+                                        d = list[k]->height - ob->anim.localPosY;
                                         if (d < 0.0f) {
                                             d *= -1.0f;
                                         }
                                         if (d < best) {
-                                            bestIdx = idx;
+                                            bestIdx = k;
                                             best = d;
                                         }
-                                        idx++;
                                     }
                                     if (list != 0) {
                                         ob->anim.localPosY = list[bestIdx]->height;
-                                        wmwallcrawler_alignToFloorNormal((GameObject*)ob, list[bestIdx]);
+                                        wmwallcrawler_alignToFloorNormal(ob, list[bestIdx]);
                                     } else {
                                         ob->anim.localPosY = state->homeY;
                                     }
@@ -402,10 +399,10 @@ void wmwallcrawler_update(GameObject* obj) {
                                     sqrtf(ob->anim.velocityZ * ob->anim.velocityZ +
                                           (ob->anim.velocityX * ob->anim.velocityX +
                                            ob->anim.velocityY * ob->anim.velocityY)) > gWallCrawlerSpeedCap) {
-                                    Vec3_Normalize((f32*)((char*)ob + 0x24));
-                                    ob->anim.velocityX = ob->anim.velocityX * (timeDelta * gWallCrawlerSpeedCap);
-                                    ob->anim.velocityY = ob->anim.velocityY * (timeDelta * gWallCrawlerSpeedCap);
-                                    ob->anim.velocityZ = ob->anim.velocityZ * (timeDelta * gWallCrawlerSpeedCap);
+                                    Vec3_Normalize(&ob->anim.velocityX);
+                                    ob->anim.velocityX *= (timeDelta * gWallCrawlerSpeedCap);
+                                    ob->anim.velocityY *= (timeDelta * gWallCrawlerSpeedCap);
+                                    ob->anim.velocityZ *= (timeDelta * gWallCrawlerSpeedCap);
                                 }
                                 if (ob->anim.currentMove == 0 && (state->flags & WMWALLCRAWLER_FLAG_ATTACK_MOVE) != 0 &&
                                     dist < 15.0f) {
@@ -419,18 +416,18 @@ void wmwallcrawler_update(GameObject* obj) {
                                     if (ob->anim.currentMove == 2 && ob->anim.currentMoveProgress > 0.3f &&
                                         ob->anim.currentMoveProgress < 0.7f) {
                                         ObjMsg_SendToObject((void*)player, WMWALLCRAWLER_MSG_PLAYER_BURST, (void*)ob,
-                                                            1);
+                                                            (void*)1);
                                         gWallCrawlerHitCount = 0;
                                     }
-                                    if (mainGetBit(0x1d9) != 0) {
+                                    if (mainGetBit(GAMEBIT_CC_BridgeNeedBit) != 0) {
                                         gWallCrawlerHitCount = 0;
                                     } else if (gWallCrawlerHitCount >= 3 ||
                                                ((state->flags & WMWALLCRAWLER_FLAG_TARGET_NEAREST) != 0 &&
                                                 gWallCrawlerHitCount >= 3)) {
-                                        Sfx_PlayFromObject((GameObject*)ob, SFXTRIG_id_75);
+                                        Sfx_PlayFromObject(ob, SFXTRIG_id_75);
                                         if ((state->flags & WMWALLCRAWLER_FLAG_TARGET_NEAREST) == 0) {
-                                            ObjMsg_SendToObject((void*)player, WMWALLCRAWLER_MSG_PLAYER_BURST,
-                                                                (void*)ob, 1);
+                                            ObjMsg_SendToObject((void*)player, WMWALLCRAWLER_MSG_PLAYER_BURST, (void*)ob,
+                                                                (void*)1);
                                         } else {
                                             state->hitBits.hit = 1;
                                         }
@@ -490,7 +487,7 @@ void wmwallcrawler_update(GameObject* obj) {
                             ob->anim.localPosY = ob->anim.velocityY * timeDelta + ob->anim.localPosY;
                         }
                         if (randomChanceOneIn(0x32) != 0) {
-                            Sfx_PlayFromObject((GameObject*)ob, SFXTRIG_id_76);
+                            Sfx_PlayFromObject(ob, SFXTRIG_id_76);
                         }
                     }
                 }
@@ -500,11 +497,11 @@ void wmwallcrawler_update(GameObject* obj) {
 }
 
 void wmwallcrawler_init(GameObject* obj, WmwallcrawlerMapData* mapData) {
-    ObjAnimComponent* objAnim = &(obj)->anim;
-    WmwallcrawlerState* state = (obj)->extra;
+    ObjAnimComponent* objAnim = &obj->anim;
+    WmwallcrawlerState* state = obj->extra;
     u16 flags;
     objAddObjectType(obj, WMWALLCRAWLER_OBJGROUP);
-    (obj)->anim.rotX = (s16)(mapData->rotXByte << 8);
+    obj->anim.rotX = (s16)(mapData->rotXByte << 8);
     ObjMsg_AllocQueue(obj, 2);
     state->homeX = mapData->base.posX;
     state->homeY = mapData->base.posY;
@@ -517,16 +514,16 @@ void wmwallcrawler_init(GameObject* obj, WmwallcrawlerMapData* mapData) {
     storeZeroToFloatParam((f32*)&state->attackTimer);
     flags = state->flags;
     if ((flags & WMWALLCRAWLER_FLAG_START_ACTIVE) != 0) {
-        (obj)->anim.rotZ = 0;
+        obj->anim.rotZ = 0;
         state->mode = WMWALLCRAWLER_MODE_DESCEND;
     } else if ((flags & WMWALLCRAWLER_FLAG_TIMED_EXPLODE) != 0) {
         s16toFloat((f32*)&state->explodeTimer, 0x4b0);
         state->triggerRadius = 100.0f;
-        (obj)->anim.rotZ = 0;
+        obj->anim.rotZ = 0;
         state->mode = WMWALLCRAWLER_MODE_DESCEND;
     } else {
         s16toFloat((f32*)&state->attackTimer, 0x190);
-        (obj)->anim.rotZ = -0x7fff;
+        obj->anim.rotZ = -0x7fff;
         state->mode = WMWALLCRAWLER_MODE_IDLE;
     }
     if ((state->flags & WMWALLCRAWLER_FLAG_FADE_IN) != 0) {
@@ -534,19 +531,19 @@ void wmwallcrawler_init(GameObject* obj, WmwallcrawlerMapData* mapData) {
     }
     state->animSpeed = 0.0f;
     state->heightOffset = ObjAnim_ReadPlacementS16(&obj->anim, &(mapData->heightOffset));
-    (obj)->anim.localPosY = mapData->base.posY + (f32)(int)state->heightOffset;
+    obj->anim.localPosY = mapData->base.posY + (f32)(int)state->heightOffset;
     state->lifeTimer = (s16)(randomGetRange(0, 0x50) + 0x190);
     state->fleeChaseThreshold = 80.0f;
     state->counterGameBit = ObjAnim_ReadPlacementS16(&obj->anim, &(mapData->counterGameBit));
     if ((state->flags & WMWALLCRAWLER_FLAG_PATH_CONTROL) != 0) {
-        state->pathState.subtype = 1;
-        (*gPathControlInterface)->init(&state->pathState, 0, 0, 1);
-        (*gPathControlInterface)
-            ->setLocalPointCollision(&state->pathState, 1, gWallCrawlerPointCollision, sWallCrawlerCollisionBone, 4);
-        (*gPathControlInterface)->attachObject((void*)obj, &state->pathState);
-        state->pathState.flags |= 0x40008;
+        state->pathState.subtype = OBJ_COLLISION_SUBTYPE_OBJECT;
+        (*gObjCollisionInterface)->init(&state->pathState, 0, 0, 1);
+        (*gObjCollisionInterface)
+            ->setLocalPoints(&state->pathState, 1, gWallCrawlerPointCollision, &sWallCrawlerLocalCollisionRadius, 4);
+        (*gObjCollisionInterface)->reset(obj, &state->pathState);
+        state->pathState.flags |= 0x40000u | OBJ_COLLISION_STATE_LOCAL_POINTS;
     }
-    (obj)->animEventCallback = wmwallcrawler_animEventCallback;
+    obj->animEventCallback = wmwallcrawler_animEventCallback;
     ObjHits_EnableObject(obj);
     ObjHits_SyncObjectPositionIfDirty(obj);
 }

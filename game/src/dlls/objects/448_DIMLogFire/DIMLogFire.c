@@ -10,7 +10,7 @@
 #include "main/dll/partfx_interface.h"
 #include "main/frame_timing.h"
 #include "main/gamebits.h"
-#include "main/dll/dll_00C4_tricky.h"
+#include "dlls/objects/196_Tricky.h"
 #include "main/model.h"
 #include "main/model_light.h"
 #include "main/objseq.h"
@@ -37,9 +37,6 @@
 #define DIM_LOG_FIRE_OBJECT_GROUP   0x31
 #define DIM_LOG_FIRE_OBJECT_TYPE_ID 1
 
-#define DIM_LOG_FIRE_TRICKY_COMMAND_KIND 1
-#define DIM_LOG_FIRE_TRICKY_COMMAND_TYPE 4
-
 int DIMLogFire_SeqFn(GameObject* obj, int unused, ObjSeqState* animUpdate) {
     DimLogFireState* state = obj->extra;
 
@@ -52,7 +49,7 @@ int DIMLogFire_SeqFn(GameObject* obj, int unused, ObjSeqState* animUpdate) {
     }
     switch (animUpdate->curEventId) {
     case DIM_LOG_FIRE_ANIM_COMMAND_TOGGLE_SMOKE:
-        state->smokeEnabled = state->smokeEnabled ^ 1;
+        state->smokeEnabled ^= 1;
         break;
     case DIM_LOG_FIRE_ANIM_COMMAND_SET_GAMEBIT:
         mainSetBits(DIM_LOG_FIRE_ANIM_GAMEBIT, 1);
@@ -62,7 +59,7 @@ int DIMLogFire_SeqFn(GameObject* obj, int unused, ObjSeqState* animUpdate) {
         break;
     }
     if (state->smokeEnabled != 0) {
-        (*gPartfxInterface)->spawnObject(obj, DIM_LOG_FIRE_SMOKE_PARTICLE, NULL, 0, -1, NULL);
+        (*gPartfxInterface)->spawnEffect(obj, DIM_LOG_FIRE_SMOKE_PARTICLE, NULL, 0, -1, NULL);
         Sfx_StopObjectChannel(obj, 5);
     } else {
         Sfx_StopObjectChannel(obj, 1);
@@ -74,7 +71,7 @@ int DIMLogFire_SeqFn(GameObject* obj, int unused, ObjSeqState* animUpdate) {
 int dimlogfire_countdownCallback(GameObject* obj, int delta) {
     DimLogFireState* state = obj->extra;
 
-    state->remainingStrength = state->remainingStrength - delta;
+    state->remainingStrength -= delta;
     return state->remainingStrength <= 0;
 }
 
@@ -89,7 +86,7 @@ int DIMLogFire_getObjectTypeId(void) {
 void DIMLogFire_free(GameObject* obj, int freeMode) {
     DimLogFireState* state = obj->extra;
 
-    (*gExpgfxInterface)->freeSource2((uintptr_t)obj);
+    (*gExpgfxInterface)->freeSource2(obj);
     if (state->subObject != NULL && freeMode == 0) {
         Obj_FreeObject(state->subObject);
     }
@@ -144,14 +141,14 @@ void DIMLogFire_update(GameObject* obj) {
             modelLightStruct_setEnabled(state->light, 1, 2.0f);
         }
         Sfx_PlayFromObject(obj, SFXTRIG_mushdizzylp12);
-        state->flickerTimerA = state->flickerTimerA - timeDelta;
+        state->flickerTimerA -= timeDelta;
         if (state->flickerTimerA <= 0.0f) {
             flickerFlagA = 7;
             state->flickerTimerA += 10.0f;
         } else {
             flickerFlagA = 0;
         }
-        state->flickerTimerB = state->flickerTimerB - timeDelta;
+        state->flickerTimerB -= timeDelta;
         if (state->flickerTimerB <= 0.0f) {
             flickerFlagB = 1;
             state->flickerTimerB += 1.0f;
@@ -161,7 +158,7 @@ void DIMLogFire_update(GameObject* obj) {
         effectOffset.x = 0.0f;
         effectOffset.y = 10.0f;
         effectOffset.z = 0.0f;
-        objfx_spawnPulseBurst(obj, obj->anim.rootMotionScale, 2, flickerFlagA, flickerFlagB, &effectOffset);
+        objfx_spawnPulseBurst(obj, obj->anim.rootMotionScale, 2, flickerFlagA, flickerFlagB, &effectOffset.x);
         ObjHits_SetHitVolumeSlot(&obj->anim, DIM_LOG_FIRE_HIT_VOLUME_SLOT, 1, 0);
         break;
     case DIM_LOG_FIRE_MODE_UNLIT:
@@ -178,8 +175,8 @@ void DIMLogFire_update(GameObject* obj) {
         if (tricky != NULL) {
             if ((obj->anim.resetHitboxFlags & INTERACT_FLAG_IN_RANGE) != 0) {
                 TRICKY_INTERFACE(tricky)
-                    ->sideCommandEnable(tricky, obj, DIM_LOG_FIRE_TRICKY_COMMAND_KIND,
-                                        DIM_LOG_FIRE_TRICKY_COMMAND_TYPE);
+                    ->sideCommandEnable(tricky, obj, TRICKY_COMMAND_KIND_PRIORITY,
+                                        TRICKY_COMMAND_TYPE_FLAME);
             }
             obj->anim.resetHitboxFlags &= ~INTERACT_FLAG_DISABLED;
         }

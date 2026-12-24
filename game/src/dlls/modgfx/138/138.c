@@ -1,3 +1,6 @@
+/*
+ * DLL 138 / 0x8A - a single-command modgfx effect spawner.
+ */
 #include "main/dll/dll_008A_modgfx.h"
 #include "main/dll/modgfx_interface.h"
 #include "main/dll/modgfx_types.h"
@@ -29,19 +32,19 @@ u8 gDll8AEffectResourceData[sizeof(Dll8AEffectResourceView)] = {
 
 void dll_8A_spawnEffect(GameObject* sourceObj, int variant, PartFxSpawnParams* spawnParams, u32 spawnFlags) {
     ModgfxSpawnPacket packet;
-    Dll8AEffectResourceView* resource = (Dll8AEffectResourceView*)gDll8AEffectResourceData;
-    GfxCmd* commands = packet.entries;
+    u8* resourceData = (u8*)gDll8AEffectResourceData;
+    ModgfxCommand* commands = packet.entries;
 
-    commands[0].layer = 0;
-    commands[0].flags = 8;
-    commands[0].tex = resource->allVertexIndices;
-    commands[0].mode = 2;
-    commands[0].x = 0.5f;
-    commands[0].y = 0.5f;
-    commands[0].z = 0.5f;
+    commands[0].stageIndex = 0;
+    commands[0].parameter = 8;
+    commands[0].vertexIndices = (s16*)&resourceData[offsetof(Dll8AEffectResourceView, allVertexIndices)];
+    commands[0].flags = 2;
+    commands[0].valueX = 0.5f;
+    commands[0].valueY = 0.5f;
+    commands[0].valueZ = 0.5f;
     packet.context.modeByte = 0;
-    packet.context.attachedSource = sourceObj;
-    packet.context.sourceMode = variant;
+    packet.context.sourceObject = sourceObj;
+    packet.context.variant = variant;
     packet.context.position[0] = 0.0f;
     packet.context.position[1] = 0.0f;
     packet.context.position[2] = 0.0f;
@@ -55,10 +58,14 @@ void dll_8A_spawnEffect(GameObject* sourceObj, int variant, PartFxSpawnParams* s
     packet.context.byte5A = 0;
     packet.context.textureFrameTimer = 0x10;
     packet.context.flags = 0x2000492;
-    packet.context.commandCount = 1;
-    for (s32 paramIndex = 0; paramIndex < ARRAY_COUNT(packet.context.sequenceParams); paramIndex++) {
-        packet.context.sequenceParams[paramIndex] = fhReadBES16(&resource->sequenceParams[paramIndex]);
-    }
+    packet.context.commandCount = (ModgfxCommand*)((u8*)commands + sizeof(ModgfxCommand)) - commands;
+    packet.context.stageDurations[0] = fhReadBES16(&resourceData[offsetof(Dll8AEffectResourceView, sequenceParams[0])]);
+    packet.context.stageDurations[1] = fhReadBES16(&resourceData[offsetof(Dll8AEffectResourceView, sequenceParams[1])]);
+    packet.context.stageDurations[2] = fhReadBES16(&resourceData[offsetof(Dll8AEffectResourceView, sequenceParams[2])]);
+    packet.context.stageDurations[3] = fhReadBES16(&resourceData[offsetof(Dll8AEffectResourceView, sequenceParams[3])]);
+    packet.context.stageDurations[4] = fhReadBES16(&resourceData[offsetof(Dll8AEffectResourceView, sequenceParams[4])]);
+    packet.context.stageDurations[5] = fhReadBES16(&resourceData[offsetof(Dll8AEffectResourceView, sequenceParams[5])]);
+    packet.context.stageDurations[6] = fhReadBES16(&resourceData[offsetof(Dll8AEffectResourceView, sequenceParams[6])]);
     packet.context.commands = packet.entries;
     packet.context.flags |= spawnFlags;
     if ((packet.context.flags & 1) != 0) {
@@ -75,8 +82,8 @@ void dll_8A_spawnEffect(GameObject* sourceObj, int variant, PartFxSpawnParams* s
         }
     }
     (*gModgfxInterface)
-        ->spawnEffect(&packet.context, 0, ARRAY_COUNT(resource->vertices), resource->vertices,
-                      ARRAY_COUNT(resource->triangles), resource->triangles, 0x1FD, NULL);
+        ->spawnEffect(&packet.context, 0, 8, (ModgfxEffectVertex*)gDll8AEffectResourceData, 0xC,
+                      (s16*)(&resourceData[offsetof(Dll8AEffectResourceView, triangles)]), 0x1FD, 0);
 }
 
 void dll_8A_release(void) {

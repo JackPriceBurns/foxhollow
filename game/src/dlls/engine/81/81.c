@@ -2,7 +2,8 @@
  * DLL 81 / 0x51 - cannon camera mode.
  */
 #include "main/dll/dll_0051_cameramodecannon.h"
-#include "dolphin/math.h"
+
+#include "MSL_C/PPCEABI/bare/H/math_api.h"
 #include "main/mm.h"
 #include "main/objprint.h"
 
@@ -17,18 +18,22 @@ void CameraModeCannon_free(void) {
 }
 
 void CameraModeCannon_update(CameraObject* camera) {
-    s16* modelRotation = objFindJointPoseVector(gCameraModeCannonState->target, 0);
+    s16* modelRotation;
+    s16 currentYaw;
+    s16 yawDelta;
+
+    modelRotation = objFindJointPoseVector(gCameraModeCannonState->target, 0);
     if (gCameraModeCannonState->target == NULL) {
         return;
     }
-
-    s16 yawDelta = 0x8000 - gCameraModeCannonState->target->anim.rotX - modelRotation[1] - camera->anim.rotX;
-    camera->anim.rotX = camera->anim.rotX + yawDelta / 5.0f;
-    camera->anim.localPosX =
-        gCameraModeCannonState->target->anim.localPosX - 60.0f * mathSinf(3.1415927f * -camera->anim.rotX / 32768.0f);
+    currentYaw = camera->anim.rotX;
+    yawDelta = (s16)((0x8000 - gCameraModeCannonState->target->anim.rotX) - modelRotation[1] - currentYaw);
+    camera->anim.rotX = (f32)(s32)currentYaw + (f32)(s32)yawDelta / 5.0f;
+    camera->anim.localPosX = gCameraModeCannonState->target->anim.localPosX -
+                             60.0f * mathSinf(3.1415927f * (f32)(s32)(-camera->anim.rotX) / 32768.0f);
     camera->anim.localPosY = 80.0f + gCameraModeCannonState->target->anim.localPosY;
-    camera->anim.localPosZ =
-        gCameraModeCannonState->target->anim.localPosZ - 60.0f * mathCosf(3.1415927f * -camera->anim.rotX / 32768.0f);
+    camera->anim.localPosZ = gCameraModeCannonState->target->anim.localPosZ -
+                             60.0f * mathCosf(3.1415927f * (f32)(s32)(-camera->anim.rotX) / 32768.0f);
 }
 
 void CameraModeCannon_init(CameraObject* camera, int unused, CameraModeCannonInitParams* params) {

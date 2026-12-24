@@ -10,7 +10,7 @@
 #include "sys/objects/lifecycle.h"
 #include "main/maketex_timer.h"
 #include "main/object_render.h"
-#include "main/dll/dll_00C4_tricky.h"
+#include "dlls/objects/196_Tricky.h"
 #include "main/objprint_render.h"
 
 #define DRCHIMMEY_RESET_GAMEBIT 0xEA4
@@ -53,7 +53,8 @@ void DR_Chimmey_update(GameObject* obj) {
             GameObject* tricky = getTrickyObject();
             if (tricky != NULL) {
                 if ((obj->anim.resetHitboxFlags & INTERACT_FLAG_IN_RANGE) != 0) {
-                    TRICKY_INTERFACE(tricky)->sideCommandEnable(tricky, obj, 1, 4);
+                    TRICKY_INTERFACE(tricky)->sideCommandEnable(tricky, obj, TRICKY_COMMAND_KIND_PRIORITY,
+                                                               TRICKY_COMMAND_TYPE_FLAME);
                 }
                 obj->anim.resetHitboxFlags &= ~INTERACT_FLAG_DISABLED;
                 objUpdateHitVolumeTransforms(obj);

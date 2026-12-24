@@ -28,14 +28,14 @@
 #include "sys/objects/lifecycle.h"
 #include "main/audio/sfx.h"
 
-#define LARGECRATE_LINKED_ID_BASE     0x40000
-#define LARGECRATE_ROB_WAVE_DIRECT_ID 0x66
-#define LARGECRATE_ROB_WAVE_ID_65D0   0x65D0
-#define LARGECRATE_ROB_WAVE_ID_65D2   0x65D2
-#define LARGECRATE_ROB_WAVE_ID_65D5   0x65D5
-#define LARGECRATE_ROB_WAVE_ID_65D6   0x65D6
-#define LARGECRATE_ROB_WAVE_ID_65D7   0x65D7
-#define LARGECRATE_GAMEBIT_SFX_MUTE   0xA71
+#define LARGECRATE_LINKED_ID_BASE       0x40000
+#define LARGECRATE_ROB_WAVE_DIRECT_ID   0x66
+#define LARGECRATE_ROB_WAVE_ID_65D0     0x65D0
+#define LARGECRATE_ROB_WAVE_ID_65D2     0x65D2
+#define LARGECRATE_ROB_WAVE_ID_65D5     0x65D5
+#define LARGECRATE_ROB_WAVE_ID_65D6     0x65D6
+#define LARGECRATE_ROB_WAVE_ID_65D7     0x65D7
+#define LARGECRATE_GAMEBIT_SFX_MUTE     0xA71
 
 #define LARGECRATE_RESPAWN_FRAMES_PER_MINUTE 0x3C
 #define LARGECRATE_RESPAWN_DISABLED          0
@@ -106,10 +106,11 @@ STATIC_ASSERT(sizeof(LargeCratePickupPlacement) == LARGECRATE_PICKUP_PLACEMENT_S
 
 static void LargeCrate_spawnPickup(GameObject* obj) {
     LargeCratePickupPlacement* childPlacement;
+    u8 canSetupObject;
 
-    if (Obj_IsLoadingLocked() != 0) {
-        childPlacement = (LargeCratePickupPlacement*)Obj_AllocObjectSetup(LARGECRATE_PICKUP_PLACEMENT_SIZE,
-                                                                          LARGECRATE_CHILD_OBJECT_PICKUP);
+    canSetupObject = Obj_CanSetupObject();
+    if (canSetupObject > 0) {
+        childPlacement = (LargeCratePickupPlacement*)Obj_AllocObjectSetup(LARGECRATE_PICKUP_PLACEMENT_SIZE, LARGECRATE_CHILD_OBJECT_PICKUP);
         childPlacement->base.posX = obj->anim.localPosX;
         childPlacement->base.posY = 2.0f + obj->anim.localPosY;
         childPlacement->base.posZ = obj->anim.localPosZ;
@@ -162,7 +163,7 @@ void LargeCrate_updateConveyorSlide(GameObject* obj, LargeCrateState* state) {
                 }
             }
         }
-        obj->anim.localPosX = obj->anim.localPosX + obj->anim.velocityX;
+        obj->anim.localPosX += obj->anim.velocityX;
         if (obj->anim.localPosX > (positionLimit = 5.0f + state->homeX)) {
             obj->anim.localPosX = positionLimit;
         } else {
@@ -186,10 +187,12 @@ int LargeCrate_spawnDropContents(GameObject* obj, GameObject* player, LargeCrate
     f32 horizontalMagnitude;
     f32 zero;
     int angleDelta;
+    u8 canSetupObject;
 
     zero = 0.0f;
     playerRef = player;
-    if (Obj_IsLoadingLocked() == 0) {
+    canSetupObject = Obj_CanSetupObject();
+    if (canSetupObject == 0) {
         return 0;
     }
     mainSetBits(state->brokenGameBit, 1);
@@ -200,20 +203,23 @@ int LargeCrate_spawnDropContents(GameObject* obj, GameObject* player, LargeCrate
         ((ScarabPlacement*)childPlacement)->base.posY = obj->anim.localPosY;
         ((ScarabPlacement*)childPlacement)->base.posZ = obj->anim.localPosZ;
         ((ScarabPlacement*)childPlacement)->activeTimer = 400;
-        child = objSetupObject((ObjPlacement*)childPlacement, 5, obj->anim.mapEventSlot, -1, obj->anim.parent);
+        child = objSetupObject((ObjPlacement*)childPlacement, 5, obj->anim.mapEventSlot, -1,
+                                       obj->anim.parent);
         child->anim.velocityX = obj->anim.localPosX - playerRef->anim.localPosX;
         child->anim.velocityZ = obj->anim.localPosZ - playerRef->anim.localPosZ;
-        horizontalMagnitude =
-            child->anim.velocityX * child->anim.velocityX + child->anim.velocityZ * child->anim.velocityZ;
+        horizontalMagnitude = child->anim.velocityX * child->anim.velocityX +
+                              child->anim.velocityZ * child->anim.velocityZ;
         if (horizontalMagnitude != zero) {
             horizontalMagnitude = sqrtf(horizontalMagnitude);
-            child->anim.velocityX = child->anim.velocityX / horizontalMagnitude;
-            child->anim.velocityZ = child->anim.velocityZ / horizontalMagnitude;
+            child->anim.velocityX /= horizontalMagnitude;
+            child->anim.velocityZ /= horizontalMagnitude;
         }
         child->anim.velocityX =
-            child->anim.velocityX * -(0.01f * (f32)randomGetRange(0, LARGECRATE_CHILD_RANDOM_VELOCITY_MAX) - 1.0f);
+            child->anim.velocityX *
+            -(0.01f * randomGetRange(0, LARGECRATE_CHILD_RANDOM_VELOCITY_MAX) - 1.0f);
         child->anim.velocityZ =
-            child->anim.velocityZ * (1.0f - 0.01f * (f32)randomGetRange(0, LARGECRATE_CHILD_RANDOM_VELOCITY_MAX));
+            child->anim.velocityZ *
+            (1.0f - 0.01f * randomGetRange(0, LARGECRATE_CHILD_RANDOM_VELOCITY_MAX));
         child->anim.velocityY = 2.2f;
         rotation.posX = 0.0f;
         rotation.posY = 0.0f;
@@ -223,12 +229,14 @@ int LargeCrate_spawnDropContents(GameObject* obj, GameObject* player, LargeCrate
         rotation.rotY = 0;
         rotation.rotX = randomGetRange(-10000, 10000);
         vecRotateZXY(&rotation.rotX, &child->anim.velocityX);
-        angleDelta = child->anim.rotX - ((int)(s16)getAngle(child->anim.velocityX, -child->anim.velocityZ) & 0xFFFF);
+        angleDelta =
+            child->anim.rotX -
+            ((int)(s16)getAngle(child->anim.velocityX, -child->anim.velocityZ) & 0xFFFF);
         if (angleDelta > LARGECRATE_YAW_HALF_TURN) {
-            angleDelta = angleDelta - LARGECRATE_YAW_WRAP;
+            angleDelta -= LARGECRATE_YAW_WRAP;
         }
         if (angleDelta < -LARGECRATE_YAW_HALF_TURN) {
-            angleDelta = angleDelta + LARGECRATE_YAW_WRAP;
+            angleDelta += LARGECRATE_YAW_WRAP;
         }
         child->anim.rotX = angleDelta;
         break;
@@ -239,20 +247,23 @@ int LargeCrate_spawnDropContents(GameObject* obj, GameObject* player, LargeCrate
         ((ScarabPlacement*)childPlacement)->base.posY = obj->anim.localPosY;
         ((ScarabPlacement*)childPlacement)->base.posZ = obj->anim.localPosZ;
         ((ScarabPlacement*)childPlacement)->activeTimer = 400;
-        child = objSetupObject((ObjPlacement*)childPlacement, 5, obj->anim.mapEventSlot, -1, obj->anim.parent);
+        child = objSetupObject((ObjPlacement*)childPlacement, 5, obj->anim.mapEventSlot, -1,
+                                       obj->anim.parent);
         child->anim.velocityX = obj->anim.localPosX - playerRef->anim.localPosX;
         child->anim.velocityZ = obj->anim.localPosZ - playerRef->anim.localPosZ;
-        horizontalMagnitude =
-            child->anim.velocityX * child->anim.velocityX + child->anim.velocityZ * child->anim.velocityZ;
+        horizontalMagnitude = child->anim.velocityX * child->anim.velocityX +
+                              child->anim.velocityZ * child->anim.velocityZ;
         if (horizontalMagnitude != zero) {
             horizontalMagnitude = sqrtf(horizontalMagnitude);
-            child->anim.velocityX = child->anim.velocityX / horizontalMagnitude;
-            child->anim.velocityZ = child->anim.velocityZ / horizontalMagnitude;
+            child->anim.velocityX /= horizontalMagnitude;
+            child->anim.velocityZ /= horizontalMagnitude;
         }
         child->anim.velocityX =
-            child->anim.velocityX * -(0.01f * (f32)randomGetRange(0, LARGECRATE_CHILD_RANDOM_VELOCITY_MAX) - 1.0f);
+            child->anim.velocityX *
+            -(0.01f * randomGetRange(0, LARGECRATE_CHILD_RANDOM_VELOCITY_MAX) - 1.0f);
         child->anim.velocityZ =
-            child->anim.velocityZ * (1.0f - 0.01f * (f32)randomGetRange(0, LARGECRATE_CHILD_RANDOM_VELOCITY_MAX));
+            child->anim.velocityZ *
+            (1.0f - 0.01f * randomGetRange(0, LARGECRATE_CHILD_RANDOM_VELOCITY_MAX));
         child->anim.velocityY = 2.2f;
         rotation.posX = 0.0f;
         rotation.posY = 0.0f;
@@ -262,12 +273,14 @@ int LargeCrate_spawnDropContents(GameObject* obj, GameObject* player, LargeCrate
         rotation.rotY = 0;
         rotation.rotX = randomGetRange(-10000, 10000);
         vecRotateZXY(&rotation.rotX, &child->anim.velocityX);
-        angleDelta = child->anim.rotX - ((int)(s16)getAngle(child->anim.velocityX, -child->anim.velocityZ) & 0xFFFF);
+        angleDelta =
+            child->anim.rotX -
+            ((int)(s16)getAngle(child->anim.velocityX, -child->anim.velocityZ) & 0xFFFF);
         if (angleDelta > LARGECRATE_YAW_HALF_TURN) {
-            angleDelta = angleDelta - LARGECRATE_YAW_WRAP;
+            angleDelta -= LARGECRATE_YAW_WRAP;
         }
         if (angleDelta < -LARGECRATE_YAW_HALF_TURN) {
-            angleDelta = angleDelta + LARGECRATE_YAW_WRAP;
+            angleDelta += LARGECRATE_YAW_WRAP;
         }
         child->anim.rotX = angleDelta;
         break;
@@ -278,20 +291,23 @@ int LargeCrate_spawnDropContents(GameObject* obj, GameObject* player, LargeCrate
         ((ScarabPlacement*)childPlacement)->base.posY = obj->anim.localPosY;
         ((ScarabPlacement*)childPlacement)->base.posZ = obj->anim.localPosZ;
         ((ScarabPlacement*)childPlacement)->activeTimer = 2000;
-        child = objSetupObject((ObjPlacement*)childPlacement, 5, obj->anim.mapEventSlot, -1, obj->anim.parent);
+        child = objSetupObject((ObjPlacement*)childPlacement, 5, obj->anim.mapEventSlot, -1,
+                                       obj->anim.parent);
         child->anim.velocityX = obj->anim.localPosX - playerRef->anim.localPosX;
         child->anim.velocityZ = obj->anim.localPosZ - playerRef->anim.localPosZ;
-        horizontalMagnitude =
-            child->anim.velocityX * child->anim.velocityX + child->anim.velocityZ * child->anim.velocityZ;
+        horizontalMagnitude = child->anim.velocityX * child->anim.velocityX +
+                              child->anim.velocityZ * child->anim.velocityZ;
         if (horizontalMagnitude != zero) {
             horizontalMagnitude = sqrtf(horizontalMagnitude);
-            child->anim.velocityX = child->anim.velocityX / horizontalMagnitude;
-            child->anim.velocityZ = child->anim.velocityZ / horizontalMagnitude;
+            child->anim.velocityX /= horizontalMagnitude;
+            child->anim.velocityZ /= horizontalMagnitude;
         }
         child->anim.velocityX =
-            child->anim.velocityX * -(0.01f * (f32)randomGetRange(0, LARGECRATE_CHILD_RANDOM_VELOCITY_MAX) - 1.0f);
+            child->anim.velocityX *
+            -(0.01f * randomGetRange(0, LARGECRATE_CHILD_RANDOM_VELOCITY_MAX) - 1.0f);
         child->anim.velocityZ =
-            child->anim.velocityZ * (1.0f - 0.01f * (f32)randomGetRange(0, LARGECRATE_CHILD_RANDOM_VELOCITY_MAX));
+            child->anim.velocityZ *
+            (1.0f - 0.01f * randomGetRange(0, LARGECRATE_CHILD_RANDOM_VELOCITY_MAX));
         child->anim.velocityY = 2.2f;
         rotation.posX = 0.0f;
         rotation.posY = 0.0f;
@@ -301,12 +317,14 @@ int LargeCrate_spawnDropContents(GameObject* obj, GameObject* player, LargeCrate
         rotation.rotY = 0;
         rotation.rotX = randomGetRange(-10000, 10000);
         vecRotateZXY(&rotation.rotX, &child->anim.velocityX);
-        angleDelta = child->anim.rotX - ((int)(s16)getAngle(child->anim.velocityX, -child->anim.velocityZ) & 0xFFFF);
+        angleDelta =
+            child->anim.rotX -
+            ((int)(s16)getAngle(child->anim.velocityX, -child->anim.velocityZ) & 0xFFFF);
         if (angleDelta > LARGECRATE_YAW_HALF_TURN) {
-            angleDelta = angleDelta - LARGECRATE_YAW_WRAP;
+            angleDelta -= LARGECRATE_YAW_WRAP;
         }
         if (angleDelta < -LARGECRATE_YAW_HALF_TURN) {
-            angleDelta = angleDelta + LARGECRATE_YAW_WRAP;
+            angleDelta += LARGECRATE_YAW_WRAP;
         }
         child->anim.rotX = angleDelta;
         break;
@@ -324,8 +342,10 @@ int LargeCrate_spawnDropContents(GameObject* obj, GameObject* player, LargeCrate
         ((CollectibleSetup*)childPlacement)->base.posY = 5.0f + obj->anim.localPosY;
         ((CollectibleSetup*)childPlacement)->base.posZ = obj->anim.localPosZ;
         ((CollectibleSetup*)childPlacement)->visibilityGameBit = -1;
-        child = objSetupObject((ObjPlacement*)childPlacement, 5, obj->anim.mapEventSlot, -1, obj->anim.parent);
-        (*(CollectibleInterface**)child->anim.dll)->startBounceMotion(child, 0.0f, 1.0f, 0.0f);
+        child = objSetupObject((ObjPlacement*)childPlacement, 5, obj->anim.mapEventSlot, -1,
+                                       obj->anim.parent);
+        (*(CollectibleInterface**)child->anim.dll)
+            ->startBounceMotion(child, 0.0f, 1.0f, 0.0f);
         break;
     case LARGECRATE_DROPTYPE_NONE_A:
     case LARGECRATE_DROPTYPE_NONE_B:
@@ -368,15 +388,15 @@ void LargeCrate_render(GameObject* obj, int renderArg2, int renderArg3, int rend
     if (((*gMapEventInterface)->shouldNotSaveTime(placement->base.ident) == 0) ||
         (((breakTimer = state->breakTimer) != 0) && (breakTimer <= LARGECRATE_BREAK_FRAMES)) ||
         (state->hiddenTimer > 0.0f)) {
-        obj->anim.flags = obj->anim.flags | OBJANIM_FLAG_HIDDEN;
+        obj->anim.flags |= OBJANIM_FLAG_HIDDEN;
     } else {
         if (obj->userData2 != 0) {
             if (visible != -1) {
-                obj->anim.flags = obj->anim.flags | OBJANIM_FLAG_HIDDEN;
+                obj->anim.flags |= OBJANIM_FLAG_HIDDEN;
                 return;
             }
         } else if (visible == 0) {
-            obj->anim.flags = obj->anim.flags | OBJANIM_FLAG_HIDDEN;
+            obj->anim.flags |= OBJANIM_FLAG_HIDDEN;
             return;
         }
         objRenderModelAndHitVolumes(obj, renderArg2, renderArg3, renderArg4, renderArg5, 1.0f);
@@ -461,18 +481,18 @@ void LargeCrate_update(GameObject* obj) {
         if ((obj->anim.rotY < 10) && (obj->anim.rotY > -10)) {
             obj->anim.rotY = 0;
         }
-        hitKind = ObjHits_GetPriorityHitWithPosition(obj, &hitObject, &hitType, (u32*)&hitDamage, &effectParams.posX,
-                                                     &effectParams.posY, &effectParams.posZ);
+        hitKind = ObjHits_GetPriorityHitWithPosition(obj, &hitObject, &hitType, (u32*)&hitDamage,
+                                                     &effectParams.posX, &effectParams.posY, &effectParams.posZ);
         if (hitKind == 0x10) {
             Obj_StartModelFadeIn(obj, LARGECRATE_MODEL_FADE_FRAMES);
             hitKind = 0;
         }
         if ((hitKind != 0) && (obj->anim.parent == NULL)) {
-            state->damageTaken = state->damageTaken + hitDamage;
+            state->damageTaken += hitDamage;
             Obj_SetModelColorFadeRecursive(obj, 0xF, 200, 0, 0, 1);
-            effectParams.posX = effectParams.posX + playerMapOffsetX;
-            effectParams.posZ = effectParams.posZ + playerMapOffsetZ;
-            objDoHitParticleFx((void*)obj, LARGECRATE_EFFECT_SCALE, &effectParams, 1, 0);
+            effectParams.posX += playerMapOffsetX;
+            effectParams.posZ += playerMapOffsetZ;
+            objDoHitParticleFx(obj, LARGECRATE_EFFECT_SCALE, &effectParams, 1, 0);
             if (state->damageTaken < state->damageThreshold) {
                 if (Sfx_IsPlayingFromObject(0, (u16)state->hitSfxId) == 0) {
                     Sfx_PlayFromObject(obj, (u16)state->hitSfxId);

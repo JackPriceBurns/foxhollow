@@ -10,17 +10,18 @@
 
 WaterfxCfg gEffect13DefaultSplashParams;
 
-int Effect13_spawnObject(void* sourceObj, int effectId, PartFxSpawnParams* spawnParams, u32 spawnFlags, u8 modelId)
-{
+int Effect13_spawnEffect(GameObject* sourceObj, int effectId, PartFxSpawnParams* spawnParams, u32 spawnFlags,
+                         s8 sourceParam) {
     int spawnResult;
     PartFxSpawn cfg;
 
-    if (sourceObj == 0)
+    if (sourceObj == 0) {
         return -1;
-    if ((spawnFlags & 0x200000) != 0)
-    {
-        if (spawnParams == 0)
+    }
+    if ((spawnFlags & 0x200000) != 0) {
+        if (spawnParams == 0) {
             return -1;
+        }
         cfg.sourcePosX = spawnParams->posX;
         cfg.sourcePosY = spawnParams->posY;
         cfg.sourcePosZ = spawnParams->posZ;
@@ -28,7 +29,7 @@ int Effect13_spawnObject(void* sourceObj, int effectId, PartFxSpawnParams* spawn
         cfg.sourceVecZ = spawnParams->rotZ;
         cfg.sourceVecY = spawnParams->rotY;
         cfg.sourceVecX = spawnParams->rotX;
-        cfg.modelIdByte = modelId;
+        cfg.sourceParam = sourceParam;
     }
     cfg.behaviorFlags = 0;
     cfg.renderFlags = 0;
@@ -42,7 +43,7 @@ int Effect13_spawnObject(void* sourceObj, int effectId, PartFxSpawnParams* spawn
     cfg.velocityZ = 0.0f;
     cfg.scale = 0.0f;
     cfg.lifetimeFrames = 0;
-    cfg.quadVertex3Pad06 = -1;
+    cfg.impactEffectId = -1;
     cfg.initialAlpha = 0xff;
     cfg.linkGroup = 0;
     cfg.textureId = 0;
@@ -52,8 +53,7 @@ int Effect13_spawnObject(void* sourceObj, int effectId, PartFxSpawnParams* spawn
     cfg.overrideColor0 = 0xffff;
     cfg.overrideColor1 = 0xffff;
     cfg.overrideColor2 = 0xffff;
-    switch (effectId)
-    {
+    switch (effectId) {
     case 0x44c:
         cfg.velocityX = 0.025f * (f32)(s32)randomGetRange(-0xa, 0xa);
         cfg.velocityY = 0.02f * (f32)(s32)randomGetRange(0xa, 0x14);
@@ -92,11 +92,10 @@ int Effect13_spawnObject(void* sourceObj, int effectId, PartFxSpawnParams* spawn
         cfg.lifetimeFrames = 0xc8;
         cfg.behaviorFlags = 0x11000004;
         cfg.textureId = 0x151;
-        cfg.quadVertex3Pad06 = 0x44f;
+        cfg.impactEffectId = 0x44f;
         break;
     case 0x44f:
-        if (spawnParams == 0)
-        {
+        if (spawnParams == 0) {
             gEffect13DefaultSplashParams.posX = 0.0f;
             gEffect13DefaultSplashParams.posY = 0.0f;
             gEffect13DefaultSplashParams.posZ = 0.0f;
@@ -106,8 +105,7 @@ int Effect13_spawnObject(void* sourceObj, int effectId, PartFxSpawnParams* spawn
             gEffect13DefaultSplashParams.rotZ = 0;
             spawnParams = (PartFxSpawnParams*)&gEffect13DefaultSplashParams;
         }
-        (*gWaterfxInterface)
-            ->spawnSplashBurst(NULL, spawnParams->posX, spawnParams->posY, spawnParams->posZ, 4.0f);
+        (*gWaterfxInterface)->spawnSplashBurst(NULL, spawnParams->posX, spawnParams->posY, spawnParams->posZ, 4.0f);
         Sfx_PlayFromObject(sourceObj, SFXTRIG_blkscrp6);
         cfg.lifetimeFrames = 1;
         cfg.scale = 0.0001f;
@@ -120,7 +118,7 @@ int Effect13_spawnObject(void* sourceObj, int effectId, PartFxSpawnParams* spawn
         cfg.lifetimeFrames = 0xc8;
         cfg.behaviorFlags = 0x11000004;
         cfg.textureId = 0x151;
-        cfg.quadVertex3Pad06 = 0x451;
+        cfg.impactEffectId = 0x451;
         break;
     case 0x451:
         Sfx_PlayFromObject(sourceObj, SFXTRIG_blkscrp6);
@@ -132,24 +130,20 @@ int Effect13_spawnObject(void* sourceObj, int effectId, PartFxSpawnParams* spawn
     default:
         return -1;
     }
-    cfg.behaviorFlags = cfg.behaviorFlags | spawnFlags;
-    if (((cfg.behaviorFlags & 1) != 0) && ((cfg.behaviorFlags & 2) != 0))
-        cfg.behaviorFlags ^= 2LL;
-    if ((cfg.behaviorFlags & 1) != 0)
-    {
-        if ((spawnFlags & 0x200000) != 0)
-        {
-            cfg.startPosX = cfg.startPosX + cfg.sourcePosX;
-            cfg.startPosY = cfg.startPosY + cfg.sourcePosY;
-            cfg.startPosZ = cfg.startPosZ + cfg.sourcePosZ;
-        }
-        else
-        {
-            if (cfg.attachedSource != 0)
-            {
-                cfg.startPosX = cfg.startPosX + ((GameObject*)cfg.attachedSource)->anim.worldPosX;
-                cfg.startPosY = cfg.startPosY + ((GameObject*)cfg.attachedSource)->anim.worldPosY;
-                cfg.startPosZ = cfg.startPosZ + ((GameObject*)cfg.attachedSource)->anim.worldPosZ;
+    cfg.behaviorFlags |= spawnFlags;
+    if (((cfg.behaviorFlags & 1) != 0) && ((cfg.behaviorFlags & 2) != 0)) {
+        cfg.behaviorFlags ^= 2;
+    }
+    if ((cfg.behaviorFlags & 1) != 0) {
+        if ((spawnFlags & 0x200000) != 0) {
+            cfg.startPosX += cfg.sourcePosX;
+            cfg.startPosY += cfg.sourcePosY;
+            cfg.startPosZ += cfg.sourcePosZ;
+        } else {
+            if (cfg.attachedSource != 0) {
+                cfg.startPosX = cfg.startPosX + cfg.attachedSource->anim.worldPosX;
+                cfg.startPosY = cfg.startPosY + cfg.attachedSource->anim.worldPosY;
+                cfg.startPosZ = cfg.startPosZ + cfg.attachedSource->anim.worldPosZ;
             }
         }
     }
@@ -157,23 +151,19 @@ int Effect13_spawnObject(void* sourceObj, int effectId, PartFxSpawnParams* spawn
     return spawnResult;
 }
 
-void Effect13_func05_nop(void)
-{
+void Effect13_func05_nop(void) {
 }
 
-void Effect13_func03_nop(void)
-{
+void Effect13_func03_nop(void) {
 }
 
-void Effect13_release(void)
-{
+void Effect13_release(void) {
 }
 
-void Effect13_initialise(void)
-{
+void Effect13_initialise(void) {
 }
 
-EFFECT_RESOURCE_ADAPTERS_NO_EXTRA(gEffect13Resource, Effect13_initialise, Effect13_spawnObject, Effect13_func05_nop)
+EFFECT_RESOURCE_ADAPTERS_NO_EXTRA(gEffect13Resource, Effect13_initialise, Effect13_spawnEffect, Effect13_func05_nop)
 
 EffectResourceDescriptor Effect13_funcs = {
     {

@@ -1,4 +1,5 @@
 /* DR_EarthCal (DLL 641) */
+#include "dlls/objects/common/vehicle.h"
 #include "main/dll/DR/dll_0281_drearthcal.h"
 #include "main/dll/player.h"
 #include "main/dll/tricky.h"
@@ -7,9 +8,6 @@
 #include "main/objtype.h"
 #include "sys/objects.h"
 #include "main/objseq.h"
-
-/* Mount object group: query nearest mount to gate the interact prompt. */
-#define DREARTHCAL_MOUNT_OBJGROUP 0xa
 
 int drearthcal_func0A(void) {
     return 1;
@@ -33,10 +31,7 @@ void drearthcal_hitDetect(void) {
 }
 
 void drearthcal_update(GameObject* obj) {
-    struct {
-        f32 _pad[3];
-        f32 vec[3];
-    } part;
+    PartFxSpawnParams part;
 
     GameObject* player = Obj_GetPlayerObject();
     f32 searchDist = 200.0f;
@@ -60,7 +55,7 @@ void drearthcal_update(GameObject* obj) {
             }
         }
 
-        if (objGetNearestTypeTo(DREARTHCAL_MOUNT_OBJGROUP, obj, &searchDist) == 0) {
+        if (objGetNearestTypeTo(VEHICLE_OBJECT_GROUP, obj, &searchDist) == 0) {
             obj->anim.resetHitboxFlags |= INTERACT_FLAG_PROMPT_SUPPRESSED;
         } else {
             obj->anim.resetHitboxFlags &= ~INTERACT_FLAG_PROMPT_SUPPRESSED;
@@ -76,9 +71,9 @@ void drearthcal_update(GameObject* obj) {
     }
 
     if ((obj->objectFlags & OBJECT_OBJFLAG_RENDERED) != 0) {
-        part.vec[0] = 0.0f;
-        part.vec[1] = 30.0f;
-        part.vec[2] = 0.0f;
+        part.position[0] = 0.0f;
+        part.position[1] = 30.0f;
+        part.position[2] = 0.0f;
         objfx_spawnArcedBurst(obj, 5, 0.75f, 2, 2, 0xf, 18.0f, 18.0f, 2.0f, &part, 0);
     }
 }

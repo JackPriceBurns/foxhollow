@@ -32,8 +32,6 @@ static const f32 sAlphaFadeRate = 3.0f;
 static const f32 sSpinRate = 600.0f;
 static const f32 sExplosionScale = 100.0f;
 
-
-
 void arwbombcoll_setLifetime(GameObject* obj, int lifetime)
 {
     ARWBombCollState* state = obj->extra;

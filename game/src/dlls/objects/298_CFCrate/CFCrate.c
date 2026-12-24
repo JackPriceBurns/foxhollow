@@ -62,7 +62,6 @@ typedef enum CFCrateObjectId {
     CFCRATE_OBJ_DFP_INNER_RI = 0x6FD,  /* DFP_InnerRi */
     CFCRATE_OBJ_DFP_OUTER_RI = 0x6FE,  /* DFP_OuterRi */
     CFCRATE_OBJ_VFP_NEWBALL = 0x708,   /* VFP_newball */
-    CFCRATE_OBJ_DFP_WATER_HI = 0x71B,  /* DFP_WaterHi */
     CFCRATE_OBJ_DFP_PLACE_PL = 0x726,  /* DFP_PlacePl */
     CFCRATE_OBJ_VFP_WARDING = 0x729,   /* VFP_Warding */
     CFCRATE_OBJ_WM_KRAZOAST_A = 0x78B, /* WM_krazoast */
@@ -97,7 +96,7 @@ int CFCrate_getObjectTypeId(void) {
 }
 
 void CFCrate_free(GameObject* obj) {
-    (*gExpgfxInterface)->freeSource2((uintptr_t)obj);
+    (*gExpgfxInterface)->freeSource2(obj);
 }
 
 void CFCrate_render(GameObject* obj, int renderArg2, int renderArg3, int renderArg4, int renderArg5, s8 visible) {
@@ -141,7 +140,7 @@ int CFCrate_sequenceCallback(GameObject* obj, int unused, ObjSeqState* animUpdat
         }
         for (i = 0; i < animUpdate->eventCount; i++) {
             if (animUpdate->eventIds[i] == 1) {
-                (*gPartfxInterface)->spawnObject((void*)obj, CFCRATE_LARGE_ROCK_PARTFX_ID, NULL, 2, -1, NULL);
+                (*gPartfxInterface)->spawnEffect(obj, CFCRATE_LARGE_ROCK_PARTFX_ID, NULL, 2, -1, NULL);
             }
             animUpdate->eventIds[i] = 0;
         }
@@ -217,9 +216,9 @@ void CFCrate_update(GameObject* obj) {
         break;
     case CFCRATE_OBJ_VFP_LOCKSYM: {
         ObjTextureRuntimeSlot* texture = objFindTexture(obj, 0, 0);
-        if ((texture != NULL) && (mainGetBit(state->gameBitA) != 0) && (texture->textureId == 0)) {
+        if ((texture != NULL) && (mainGetBit(state->gameBitA) != 0) && (texture->frameFixed == 0)) {
             Sfx_PlayFromObject(obj, SFXTRIG_en_littletink22_3c4);
-            texture->textureId = CFCRATE_LOCK_ACTIVE_TEXTURE_ID;
+            texture->frameFixed = CFCRATE_LOCK_ACTIVE_TEXTURE_ID;
         }
         break;
     }
@@ -240,18 +239,18 @@ void CFCrate_update(GameObject* obj) {
         }
         break;
     case CFCRATE_OBJ_EC_SHRINE_D:
-        (*gObjectTriggerInterface)->runSequence(0, (void*)obj, -1);
+        (*gObjectTriggerInterface)->runSequence(0, obj, -1);
         break;
     case CFCRATE_OBJ_VFP_LIFTGRA:
         if ((mainGetBit(state->gameBitB) != 0) && (state->gameBitBLatch == 0)) {
             state->gameBitBLatch = 1;
-            (*gObjectTriggerInterface)->runSequence(0, (void*)obj, -1);
+            (*gObjectTriggerInterface)->runSequence(0, obj, -1);
         }
         break;
     case CFCRATE_OBJ_DFP_BLOCK_WA:
         if ((obj->anim.localPosY < CFCRATE_BLOCK_WALL_RISE_HEIGHT + placement->base.posY) &&
             (mainGetBit(state->gameBitA) != 0)) {
-            obj->anim.localPosY = obj->anim.localPosY + timeDelta;
+            obj->anim.localPosY += timeDelta;
         }
         break;
     case CFCRATE_OBJ_DFPSP_SG:
@@ -285,7 +284,7 @@ void CFCrate_update(GameObject* obj) {
             Sfx_PlayFromObject(obj, *(u16*)(sfxTable + tableOffset));
             state->sfxTimer = state->sfxPeriod;
             tableOffset = randomGetRange(0, state->sfxPeriod);
-            state->sfxTimer = state->sfxTimer + tableOffset;
+            state->sfxTimer += tableOffset;
         }
         break;
     case CFCRATE_OBJ_SB_LAMP: {
@@ -348,7 +347,7 @@ void CFCrate_init(GameObject* obj, CFCratePlacement* placement) {
         obj->anim.rotX = (s16)(placement->initialRotX << CFCRATE_ROTATION_BYTE_SHIFT);
         break;
     case CFCRATE_OBJ_DFP_WATER_HI:
-        state->lingerTimer = ObjAnim_ReadPlacementS16(&obj->anim, &(placement->param1A));
+        state->lingerTimer = ObjAnim_ReadPlacementS16(&obj->anim, &(placement->lingerFrames));
         break;
     case CFCRATE_OBJ_VFP_LIFTGRA:
         obj->anim.rotX = (s16)(placement->initialRotX << CFCRATE_ROTATION_BYTE_SHIFT);
@@ -409,7 +408,9 @@ void CFCrate_init(GameObject* obj, CFCratePlacement* placement) {
         obj->anim.rotX = 0;
         obj->anim.rotY = 0;
         if (ObjAnim_ReadPlacementS16(&obj->anim, &(placement->param1C)) >= CFCRATE_SCALE_PARAM_MIN) {
-            obj->anim.rootMotionScale = unitScale / ((f32)(s32)ObjAnim_ReadPlacementS16(&obj->anim, &(placement->param1C)) / CFCRATE_SCALE_PARAM_DIVISOR);
+            obj->anim.rootMotionScale =
+                unitScale /
+                ((f32)(s32)ObjAnim_ReadPlacementS16(&obj->anim, &(placement->param1C)) / CFCRATE_SCALE_PARAM_DIVISOR);
         } else {
             obj->anim.rootMotionScale = 0.2f;
         }
@@ -428,7 +429,9 @@ void CFCrate_init(GameObject* obj, CFCratePlacement* placement) {
         obj->anim.rotX = (s16)(placement->initialRotX << CFCRATE_ROTATION_BYTE_SHIFT);
         obj->anim.rotY = 0;
         if (ObjAnim_ReadPlacementS16(&obj->anim, &(placement->param1C)) >= CFCRATE_SCALE_PARAM_MIN) {
-            obj->anim.rootMotionScale = unitScale / ((f32)(s32)ObjAnim_ReadPlacementS16(&obj->anim, &(placement->param1C)) / CFCRATE_SCALE_PARAM_DIVISOR);
+            obj->anim.rootMotionScale =
+                unitScale /
+                ((f32)(s32)ObjAnim_ReadPlacementS16(&obj->anim, &(placement->param1C)) / CFCRATE_SCALE_PARAM_DIVISOR);
         } else {
             obj->anim.rootMotionScale = unitScale;
         }

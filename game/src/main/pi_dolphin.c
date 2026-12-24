@@ -1,13 +1,26 @@
 #include "foxhollow_crash.h"
 #include "dolphin/PPCArch.h"
+#include "dolphin/mtx.h"
+#include "main/frame_timing.h"
+#include "main/shader.h"
 #include "dolphin/gx/GXStruct.h"
-#include "main/dll/dll_80136a40.h"
+#include "main/dll/rom_curve_interface.h"
+#include "main/debug_display.h"
+#include "main/gamebits.h"
+#include "game/objects/object.h"
+#include "sys/objects.h"
+#include "dolphin/gx/GXMisc.h"
 #include "main/pi_dolphin.h"
+#include "main/map_romlist_page.h"
+#include "main/gpu_hang.h"
+#include "main/newshadows.h"
 #include "main/mm.h"
 #include "main/model.h"
 #include "main/model_engine.h"
+#include "main/texture.h"
 #include "dolphin/os/OSCache.h"
 #include "dolphin/os/OSInterrupt.h"
+#include "dolphin/os/OSStopwatch.h"
 #include "string.h"
 #include "main/pad.h"
 #include "main/pi_data_file.h"
@@ -15,36 +28,57 @@
 #include "main/pi_dolphin_texture.h"
 #include "main/dll/FRONT/n_options.h"
 #include "dolphin/os/OSResetSW.h"
+#include "dolphin/gx/GXCull.h"
 #include "main/track_dolphin.h"
 #include "PowerPC_EABI_Support/Msl/MSL_C/MSL_Common/printf.h"
 #include "dolphin/os/OSArena.h"
+#include "dolphin/gx/GXLighting.h"
+#include "dolphin/gx/GXGeometry.h"
+#include "dolphin/gx/GXFrameBuffer.h"
 #include "dolphin/gx/GXCpu2Efb.h"
 #include "dolphin/gx/GXManage.h"
+#include "dolphin/gx/GXPixel.h"
 #include "dolphin/gx/GXPerf.h"
+#include "dolphin/gx/GXTev.h"
+#include "dolphin/gx/GXTexture.h"
+#include "dolphin/gx/GXTransform.h"
+#include "dolphin/os/OSTime.h"
 #include "dolphin/vi.h"
+#include "main/camera.h"
 #include "main/debug.h"
 #include "main/fileio.h"
 #include "main/gameloop.h"
 #include "main/map_load.h"
+#include "main/map_texscroll.h"
 #include "main/table_file.h"
 #include "main/rcp_dolphin.h"
+#include "main/sky.h"
 #include "main/textrender.h"
+#include "main/vecmath_distance.h"
 #include "main/zlb.h"
+#include "MSL_C/PPCEABI/bare/H/math_api.h"
+#include "track/intersect.h"
 #include "track/intersect_depth_read.h"
 #include "dolphin/gx/GXFifo.h"
 #include "dolphin/os/OSThread.h"
 #include "main/asset_load.h"
 #include "main/mapEventTypes.h"
 #include "main/objprint_load.h"
+#include "dolphin/os/OSAlloc.h"
 #include "main/objmodel.h"
 #include "main/voxmaps.h"
+#include "main/newshadows_texture.h"
+#include "main/rcp_dolphin_render.h"
+#include "dolphin/gx/GXBump.h"
+#include "main/mapEvent.h"
 #include "main/dll/dll_0017_savegame.h"
+#include "main/dll/ppcwgpipe_struct.h"
 
 u32 sPiUnused3;
 void* lbl_803DCD10;
 u32 sPiUnused2;
-char* lbl_803DCD08;
-static u32 sPiUnused1;
+char* gPathSearchLastNonTrickyPoint;
+u32 sPiUnused1;
 u8 lbl_803DCD00;
 int lbl_803DCCFC;
 u8 lbl_803DCCF8;
@@ -59,8 +93,7 @@ void* gGxFifoBase;
 GXFifoObj* gGxFifoObj;
 void* renderFrameBuffer;
 void* displayFrameBuffer;
-static u32 sPiUnused4;
-char gVideoFlipWaitQueue;
+OSThreadQueue gVideoFlipWaitQueue;
 f32 gFrameElapsedMs;
 u32 gViewportJitterField;
 int gDispCopyYScaleLines;
@@ -133,55 +166,124 @@ u16 gGxDrawSyncToken = 1;
 GXColor gEfbCopyClearColor = {0, 0, 0, 0xFF};
 u8 gDispCopyFilterWeights[8] = {7, 7, 0xC, 0xC, 0xC, 7, 7, 0};
 char sProgramCounterFormat[] = "PC: %x";
-int lbl_803DB5E4 = 0;
 
 #define PAD_BUTTON_A 0x100
 #define PAD_BUTTON_B 0x200
-extern u32 gObjBlockStatus[];
+extern u8 gResourceFileTable[0x160]; /* resource file table -- see struct MldfTables */
 extern int gResourcePendingMapIds[];
-extern u32 gResourceFileSizes[];
-extern uintptr_t gMapRomListBuffers[];
-static DVDFileInfo* sDvdFileInfoInFlight[0x58];
-static u8 sMldfLoadedFlags[0x58];
+extern void* gMapRomListBuffers[];
 
-/* Resource file slots are indexed by resource fileId (0..0x57); map-owned
-   resources use paired slots (e.g. ANIMCURV 0xd/0x55) so two maps can be
-   resident at once. The merged 2-slot TAB tables live in gObjBlockStatus:
-   AnimCurv 0x1fd0 entries, VoxMap/Blocks/Models 0x800, Tex0/Tex1 0x1000,
-   Anim 3000. */
-#define MLDF_MERGE_ANIMCURV (&gObjBlockStatus[0x58])
-#define MLDF_MERGE_VOXMAP   (&gObjBlockStatus[0x2028])
-#define MLDF_MERGE_BLOCKS   (&gObjBlockStatus[0x2828])
-#define MLDF_MERGE_TEX1     (&gObjBlockStatus[0x3028])
-#define MLDF_MERGE_TEX0     (&gObjBlockStatus[0x4028])
-#define MLDF_MERGE_ANIM     (&gObjBlockStatus[0x5028])
-#define MLDF_MERGE_MODELS   (&gObjBlockStatus[0x5BE0])
+/* Reconstructed storage for the in-flight reads, merged tables and load flags.
+   The complete span is accounted for; the original declaration grouping is unknown. */
+struct ResourceTableWorkspace {
+    DVDFileInfo* fileInfo[0x58]; /* async read in flight */
+    u32 mergeAnimCurv[0x1fd0];   /* merged 2-slot TAB, 0x1fd0 entries */
+    u32 mergeVoxMap[0x800];
+    u32 mergeBlocks[0x800];
+    u32 mergeTex1[0x1000];
+    u32 mergeTex0[0x1000];
+    u32 mergeAnim[0xbb8];
+    u32 mergeModels[0x800];
+    u8 loadedFlags[0x58]; /* cleared by initLoadFiles */
+};
 
-#define MLDF_MAP_NAME(i)     (sMapFileNameByMapIdTable[i])
-#define MLDF_FILE_NAME(i)    (sResourceFileNameTable[i])
-#define MLDF_ADJ(i)          (sMapFileNameAdjacencyTable[i])
-#define MLDF_REMAP           (sMapFileNameIndexRemapTable)
-#define MLDF_ID(s)           (gResourcePendingMapIds[s])
-#define MLDF_SIZE(s)         (gResourceFileSizes[s])
-#define MLDF_PTR(s)          ((void*)gResourceFileBuffers[s])
-#define MLDF_OWNER(s)        (gObjMapBlockInfo[s])
-#define MLDF_ID_RT(s)        (gResourcePendingMapIds[s])
-#define MLDF_OWNER_RT(s)     (gObjMapBlockInfo[s])
-#define MLDF_FINFO4(s4)      (sDvdFileInfoInFlight[slot])
-#define MLDF_SP_ID(p)        (gResourcePendingMapIds[slot])
-#define MLDF_SP_SIZE(p)      (gResourceFileSizes[slot])
-#define MLDF_SP_SIZE_INIT(p) (gResourceFileSizes[slot])
-#define MLDF_SP_PTR(p)       (gResourceFileBuffers[slot])
-#define MLDF_QPTR            (gResourceFileBuffers[fileId])
+STATIC_ASSERT(sizeof(struct ResourceTableWorkspace) == 0x18FD8);
+STATIC_ASSERT(offsetof(struct ResourceTableWorkspace, fileInfo) == 0);
+extern struct ResourceTableWorkspace gResourceTableWorkspace;
 
-/* 16-byte header of a "ZLB"-tagged compressed stream; the deflate payload
-   follows at +0x10. "DIR"-tagged data is stored raw. */
+/* Address view of neighbouring filename, map and path globals, not one allocation. */
+struct MldfNames {
+    u8 pad0[0x3ac];
+    char* fileNames[0x22e];
+    char* mapNames[0x49];
+    int remapGroups[0x4b];
+#if defined(VERSION_GSAE01) || defined(VERSION_GSAJ01)
+    s16 adjacency[0x2be];
+#else
+    s16 adjacency[0x2ae];
+#endif
+    char fmtAnimCurvBin[0x10];
+    char fmtAnimCurvTab[0x10];
+    char fmtVoxmapBin[0x10];
+    char fmtWarlockVoxmap[0x14];
+    char fmtVoxmapTab[0x10];
+    char fmtModBin[0x14];
+    char fmtModTab[0x10];
+};
+
+/* Address view of neighbouring resource arrays relative to gResourceFileTable.
+   This is not one allocation: gResourceFileTable itself contains only 0x160 bytes. File slots are
+   indexed by resource fileId (0..0x57); map-owned resources use paired slots (e.g.
+   ANIMCURV 0xd/0x55) so two maps can be resident at once. Several arrays are also
+   addressed directly through their own symbols elsewhere in this file:
+   ids   == gResourcePendingMapIds (pending mapId per slot, -1 = none; retried by loadDataFiles)
+   sizes == gResourceFileSizes, romList == gMapRomListBuffers, ptrs == gResourceFileBuffers. */
+struct MldfTables {
+    u8 pad0[0x160];
+    struct ResourceTableWorkspace workspace;
+    int ids[0x58];       /* mapId whose load must be retried, -1 = none */
+    int sizes[0x58];     /* byte size of the loaded file */
+    void* romList[0x78]; /* per-MAP romlist buffer (indexed by mapIndex) */
+    void* ptrs[0x58];    /* loaded file buffer, NULL = not resident */
+    s16 owners[0x60];    /* mapId owning the slot, -1 = free */
+};
+
+STATIC_ASSERT(offsetof(struct MldfTables, workspace) == 0x160);
+STATIC_ASSERT(offsetof(struct MldfTables, workspace.mergeAnimCurv) == 0x2C0);
+STATIC_ASSERT(offsetof(struct MldfTables, workspace.mergeVoxMap) == 0x8200);
+STATIC_ASSERT(offsetof(struct MldfTables, workspace.mergeBlocks) == 0xA200);
+STATIC_ASSERT(offsetof(struct MldfTables, workspace.mergeTex1) == 0xC200);
+STATIC_ASSERT(offsetof(struct MldfTables, workspace.mergeTex0) == 0x10200);
+STATIC_ASSERT(offsetof(struct MldfTables, workspace.mergeAnim) == 0x14200);
+STATIC_ASSERT(offsetof(struct MldfTables, workspace.mergeModels) == 0x170E0);
+STATIC_ASSERT(offsetof(struct MldfTables, ids) == 0x19138);
+STATIC_ASSERT(offsetof(struct MldfTables, workspace.loadedFlags) == 0x190E0);
+STATIC_ASSERT(offsetof(struct MldfTables, sizes) == 0x19298);
+STATIC_ASSERT(offsetof(struct MldfTables, romList) == 0x193F8);
+STATIC_ASSERT(offsetof(struct MldfTables, ptrs) == 0x195D8);
+STATIC_ASSERT(offsetof(struct MldfTables, owners) == 0x19738);
+
+typedef u8 MldfArenaBlock[0x20000];
+enum {
+    MLDF_ROM_LIST_PTRS_FROM_ARENA_END = (sizeof(MldfArenaBlock) - offsetof(struct MldfTables, romList)) / sizeof(void*),
+    MLDF_BUFFER_PTRS_FROM_ARENA_END = sizeof(MldfArenaBlock) - offsetof(struct MldfTables, ptrs),
+    MLDF_BUFFER_SLOT_SHIFT = sizeof(void*) == 8 ? 3 : 2
+};
+
+/* Keep the retail shift expression: MWCC schedules a multiplication differently. */
+STATIC_ASSERT((1u << MLDF_BUFFER_SLOT_SHIFT) == sizeof(void*));
+STATIC_ASSERT(sizeof(ptrdiff_t) == sizeof(void*));
+
+struct MldfIterators {
+    void** ptrs;
+    s16* owners;
+    int* ids;
+    char** names;
+    int* sizes;
+    u8* flags;
+};
+
+/* Resource-buffer view shared with the payload loader. */
+#define MLDF_BUFFER_FROM_CURSOR(cursor) ((u8*)*(void**)((cursor) - MLDF_BUFFER_PTRS_FROM_ARENA_END))
+
+/* Metadata following the four-byte ZLB/DIR tag. Texture frame readers
+ * also address this suffix directly, without inspecting the tag. */
+struct ZlbStreamInfo {
+    u32 version;
+    u32 decompressedSize;
+    int compressedSize;
+};
+
+/* ZLB streams use this 16-byte header; DIR records share its prefix. */
 struct ZlbHeader {
     char tag[4]; /* "ZLB" (sZlbBlockTag) / "DIR" (sDirBlockTag) */
-    u32 unk4;
-    u32 decompressedSize; /* +0x08 */
-    int compressedSize;   /* +0x0c */
+    struct ZlbStreamInfo stream;
 };
+STATIC_ASSERT(sizeof(struct ZlbStreamInfo) == 0x0C);
+STATIC_ASSERT(sizeof(struct ZlbHeader) == 0x10);
+STATIC_ASSERT(offsetof(struct ZlbHeader, stream) == 0x04);
+STATIC_ASSERT(offsetof(struct ZlbHeader, stream.decompressedSize) == 0x08);
+STATIC_ASSERT(offsetof(struct ZlbHeader, stream.compressedSize) == 0x0C);
 #define ZLB_HDR(buf) ((struct ZlbHeader*)(buf))
 
 /* DVDFileInfo.length: byte length of the opened file. */
@@ -202,6 +304,22 @@ static void fhReadPackHeader(const void* raw, struct PackHeader* header) {
     header->auxSize = (int)fhReadBE32(bytes + 8);
     header->compressedSize = (int)fhReadBE32(bytes + 0xc);
 }
+
+/* MODELS archive prefix read by loadModelsBin, before any payload decoding.
+ * The auxiliary block may extend beyond these recovered metadata fields. */
+typedef struct ModelArchiveHeaderPrefix {
+    struct PackHeader pack;
+    u8 unk10[8];
+    s32 useCachedAnimations;
+    s32 animationCount;
+    s32 maxAnimationBytes;
+} ModelArchiveHeaderPrefix;
+
+STATIC_ASSERT(sizeof(ModelArchiveHeaderPrefix) == 0x24);
+STATIC_ASSERT(offsetof(ModelArchiveHeaderPrefix, pack.decompressedSize) == 0x04);
+STATIC_ASSERT(offsetof(ModelArchiveHeaderPrefix, useCachedAnimations) == 0x18);
+STATIC_ASSERT(offsetof(ModelArchiveHeaderPrefix, animationCount) == 0x1C);
+STATIC_ASSERT(offsetof(ModelArchiveHeaderPrefix, maxAnimationBytes) == 0x20);
 
 /* Resource archive file-name strings (indexed by sResourceFileNameTable). */
 char sResourceFileNameAudioTab[] = "AUDIO.tab";
@@ -473,22 +591,168 @@ char* sMapFileNameByMapIdTable[] = {
     sMapFileNameLinki,
 };
 
+//mapping of MapId to MapDirId
 int sMapFileNameIndexRemapTable[] = {
-    13, 5,  4,  5,  7,  5,  5,  12, 19, 9,  14, 15, 18, 20, 21, 22, 24, 5,  25, 26, 5,  28, 5,  30, 31,
-    32, 5,  34, 35, 47, 37, 39, 40, 41, 42, 48, 5,  5,  3,  43, 44, 45, 5,  50, 51, 5,  5,  5,  53, 5,
-    6,  16, 10, 5,  38, 55, 54, 5,  56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72,
+	MAPDIR_ID_SHIPBATTLE,      //MAP_ID_FRONTEND
+	MAPDIR_ID_ANIMTEST,        //MAP_ID_FRONTEND2
+	MAPDIR_ID_DRAGROCK,        //MAP_ID_DRAGROCK
+	MAPDIR_ID_ANIMTEST,        //MAP_ID_KRAZOAPALACE
+	MAPDIR_ID_VOLCANO,         //MAP_ID_TEMPLE
+	MAPDIR_ID_ANIMTEST,        //MAP_ID_HIGHTOP
+	MAPDIR_ID_ANIMTEST,        //MAP_ID_DISCOVERY
+	MAPDIR_ID_SWAPHOL,         //MAP_ID_HOLLOW
+	MAPDIR_ID_SWAPHOLBOT,      //MAP_ID_HOLLOW2
+	MAPDIR_ID_MAZECAVE,        //MAP_ID_MAZECAVE
+	MAPDIR_ID_NWASTES,        //MAP_ID_WASTES
+	MAPDIR_ID_WARLOCK,        //MAP_ID_WARLOCK
+	MAPDIR_ID_CRFORT,         //MAP_ID_FORTRESS
+	MAPDIR_ID_WALLCITY,       //MAP_ID_WALLCITY
+	MAPDIR_ID_LIGHTFOOT,      //MAP_ID_SWAPCIRCLE
+	MAPDIR_ID_CLOUDTREASURE,  //MAP_ID_CLOUDTREASURE
+	MAPDIR_ID_CLOUDDUNGEON,   //MAP_ID_CLOUDDUNGEON
+	MAPDIR_ID_ANIMTEST,       //MAP_ID_CLOUDTRAP
+	MAPDIR_ID_MMPASS,         //MAP_ID_MOONPASS
+	MAPDIR_ID_DARKICEMINES,   //MAP_ID_SNOWMINES
+	MAPDIR_ID_ANIMTEST,       //MAP_ID_KRASHRIN2
+	MAPDIR_ID_DESERT,         //MAP_ID_KRAZTEST
+	MAPDIR_ID_ANIMTEST,       //MAP_ID_KRAZCHAMBER
+	MAPDIR_ID_ICEMOUNTAIN,    //MAP_ID_NEWICEMOUNT
+	MAPDIR_ID_ANIMTEST_1F,    //MAP_ID_NEWICEMOUNT2
+	MAPDIR_ID_ANIMTEST_20,    //MAP_ID_NEWICEMOUNT3
+	MAPDIR_ID_ANIMTEST,       //MAP_ID_ANIMTEST
+	MAPDIR_ID_DARKICEMINES2,  //MAP_ID_SNOWMINES2
+	MAPDIR_ID_BOSSGALDON,     //MAP_ID_SNOWMINES3
+	MAPDIR_ID_CAPECLAW,       //MAP_ID_CAPECLAW
+	MAPDIR_ID_INSIDEGAL,      //MAP_ID_INSIDEGAL
+	MAPDIR_ID_DFSHRINE,       //MAP_ID_DFSHRINE
+	MAPDIR_ID_MMSHRINE,       //MAP_ID_MMSHRINE
+	MAPDIR_ID_ECSHRINE,       //MAP_ID_ECSHRINE
+	MAPDIR_ID_GPSHRINE,       //MAP_ID_GPSHRINE
+	MAPDIR_ID_DBAY,           //MAP_ID_DIAMONDBAY
+	MAPDIR_ID_ANIMTEST,       //MAP_ID_EARTHWALKER
+	MAPDIR_ID_ANIMTEST,       //MAP_ID_WILLOW
+	MAPDIR_ID_ARWING,         //MAP_ID_ARWING
+	MAPDIR_ID_DBSHRINE,       //MAP_ID_DBSHRINE
+	MAPDIR_ID_NWSHRINE,       //MAP_ID_NWSHRINE
+	MAPDIR_ID_WORLDMAP,       //MAP_ID_CCSHRINE
+	MAPDIR_ID_ANIMTEST,       //MAP_ID_WGSHRINE
+	MAPDIR_ID_CLOUDRACE,      //MAP_ID_CLOUDRACE
+	MAPDIR_ID_BOSSDRAKOR,     //MAP_ID_FINALBOSS
+	MAPDIR_ID_ANIMTEST,       //MAP_ID_WMINSERT
+	MAPDIR_ID_ANIMTEST,       //MAP_ID_SNOWMINES4
+	MAPDIR_ID_ANIMTEST,       //MAP_ID_SNOWMINES5
+	MAPDIR_ID_BOSSTREX,       //MAP_ID_TREXBOSS
+	MAPDIR_ID_ANIMTEST,       //MAP_ID_MIKELAVA
+	MAPDIR_ID_DFPTOP,         //MAP_ID_DFPTOP
+	MAPDIR_ID_SHOP,           //MAP_ID_SWAPSTORE
+	MAPDIR_ID_DRAGROCKBOT,    //MAP_ID_DRAGBOT
+	MAPDIR_ID_ANIMTEST,       //MAP_ID_KAMDRAG
+	MAPDIR_ID_MAGICCAVE,      //MAP_ID_MAGICAVE
+	MAPDIR_ID_CLOUDJOIN,      //MAP_ID_DUSTER
+	MAPDIR_ID_LINKB,          //MAP_ID_LINKB
+	MAPDIR_ID_ANIMTEST,       //MAP_ID_CLOUDJOIN
+	MAPDIR_ID_ARWINGTOPLANET, //MAP_ID_ARWINGTOPLANET
+	MAPDIR_ID_ARWINGDARKICE,  //MAP_ID_ARWINGDARKICE
+	MAPDIR_ID_ARWINGCLOUD,    //MAP_ID_ARWINGCLOUD
+	MAPDIR_ID_ARWINGCITY,     //MAP_ID_ARWINGCITY
+	MAPDIR_ID_ARWINGDRAGON,   //MAP_ID_ARWINGDRAGON
+	MAPDIR_ID_GAMEFRONT,      //MAP_ID_GAMEFRONT
+	MAPDIR_ID_LINKLEVEL,      //MAP_ID_LINKLEVEL
+	MAPDIR_ID_GREATFOX,       //MAP_ID_GREATFOX
+	MAPDIR_ID_LINKA,          //MAP_ID_LINKA
+	MAPDIR_ID_LINKC,          //MAP_ID_LINKC
+	MAPDIR_ID_LINKD,          //MAP_ID_LINKD
+	MAPDIR_ID_LINKE,          //MAP_ID_LINKE
+	MAPDIR_ID_LINKF,          //MAP_ID_LINKF
+	MAPDIR_ID_LINKG,          //MAP_ID_LINKG
+	MAPDIR_ID_LINKH,          //MAP_ID_LINKH
+	MAPDIR_ID_LINKJ,          //MAP_ID_LINKJ
+	MAPDIR_ID_LINKI,          //MAP_ID_LINKI
 };
 
+//mapping of MapDirId to parent dir ID
 s16 sMapFileNameAdjacencyTable[] = {
-    -1, -1, -1, -1, -1, -1, -1, -1, -1, 12, -1, -1, -1, 15, -1, -1, 12, -1, -1, 12, -1, -1, -1, -1, 18, -1,
-    -1, -1, 6,  -1, -1, -1, -1, -1, -1, 34, -1, -1, -1, 25, 21, 15, 20, 14, 15, -1, -1, -1, 5,  -1, -1, -1,
-    -1, 20, 30, -1, -1, -1, -1, -1, -1, -1, -1, 15, -1, 14, -1, 12, 7,  12, 21, 47, -1, -1, -1, 0,
+	-1,
+	-1,
+	-1,
+	-1, //MAPDIR_ID_ARWING
+	-1, //MAPDIR_ID_DRAGROCK
+	-1, //MAPDIR_ID_ANIMTEST
+	-1, //MAPDIR_ID_DFPTOP
+	-1, //MAPDIR_ID_VOLCANO
+	-1,
+    MAPDIR_ID_SWAPHOL, //MAPDIR_ID_MAZECAVE
+	-1, //MAPDIR_ID_DRAGROCKBOT
+	-1,
+	-1, //MAPDIR_ID_SWAPHOL
+	MAPDIR_ID_WARLOCK, //MAPDIR_ID_SHIPBATTLE
+	-1, //MAPDIR_ID_NWASTES
+	-1, //MAPDIR_ID_WARLOCK
+	MAPDIR_ID_SWAPHOL, //MAPDIR_ID_SHOP
+	-1,
+	-1, //MAPDIR_ID_CRFORT
+	MAPDIR_ID_SWAPHOL, //MAPDIR_ID_SWAPHOLBOT
+	-1, //MAPDIR_ID_WALLCITY
+	-1, //MAPDIR_ID_LIGHTFOOT
+	-1, //MAPDIR_ID_CLOUDTREASURE
+	-1,
+	MAPDIR_ID_CRFORT, //MAPDIR_ID_CLOUDDUNGEON
+	-1, //MAPDIR_ID_MMPASS
+	-1, //MAPDIR_ID_DARKICEMINES
+	-1,
+	MAPDIR_ID_DFPTOP, //MAPDIR_ID_DESERT
+	-1,
+	-1, //MAPDIR_ID_ICEMOUNTAIN
+	-1, //MAPDIR_ID_ANIMTEST_1F
+	-1, //MAPDIR_ID_ANIMTEST_20
+	-1,
+	-1, //MAPDIR_ID_DARKICEMINES2
+	MAPDIR_ID_DARKICEMINES2, //MAPDIR_ID_BOSSGALDON
+	-1,
+	-1, //MAPDIR_ID_INSIDEGAL
+	-1, //MAPDIR_ID_MAGICCAVE
+	MAPDIR_ID_MMPASS, //MAPDIR_ID_DFSHRINE
+	MAPDIR_ID_LIGHTFOOT, //MAPDIR_ID_MMSHRINE
+	MAPDIR_ID_WARLOCK, //MAPDIR_ID_ECSHRINE
+	MAPDIR_ID_WALLCITY, //MAPDIR_ID_GPSHRINE
+	MAPDIR_ID_NWASTES, //MAPDIR_ID_DBSHRINE
+	MAPDIR_ID_WARLOCK, //MAPDIR_ID_NWSHRINE
+	-1, //MAPDIR_ID_WORLDMAP
+	-1,
+	-1, //MAPDIR_ID_CAPECLAW
+	MAPDIR_ID_ANIMTEST, //MAPDIR_ID_DBAY
+	-1,
+	-1, //MAPDIR_ID_CLOUDRACE
+	-1, //MAPDIR_ID_BOSSDRAKOR
+	-1,
+	MAPDIR_ID_WALLCITY, //MAPDIR_ID_BOSSTREX
+	MAPDIR_ID_ICEMOUNTAIN, //MAPDIR_ID_LINKB
+	-1, //MAPDIR_ID_CLOUDJOIN
+	-1, //MAPDIR_ID_ARWINGTOPLANET
+	-1, //MAPDIR_ID_ARWINGDARKICE
+	-1, //MAPDIR_ID_ARWINGCLOUD
+	-1, //MAPDIR_ID_ARWINGCITY
+	-1, //MAPDIR_ID_ARWINGDRAGON
+	-1, //MAPDIR_ID_GAMEFRONT
+	-1, //MAPDIR_ID_LINKLEVEL
+	MAPDIR_ID_WARLOCK, //MAPDIR_ID_GREATFOX
+	-1, //MAPDIR_ID_LINKA
+	MAPDIR_ID_NWASTES, //MAPDIR_ID_LINKC
+	-1, //MAPDIR_ID_LINKD
+	MAPDIR_ID_SWAPHOL, //MAPDIR_ID_LINKE
+	MAPDIR_ID_VOLCANO, //MAPDIR_ID_LINKF
+	MAPDIR_ID_SWAPHOL, //MAPDIR_ID_LINKG
+	MAPDIR_ID_LIGHTFOOT, //MAPDIR_ID_LINKH
+	MAPDIR_ID_CAPECLAW, //MAPDIR_ID_LINKJ
+	-1, //MAPDIR_ID_LINKI
+	-1,
+	-1,
 };
 
 static void swapLoadedTabRead(DVDFileInfo* fileInfo) {
     int i;
     for (i = 0; i < 0x58; i++) {
-        if ((void*)gResourceFileBuffers[i] == fileInfo->cb.addr) {
+        if (gResourceFileBuffers[i] == fileInfo->cb.addr) {
             fhSwapLoadedTabFile(fileInfo->cb.addr, fileInfo->cb.transferredSize, sResourceFileNameTable[i]);
             return;
         }
@@ -560,167 +824,198 @@ static inline int loadedFileFlags(void) {
 }
 
 void defragMemory(int mode) {
-    int i;
-    int pass;
-    int done;
-    int d;
-    done = 0;
-    pass = 0;
+    void* replacement;
+    void** buffers;
+    s16* owners;
+    int* sizes;
+    u8* flags;
+    int fileId;
+    int passIndex;
+    int stable;
+    int previousFreeDelay;
+    stable = 0;
+    passIndex = 0;
     mmSetTextureAllocationState(2);
     if (loadedFileFlags() != 0) {
         return;
     }
     if (mode == 0 && gDefragDelayFrames == 0) {
+        /* Texture restructuring calls back here with mode 2 before this delayed pass. */
         texRestructRefs(0);
         gDefragDelayFrames = 6;
         return;
     }
     if (mode != 0) {
-        void* n;
-        int i;
-        testAndSet_onlyUseHeaps1and2(1);
-        i = 0;
+        int fileId;
+        void** moveBuffers;
+        s16* moveOwners;
+        int* moveSizes;
+        u8* moveFlags;
+        /* Make room in heap 0 first. Mode 2 keeps TEX0 archives out of this phase. */
+        mmSetForceHeaps1and2Only(1);
+        fileId = 0;
+        moveBuffers = gResourceFileBuffers;
+        moveOwners = gObjMapBlockInfo;
+        moveSizes = (int*)gResourceFileSizes;
+        moveFlags = gResourceTableWorkspace.loadedFlags;
         do {
-            switch (i) {
-            case 0xd:
-            case 0x1b:
-            case 0x23:
-            case 0x25:
-            case 0x2b:
-            case 0x30:
-            case 0x46:
-            case 0x47:
-            case 0x4a:
-            case 0x4d:
-            case 0x54:
-            case 0x55: {
-                if ((void*)gResourceFileBuffers[i] == NULL) {
+            switch (fileId) {
+            case MLDF_FILEID_ANIMCURV_BIN_A:
+            case MLDF_FILEID_VOXMAP_BIN_A:
+            case MLDF_FILEID_TEX0_BIN_A:
+            case MLDF_FILEID_BLOCKS_BIN_A:
+            case MLDF_FILEID_MODELS_BIN_A:
+            case MLDF_FILEID_ANIM_BIN_A:
+            case MLDF_FILEID_MODELS_BIN_B:
+            case MLDF_FILEID_BLOCKS_BIN_B:
+            case MLDF_FILEID_ANIM_BIN_B:
+            case MLDF_FILEID_TEX0_BIN_B:
+            case MLDF_FILEID_VOXMAP_BIN_B:
+            case MLDF_FILEID_ANIMCURV_BIN_B: {
+                if (*moveBuffers == NULL) {
                     break;
                 }
-                if (gObjMapBlockInfo[i] == -1) {
+                if (*moveOwners == -1) {
                     break;
                 }
-                if (mmGetRegionForPtr((void*)gResourceFileBuffers[i]) != 0) {
+                if (mmGetRegionForPtr(*moveBuffers) != 0) {
                     break;
                 }
                 if (mode == 2) {
-                    if (i == 0x20) {
+                    if (fileId == MLDF_FILEID_TEX1_BIN_A) {
                         break;
                     }
-                    if (i == 0x4b) {
+                    if (fileId == MLDF_FILEID_TEX1_BIN_B) {
                         break;
                     }
-                    if (i == 0x23) {
+                    if (fileId == MLDF_FILEID_TEX0_BIN_A) {
                         break;
                     }
-                    if (i == 0x4d) {
+                    if (fileId == MLDF_FILEID_TEX0_BIN_B) {
                         break;
                     }
                 }
-                n = mmAlloc((int)gResourceFileSizes[i] + 0x20, 0x7d7d7d7d, 0);
-                if (n == NULL) {
+                replacement = mmAlloc(*moveSizes + 0x20, 0x7d7d7d7d, 0);
+                if (replacement == NULL) {
                     break;
                 }
-                memcpy(n, (void*)gResourceFileBuffers[i], gResourceFileSizes[i]);
+                memcpy(replacement, *moveBuffers, *moveSizes);
                 {
-                    int d = mmSetFreeDelay(0);
-                    mm_free((void*)gResourceFileBuffers[i]);
-                    gResourceFileBuffers[i] = (uintptr_t)n;
-                    mmSetFreeDelay(d);
+                    int previousFreeDelay = mmSetFreeDelay(0);
+                    mm_free(*moveBuffers);
+                    *moveBuffers = NULL;
+                    *moveBuffers = replacement;
+                    mmSetFreeDelay(previousFreeDelay);
                 }
                 break;
             }
             }
-            sMldfLoadedFlags[i] = 0;
-            i++;
-        } while (i <= 0x57);
-        testAndSet_onlyUseHeaps1and2(-1);
+            *moveFlags = 0;
+            moveBuffers++;
+            moveOwners++;
+            moveSizes++;
+            moveFlags++;
+            fileId++;
+        } while (fileId <= MLDF_FILEID_ENVFXACT_BIN);
+        mmSetForceHeaps1and2Only(-1);
     }
-    while (done == 0 && pass < 10) {
-        done = 1;
-        i = 0;
+    while (stable == 0 && passIndex < 10) {
+        stable = 1;
+        fileId = 0;
+        buffers = gResourceFileBuffers;
+        owners = gObjMapBlockInfo;
+        sizes = (int*)gResourceFileSizes;
+        flags = gResourceTableWorkspace.loadedFlags;
         do {
-            switch (i) {
-            case 0xd:
-            case 0x1b:
-            case 0x23:
-            case 0x25:
-            case 0x2b:
-            case 0x30:
-            case 0x46:
-            case 0x47:
-            case 0x4a:
-            case 0x4d:
-            case 0x54:
-            case 0x55: {
-                void* n;
-                if ((void*)gResourceFileBuffers[i] != NULL && gObjMapBlockInfo[i] != -1 &&
-                    mmGetRegionForPtr((void*)gResourceFileBuffers[i]) == 0) {
-                    n = mmAlloc((int)gResourceFileSizes[i] + 0x20, 0x7d7d7d7d, 0);
-                    if (n == NULL) {
+            switch (fileId) {
+            case MLDF_FILEID_ANIMCURV_BIN_A:
+            case MLDF_FILEID_VOXMAP_BIN_A:
+            case MLDF_FILEID_TEX0_BIN_A:
+            case MLDF_FILEID_BLOCKS_BIN_A:
+            case MLDF_FILEID_MODELS_BIN_A:
+            case MLDF_FILEID_ANIM_BIN_A:
+            case MLDF_FILEID_MODELS_BIN_B:
+            case MLDF_FILEID_BLOCKS_BIN_B:
+            case MLDF_FILEID_ANIM_BIN_B:
+            case MLDF_FILEID_TEX0_BIN_B:
+            case MLDF_FILEID_VOXMAP_BIN_B:
+            case MLDF_FILEID_ANIMCURV_BIN_B: {
+                if (*buffers != NULL && *owners != -1 && mmGetRegionForPtr(*buffers) == 0) {
+                    replacement = mmAlloc(*sizes + 0x20, 0x7d7d7d7d, 0);
+                    if (replacement == NULL) {
                         break;
                     }
-                    if ((int)gResourceFileSizes[i] >= 0x33450 && gResourceFileBuffers[i] < (uintptr_t)n) {
-                        int d = mmSetFreeDelay(0);
-                        mm_free(n);
-                        mmSetFreeDelay(d);
-                    } else if ((int)gResourceFileSizes[i] < 0x33450 && gResourceFileBuffers[i] > (uintptr_t)n) {
-                        int d = mmSetFreeDelay(0);
-                        mm_free(n);
-                        mmSetFreeDelay(d);
+                    /* Heap 0 packs large files down and small files up. These can be
+                       separate allocations, so compare their full address values. */
+                    if (*sizes >= MM_REGION0_LARGE_ALLOCATION_THRESHOLD && (size_t)*buffers < (size_t)replacement) {
+                        int previousFreeDelay = mmSetFreeDelay(0);
+                        mm_free(replacement);
+                        mmSetFreeDelay(previousFreeDelay);
+                    } else if (*sizes < MM_REGION0_LARGE_ALLOCATION_THRESHOLD &&
+                               (size_t)*buffers > (size_t)replacement) {
+                        int previousFreeDelay = mmSetFreeDelay(0);
+                        mm_free(replacement);
+                        mmSetFreeDelay(previousFreeDelay);
                     } else {
-                        int d;
-                        memcpy(n, (void*)gResourceFileBuffers[i], gResourceFileSizes[i]);
-                        d = mmSetFreeDelay(0);
-                        mm_free((void*)gResourceFileBuffers[i]);
-                        gResourceFileBuffers[i] = (uintptr_t)n;
-                        mmSetFreeDelay(d);
-                        done = 0;
+                        int previousFreeDelay;
+                        memcpy(replacement, *buffers, *sizes);
+                        previousFreeDelay = mmSetFreeDelay(0);
+                        mm_free(*buffers);
+                        *buffers = NULL;
+                        *buffers = replacement;
+                        mmSetFreeDelay(previousFreeDelay);
+                        stable = 0;
                     }
                 } else {
+                    /* Refill heap 0 only after a pass has freed space there.
+                       The nested texture pass leaves these other-heap files alone. */
                     if (mode == 2) {
                         break;
                     }
-                    if (pass == 0) {
+                    if (passIndex == 0) {
                         break;
                     }
-                    if ((void*)gResourceFileBuffers[i] == NULL) {
+                    if (*buffers == NULL) {
                         break;
                     }
-                    if (gObjMapBlockInfo[i] == -1) {
+                    if (*owners == -1) {
                         break;
                     }
-                    if (mmGetRegionForPtr((void*)gResourceFileBuffers[i]) != 1 &&
-                        mmGetRegionForPtr((void*)gResourceFileBuffers[i]) != 2) {
+                    if (mmGetRegionForPtr(*buffers) != 1 && mmGetRegionForPtr(*buffers) != 2) {
                         break;
                     }
-                    if (getHeapItemSize((void*)gResourceFileBuffers[i]) < 0x3000) {
+                    if (getHeapItemSize(*buffers) < 0x3000) {
                         break;
                     }
-                    n = mmAlloc((int)gResourceFileSizes[i] + 0x20, 0x7d7d7d7d, 0);
-                    if (n == NULL) {
+                    replacement = mmAlloc(*sizes + 0x20, 0x7d7d7d7d, 0);
+                    if (replacement == NULL) {
                         break;
                     }
-                    if (mmGetRegionForPtr(n) != 0) {
-                        int d = mmSetFreeDelay(0);
-                        mm_free(n);
-                        mmSetFreeDelay(d);
+                    if (mmGetRegionForPtr(replacement) != 0) {
+                        int previousFreeDelay = mmSetFreeDelay(0);
+                        mm_free(replacement);
+                        mmSetFreeDelay(previousFreeDelay);
                     } else {
-                        memcpy(n, (void*)gResourceFileBuffers[i], gResourceFileSizes[i]);
-                        d = mmSetFreeDelay(0);
-                        mm_free((void*)gResourceFileBuffers[i]);
-                        gResourceFileBuffers[i] = (uintptr_t)n;
-                        mmSetFreeDelay(d);
-                        done = 0;
+                        memcpy(replacement, *buffers, *sizes);
+                        previousFreeDelay = mmSetFreeDelay(0);
+                        mm_free(*buffers);
+                        *buffers = NULL;
+                        *buffers = replacement;
+                        mmSetFreeDelay(previousFreeDelay);
+                        stable = 0;
                     }
                 }
                 break;
             }
             }
-            sMldfLoadedFlags[i] = 0;
-            i++;
-        } while (i <= 0x57);
-        pass++;
+            *flags = 0;
+            buffers++;
+            owners++;
+            sizes++;
+            flags++;
+            fileId++;
+        } while (fileId <= MLDF_FILEID_ENVFXACT_BIN);
+        passIndex++;
     }
     mmSetTextureAllocationState(0);
 }
@@ -734,10 +1029,10 @@ void animCurvReadCb(s32 result, DVDFileInfo* fileInfo) {
         AtomicSList_Push(gDvdFileInfoPool, fileInfo);
         if (gAssetLoadInFlightFlags & 0x10000000) {
             gAssetLoadCompletedFlags |= 0x10000000;
-            sDvdFileInfoInFlight[0x34 / 4] = 0;
+            gResourceTableWorkspace.fileInfo[MLDF_FILEID_ANIMCURV_BIN_A] = 0;
         } else if (gAssetLoadInFlightFlags & 0x40000000) {
             gAssetLoadCompletedFlags |= 0x40000000;
-            sDvdFileInfoInFlight[0x154 / 4] = 0;
+            gResourceTableWorkspace.fileInfo[MLDF_FILEID_ANIMCURV_BIN_B] = 0;
         }
     }
 }
@@ -752,10 +1047,10 @@ void animCurvTabReadCb(s32 result, DVDFileInfo* fileInfo) {
         AtomicSList_Push(gDvdFileInfoPool, fileInfo);
         if (gAssetLoadInFlightFlags & 0x20000000) {
             gAssetLoadCompletedFlags |= 0x20000000;
-            sDvdFileInfoInFlight[0x38 / 4] = 0;
+            gResourceTableWorkspace.fileInfo[MLDF_FILEID_ANIMCURV_TAB_A] = 0;
         } else if (gAssetLoadInFlightFlags & 0x80000000) {
             gAssetLoadCompletedFlags |= 0x80000000;
-            sDvdFileInfoInFlight[0x158 / 4] = 0;
+            gResourceTableWorkspace.fileInfo[MLDF_FILEID_ANIMCURV_TAB_B] = 0;
         }
     }
 }
@@ -769,10 +1064,10 @@ void voxMapReadCb(s32 result, DVDFileInfo* fileInfo) {
         AtomicSList_Push(gDvdFileInfoPool, fileInfo);
         if (gAssetLoadInFlightFlags & 0x1000000) {
             gAssetLoadCompletedFlags |= 0x1000000;
-            sDvdFileInfoInFlight[0x6c / 4] = 0;
+            gResourceTableWorkspace.fileInfo[MLDF_FILEID_VOXMAP_BIN_A] = 0;
         } else if (gAssetLoadInFlightFlags & 0x4000000) {
             gAssetLoadCompletedFlags |= 0x4000000;
-            sDvdFileInfoInFlight[0x150 / 4] = 0;
+            gResourceTableWorkspace.fileInfo[MLDF_FILEID_VOXMAP_BIN_B] = 0;
         }
     }
 }
@@ -787,10 +1082,10 @@ void voxMapTabReadCb(s32 result, DVDFileInfo* fileInfo) {
         AtomicSList_Push(gDvdFileInfoPool, fileInfo);
         if (gAssetLoadInFlightFlags & 0x2000000) {
             gAssetLoadCompletedFlags |= 0x2000000;
-            sDvdFileInfoInFlight[0x68 / 4] = 0;
+            gResourceTableWorkspace.fileInfo[MLDF_FILEID_VOXMAP_TAB_A] = 0;
         } else if (gAssetLoadInFlightFlags & 0x8000000) {
             gAssetLoadCompletedFlags |= 0x8000000;
-            sDvdFileInfoInFlight[0x14c / 4] = 0;
+            gResourceTableWorkspace.fileInfo[MLDF_FILEID_VOXMAP_TAB_B] = 0;
         }
     }
 }
@@ -805,10 +1100,10 @@ void blocksTabReadCb(s32 result, DVDFileInfo* fileInfo) {
         AtomicSList_Push(gDvdFileInfoPool, fileInfo);
         if (gAssetLoadInFlightFlags & 0x20000) {
             gAssetLoadCompletedFlags |= 0x20000;
-            sDvdFileInfoInFlight[0x98 / 4] = 0;
+            gResourceTableWorkspace.fileInfo[MLDF_FILEID_BLOCKS_TAB_A] = 0;
         } else if (gAssetLoadInFlightFlags & 0x80000) {
             gAssetLoadCompletedFlags |= 0x80000;
-            sDvdFileInfoInFlight[0x120 / 4] = 0;
+            gResourceTableWorkspace.fileInfo[MLDF_FILEID_BLOCKS_TAB_B] = 0;
         }
     }
 }
@@ -833,10 +1128,10 @@ void blocksReadCb(s32 result, DVDFileInfo* fileInfo) {
         AtomicSList_Push(gDvdFileInfoPool, fileInfo);
         if (gAssetLoadInFlightFlags & 0x10000) {
             gAssetLoadCompletedFlags |= 0x10000;
-            sDvdFileInfoInFlight[0x94 / 4] = 0;
+            gResourceTableWorkspace.fileInfo[MLDF_FILEID_BLOCKS_BIN_A] = 0;
         } else if (gAssetLoadInFlightFlags & 0x40000) {
             gAssetLoadCompletedFlags |= 0x40000;
-            sDvdFileInfoInFlight[0x11c / 4] = 0;
+            gResourceTableWorkspace.fileInfo[MLDF_FILEID_BLOCKS_BIN_B] = 0;
         }
     }
 }
@@ -845,12 +1140,12 @@ void tex1tab2readCb(s32 result, DVDFileInfo* fileInfo) {
     if (result < 0) {
         DVDClose(fileInfo);
         AtomicSList_Push(gDvdFileInfoPool, fileInfo);
-        mm_free((void*)gResourceFileBuffers[78]);
-        gResourceFileBuffers[78] = 0;
-        sDvdFileInfoInFlight[78] = 0;
+        mm_free(gResourceFileBuffers[MLDF_FILEID_TEX0_TAB_B]);
+        gResourceFileBuffers[MLDF_FILEID_TEX0_TAB_B] = 0;
+        gResourceTableWorkspace.fileInfo[MLDF_FILEID_TEX0_TAB_B] = 0;
         if (gAssetLoadInFlightFlags & 0x8000) {
             gAssetLoadCompletedFlags |= 0x8000;
-            sDvdFileInfoInFlight[76] = 0;
+            gResourceTableWorkspace.fileInfo[MLDF_FILEID_TEX1_TAB_B] = 0;
         }
     } else {
         swapLoadedTabRead(fileInfo);
@@ -858,7 +1153,7 @@ void tex1tab2readCb(s32 result, DVDFileInfo* fileInfo) {
         AtomicSList_Push(gDvdFileInfoPool, fileInfo);
         if (gAssetLoadInFlightFlags & 0x8000) {
             gAssetLoadCompletedFlags |= 0x8000;
-            sDvdFileInfoInFlight[76] = 0;
+            gResourceTableWorkspace.fileInfo[MLDF_FILEID_TEX1_TAB_B] = 0;
         }
     }
 }
@@ -867,12 +1162,12 @@ void tex1tab1readCb(s32 result, DVDFileInfo* fileInfo) {
     if (result < 0) {
         DVDClose(fileInfo);
         AtomicSList_Push(gDvdFileInfoPool, fileInfo);
-        mm_free((void*)gResourceFileBuffers[78]);
-        gResourceFileBuffers[78] = 0;
-        sDvdFileInfoInFlight[78] = 0;
+        mm_free(gResourceFileBuffers[MLDF_FILEID_TEX0_TAB_B]);
+        gResourceFileBuffers[MLDF_FILEID_TEX0_TAB_B] = 0;
+        gResourceTableWorkspace.fileInfo[MLDF_FILEID_TEX0_TAB_B] = 0;
         if (gAssetLoadInFlightFlags & 0x4000) {
             gAssetLoadCompletedFlags |= 0x4000;
-            sDvdFileInfoInFlight[33] = 0;
+            gResourceTableWorkspace.fileInfo[MLDF_FILEID_TEX1_TAB_A] = 0;
         }
     } else {
         swapLoadedTabRead(fileInfo);
@@ -880,7 +1175,7 @@ void tex1tab1readCb(s32 result, DVDFileInfo* fileInfo) {
         AtomicSList_Push(gDvdFileInfoPool, fileInfo);
         if (gAssetLoadInFlightFlags & 0x4000) {
             gAssetLoadCompletedFlags |= 0x4000;
-            sDvdFileInfoInFlight[33] = 0;
+            gResourceTableWorkspace.fileInfo[MLDF_FILEID_TEX1_TAB_A] = 0;
         }
     }
 }
@@ -894,10 +1189,10 @@ void tex1ReadCb(s32 result, DVDFileInfo* fileInfo) {
         AtomicSList_Push(gDvdFileInfoPool, fileInfo);
         if (gAssetLoadInFlightFlags & 0x1000) {
             gAssetLoadCompletedFlags |= 0x1000;
-            sDvdFileInfoInFlight[0x80 / 4] = 0;
+            gResourceTableWorkspace.fileInfo[MLDF_FILEID_TEX1_BIN_A] = 0;
         } else if (gAssetLoadInFlightFlags & 0x2000) {
             gAssetLoadCompletedFlags |= 0x2000;
-            sDvdFileInfoInFlight[0x12c / 4] = 0;
+            gResourceTableWorkspace.fileInfo[MLDF_FILEID_TEX1_BIN_B] = 0;
         }
     }
 }
@@ -906,12 +1201,12 @@ void tex0tab2readCb(s32 result, DVDFileInfo* fileInfo) {
     if (result < 0) {
         DVDClose(fileInfo);
         AtomicSList_Push(gDvdFileInfoPool, fileInfo);
-        mm_free((void*)gResourceFileBuffers[78]);
-        gResourceFileBuffers[78] = 0;
-        sDvdFileInfoInFlight[78] = 0;
+        mm_free(gResourceFileBuffers[MLDF_FILEID_TEX0_TAB_B]);
+        gResourceFileBuffers[MLDF_FILEID_TEX0_TAB_B] = 0;
+        gResourceTableWorkspace.fileInfo[MLDF_FILEID_TEX0_TAB_B] = 0;
         if (gAssetLoadInFlightFlags & 0x800) {
             gAssetLoadCompletedFlags |= 0x800;
-            sDvdFileInfoInFlight[78] = 0;
+            gResourceTableWorkspace.fileInfo[MLDF_FILEID_TEX0_TAB_B] = 0;
         }
     } else {
         swapLoadedTabRead(fileInfo);
@@ -919,7 +1214,7 @@ void tex0tab2readCb(s32 result, DVDFileInfo* fileInfo) {
         AtomicSList_Push(gDvdFileInfoPool, fileInfo);
         if (gAssetLoadInFlightFlags & 0x800) {
             gAssetLoadCompletedFlags |= 0x800;
-            sDvdFileInfoInFlight[78] = 0;
+            gResourceTableWorkspace.fileInfo[MLDF_FILEID_TEX0_TAB_B] = 0;
         }
     }
 }
@@ -927,12 +1222,12 @@ void tex0tab1readCb(s32 result, DVDFileInfo* fileInfo) {
     if (result < 0) {
         DVDClose(fileInfo);
         AtomicSList_Push(gDvdFileInfoPool, fileInfo);
-        mm_free((void*)gResourceFileBuffers[36]);
-        gResourceFileBuffers[36] = 0;
-        sDvdFileInfoInFlight[36] = 0;
+        mm_free(gResourceFileBuffers[MLDF_FILEID_TEX0_TAB_A]);
+        gResourceFileBuffers[MLDF_FILEID_TEX0_TAB_A] = 0;
+        gResourceTableWorkspace.fileInfo[MLDF_FILEID_TEX0_TAB_A] = 0;
         if (gAssetLoadInFlightFlags & 0x400) {
             gAssetLoadCompletedFlags |= 0x400;
-            sDvdFileInfoInFlight[36] = 0;
+            gResourceTableWorkspace.fileInfo[MLDF_FILEID_TEX0_TAB_A] = 0;
         }
     } else {
         swapLoadedTabRead(fileInfo);
@@ -940,7 +1235,7 @@ void tex0tab1readCb(s32 result, DVDFileInfo* fileInfo) {
         AtomicSList_Push(gDvdFileInfoPool, fileInfo);
         if (gAssetLoadInFlightFlags & 0x400) {
             gAssetLoadCompletedFlags |= 0x400;
-            sDvdFileInfoInFlight[36] = 0;
+            gResourceTableWorkspace.fileInfo[MLDF_FILEID_TEX0_TAB_A] = 0;
         }
     }
 }
@@ -954,10 +1249,10 @@ void tex0readCb(s32 result, DVDFileInfo* fileInfo) {
         AtomicSList_Push(gDvdFileInfoPool, fileInfo);
         if (gAssetLoadInFlightFlags & 0x100) {
             gAssetLoadCompletedFlags |= 0x100;
-            sDvdFileInfoInFlight[0x8c / 4] = 0;
+            gResourceTableWorkspace.fileInfo[MLDF_FILEID_TEX0_BIN_A] = 0;
         } else if (gAssetLoadInFlightFlags & 0x200) {
             gAssetLoadCompletedFlags |= 0x200;
-            sDvdFileInfoInFlight[0x134 / 4] = 0;
+            gResourceTableWorkspace.fileInfo[MLDF_FILEID_TEX0_BIN_B] = 0;
         }
     }
 }
@@ -971,10 +1266,10 @@ void animReadCb(s32 result, DVDFileInfo* fileInfo) {
         AtomicSList_Push(gDvdFileInfoPool, fileInfo);
         if (gAssetLoadInFlightFlags & 0x10) {
             gAssetLoadCompletedFlags |= 0x10;
-            sDvdFileInfoInFlight[0xc0 / 4] = 0;
+            gResourceTableWorkspace.fileInfo[MLDF_FILEID_ANIM_BIN_A] = 0;
         } else if (gAssetLoadInFlightFlags & 0x20) {
             gAssetLoadCompletedFlags |= 0x20;
-            sDvdFileInfoInFlight[0x128 / 4] = 0;
+            gResourceTableWorkspace.fileInfo[MLDF_FILEID_ANIM_BIN_B] = 0;
         }
     }
 }
@@ -988,10 +1283,10 @@ void modelsReadCb(s32 result, DVDFileInfo* fileInfo) {
         AtomicSList_Push(gDvdFileInfoPool, fileInfo);
         if (gAssetLoadInFlightFlags & 0x1) {
             gAssetLoadCompletedFlags |= 0x1;
-            sDvdFileInfoInFlight[0xac / 4] = 0;
+            gResourceTableWorkspace.fileInfo[MLDF_FILEID_MODELS_BIN_A] = 0;
         } else if (gAssetLoadInFlightFlags & 0x2) {
             gAssetLoadCompletedFlags |= 0x2;
-            sDvdFileInfoInFlight[0x118 / 4] = 0;
+            gResourceTableWorkspace.fileInfo[MLDF_FILEID_MODELS_BIN_B] = 0;
         }
     }
 }
@@ -1006,10 +1301,10 @@ void animTabReadCb(s32 result, DVDFileInfo* fileInfo) {
         AtomicSList_Push(gDvdFileInfoPool, fileInfo);
         if (gAssetLoadInFlightFlags & 0x40) {
             gAssetLoadCompletedFlags |= 0x40;
-            sDvdFileInfoInFlight[0xbc / 4] = 0;
+            gResourceTableWorkspace.fileInfo[MLDF_FILEID_ANIM_TAB_A] = 0;
         } else if (gAssetLoadInFlightFlags & 0x80) {
             gAssetLoadCompletedFlags |= 0x80;
-            sDvdFileInfoInFlight[0x124 / 4] = 0;
+            gResourceTableWorkspace.fileInfo[MLDF_FILEID_ANIM_TAB_B] = 0;
         }
     }
 }
@@ -1024,10 +1319,10 @@ void modelsTabReadCb(s32 result, DVDFileInfo* fileInfo) {
         AtomicSList_Push(gDvdFileInfoPool, fileInfo);
         if (gAssetLoadInFlightFlags & 0x4) {
             gAssetLoadCompletedFlags |= 0x4;
-            sDvdFileInfoInFlight[0xa8 / 4] = 0;
+            gResourceTableWorkspace.fileInfo[MLDF_FILEID_MODELS_TAB_A] = 0;
         } else if (gAssetLoadInFlightFlags & 0x8) {
             gAssetLoadCompletedFlags |= 0x8;
-            sDvdFileInfoInFlight[0x114 / 4] = 0;
+            gResourceTableWorkspace.fileInfo[MLDF_FILEID_MODELS_TAB_B] = 0;
         }
     }
 }
@@ -1107,49 +1402,49 @@ u32 loadTableFiles(void) {
     int flags = loadedFileFlags();
     int loadedFlags = gAssetLoadInFlightFlags;
     if ((gObjTableFileRequestFlags & 0x4) && !(flags & 0x4) && gResourcePendingMapIds[0x2b] == -1) {
-        mergeTableFiles(MLDF_MERGE_MODELS, 0x2a, 0x45, 0x800);
+        mergeTableFiles((u32*)gResourceTableWorkspace.mergeModels, 0x2a, 0x45, 0x800);
     }
     if ((gObjTableFileRequestFlags & 0x8) && !(flags & 0x8) && gResourcePendingMapIds[0x46] == -1) {
-        mergeTableFiles(MLDF_MERGE_MODELS, 0x2a, 0x45, 0x800);
+        mergeTableFiles((u32*)gResourceTableWorkspace.mergeModels, 0x2a, 0x45, 0x800);
     }
     if ((gObjTableFileRequestFlags & 0x40) && !(flags & 0x40) && gResourcePendingMapIds[0x30] == -1) {
-        mergeTableFiles(MLDF_MERGE_ANIM, 0x2f, 0x49, 0xbb8);
+        mergeTableFiles((u32*)gResourceTableWorkspace.mergeAnim, 0x2f, 0x49, 0xbb8);
     }
     if ((gObjTableFileRequestFlags & 0x80) && !(flags & 0x80) && gResourcePendingMapIds[0x4a] == -1) {
-        mergeTableFiles(MLDF_MERGE_ANIM, 0x2f, 0x49, 0xbb8);
+        mergeTableFiles((u32*)gResourceTableWorkspace.mergeAnim, 0x2f, 0x49, 0xbb8);
     }
     if ((gObjTableFileRequestFlags & 0x400) && !(flags & 0x400) && gResourcePendingMapIds[0x23] == -1) {
-        mergeTableFiles(MLDF_MERGE_TEX0, 0x24, 0x4e, 0x1000);
+        mergeTableFiles((u32*)gResourceTableWorkspace.mergeTex0, 0x24, 0x4e, 0x1000);
     }
     if ((gObjTableFileRequestFlags & 0x800) && !(flags & 0x800) && gResourcePendingMapIds[0x4d] == -1) {
-        mergeTableFiles(MLDF_MERGE_TEX0, 0x24, 0x4e, 0x1000);
+        mergeTableFiles((u32*)gResourceTableWorkspace.mergeTex0, 0x24, 0x4e, 0x1000);
     }
     if ((gObjTableFileRequestFlags & 0x4000) && !(flags & 0x4000) && gResourcePendingMapIds[0x20] == -1) {
-        mergeTableFiles(MLDF_MERGE_TEX1, 0x21, 0x4c, 0x1000);
+        mergeTableFiles((u32*)gResourceTableWorkspace.mergeTex1, 0x21, 0x4c, 0x1000);
     }
     if ((gObjTableFileRequestFlags & 0x8000) && !(flags & 0x8000) && gResourcePendingMapIds[0x4b] == -1) {
-        mergeTableFiles(MLDF_MERGE_TEX1, 0x21, 0x4c, 0x1000);
+        mergeTableFiles((u32*)gResourceTableWorkspace.mergeTex1, 0x21, 0x4c, 0x1000);
     }
     if ((gObjTableFileRequestFlags & 0x20000) && !(flags & 0x20000) && gResourcePendingMapIds[0x25] == -1) {
-        mergeTableFiles(MLDF_MERGE_BLOCKS, 0x26, 0x48, 0x800);
+        mergeTableFiles((u32*)gResourceTableWorkspace.mergeBlocks, 0x26, 0x48, 0x800);
     }
     if ((gObjTableFileRequestFlags & 0x80000) && !(flags & 0x80000) && gResourcePendingMapIds[0x47] == -1) {
-        mergeTableFiles(MLDF_MERGE_BLOCKS, 0x26, 0x48, 0x800);
+        mergeTableFiles((u32*)gResourceTableWorkspace.mergeBlocks, 0x26, 0x48, 0x800);
     }
     if ((gObjTableFileRequestFlags & 0x2000000) && !(flags & 0x2000000) && gResourcePendingMapIds[0x1b] == -1) {
-        mergeTableFiles(MLDF_MERGE_VOXMAP, 0x1a, 0x53, 0x800);
+        mergeTableFiles((u32*)gResourceTableWorkspace.mergeVoxMap, 0x1a, 0x53, 0x800);
     }
     if ((gObjTableFileRequestFlags & 0x8000000) && !(flags & 0x8000000) && gResourcePendingMapIds[0x54] == -1) {
-        mergeTableFiles(MLDF_MERGE_VOXMAP, 0x1a, 0x53, 0x800);
+        mergeTableFiles((u32*)gResourceTableWorkspace.mergeVoxMap, 0x1a, 0x53, 0x800);
     }
     if ((gObjTableFileRequestFlags & 0x20000000) && !(flags & 0x20000000) && gResourcePendingMapIds[0xd] == -1) {
-        mergeTableFiles(MLDF_MERGE_ANIMCURV, 0xe, 0x56, 0x1fd0);
+        mergeTableFiles((u32*)gResourceTableWorkspace.mergeAnimCurv, 0xe, 0x56, 0x1fd0);
     }
     if ((gObjTableFileRequestFlags & 0x80000000) && !(flags & 0x80000000) && gResourcePendingMapIds[0x55] == -1) {
-        mergeTableFiles(MLDF_MERGE_ANIMCURV, 0xe, 0x56, 0x1fd0);
+        mergeTableFiles((u32*)gResourceTableWorkspace.mergeAnimCurv, 0xe, 0x56, 0x1fd0);
     }
     gObjTableFileRequestFlags = flags;
-    gAssetLoadInFlightFlags = gAssetLoadInFlightFlags ^ gAssetLoadCompletedFlags;
+    gAssetLoadInFlightFlags ^= gAssetLoadCompletedFlags;
     gAssetLoadCompletedFlags = 0;
     OSRestoreInterrupts(s);
     return gAssetLoadInFlightFlags;
@@ -1179,46 +1474,49 @@ int lockLevel(s32 level, int bucket) {
     return gObjLevelLockSlots[bucket];
 }
 
+#if defined(VERSION_GSAE01) || defined(VERSION_GSAJ01)
 char sAssetIndexOverflowError[0x1D] = "ERROR: asset index overflow ";
+#endif
 
 int getTableFileEntry(int fileId, int index, int* out) {
     int count = 0;
-    u32 waitMask = 0;
     void* table = NULL;
+    u8 needWait = 0;
+    u32 waitMask = 0;
     switch (fileId) {
-    case 0x2a:
-        count = 0x800;
-        table = MLDF_MERGE_MODELS;
+    case MLDF_FILEID_MODELS_TAB_A:
+        count = ARRAY_COUNT(gResourceTableWorkspace.mergeModels);
+        table = gResourceTableWorkspace.mergeModels;
         if (fhConfigRevision() == 1) {
             waitMask = 0xc;
         }
         break;
-    case 0x2f:
-        count = 0xbb8;
-        table = MLDF_MERGE_ANIM;
+    case MLDF_FILEID_ANIM_TAB_A:
+        count = ARRAY_COUNT(gResourceTableWorkspace.mergeAnim);
+        table = gResourceTableWorkspace.mergeAnim;
         break;
-    case 0x24:
-        count = 0x1000;
-        table = MLDF_MERGE_TEX0;
+    case MLDF_FILEID_TEX0_TAB_A:
+        count = ARRAY_COUNT(gResourceTableWorkspace.mergeTex0);
+        table = gResourceTableWorkspace.mergeTex0;
         break;
-    case 0x21:
-        count = 0x1000;
-        table = MLDF_MERGE_TEX1;
+    case MLDF_FILEID_TEX1_TAB_A:
+        count = ARRAY_COUNT(gResourceTableWorkspace.mergeTex1);
+        table = gResourceTableWorkspace.mergeTex1;
         break;
-    case 0x50:
-        table = (void*)gResourceFileBuffers[0x50];
+    case MLDF_FILEID_TEXPRE_TAB:
+        table = gResourceFileBuffers[MLDF_FILEID_TEXPRE_TAB];
         break;
-    case 0x26:
-        count = 0x800;
-        table = MLDF_MERGE_BLOCKS;
+    case MLDF_FILEID_BLOCKS_TAB_A:
+        count = ARRAY_COUNT(gResourceTableWorkspace.mergeBlocks);
+        table = gResourceTableWorkspace.mergeBlocks;
         break;
-    case 0x1a:
-        count = 0x800;
-        table = MLDF_MERGE_VOXMAP;
+    case MLDF_FILEID_VOXMAP_TAB_A:
+        count = ARRAY_COUNT(gResourceTableWorkspace.mergeVoxMap);
+        table = gResourceTableWorkspace.mergeVoxMap;
         break;
-    case 0xe:
-        count = 0x1fd0;
-        table = MLDF_MERGE_ANIMCURV;
+    case MLDF_FILEID_ANIMCURV_TAB_A:
+        count = ARRAY_COUNT(gResourceTableWorkspace.mergeAnimCurv);
+        table = gResourceTableWorkspace.mergeAnimCurv;
         if (fhConfigRevision() == 1) {
             waitMask = 0xa0000000;
         }
@@ -1231,30 +1529,20 @@ int getTableFileEntry(int fileId, int index, int* out) {
         return 0;
     }
     if (fhConfigRevision() == 1) {
-        u32 inFlight;
-        BOOL interrupts;
-        u8 needWait = 0;
-
-        for (;;) {
-            interrupts = OSDisableInterrupts();
-            inFlight = gAssetLoadInFlightFlags;
-            OSRestoreInterrupts(interrupts);
-            if ((inFlight & waitMask) == 0) {
-                break;
-            }
+        while ((waitMask & loadedFileFlags()) != 0) {
             padUpdate();
             checkReset();
-            if (needWait != 0) {
+            if (needWait) {
                 waitNextFrame();
             }
             loadDataFiles(0);
             dvdCheckError();
-            if (needWait != 0) {
+            if (needWait) {
                 mmFreeTick(0);
                 gameTextRun();
                 GXFlush_(1, 0);
             }
-            if (gDvdErrorPauseActive != 0) {
+            if (gDvdErrorPauseActive) {
                 needWait = 1;
             }
         }
@@ -1273,22 +1561,22 @@ int getTableFileEntry(int fileId, int index, int* out) {
 
 void* getCurrentDataFile(int id) {
     switch (id) {
-    case 42:
-        return MLDF_MERGE_MODELS;
-    case 47:
-        return MLDF_MERGE_ANIM;
-    case 36:
-        return MLDF_MERGE_TEX0;
-    case 33:
-        return MLDF_MERGE_TEX1;
-    case 80:
-        return (void*)gResourceFileBuffers[0x50];
-    case 38:
-        return MLDF_MERGE_BLOCKS;
-    case 26:
-        return MLDF_MERGE_VOXMAP;
-    case 14:
-        return MLDF_MERGE_ANIMCURV;
+    case MLDF_FILEID_MODELS_TAB_A:
+        return gResourceTableWorkspace.mergeModels;
+    case MLDF_FILEID_ANIM_TAB_A:
+        return gResourceTableWorkspace.mergeAnim;
+    case MLDF_FILEID_TEX0_TAB_A:
+        return gResourceTableWorkspace.mergeTex0;
+    case MLDF_FILEID_TEX1_TAB_A:
+        return gResourceTableWorkspace.mergeTex1;
+    case MLDF_FILEID_TEXPRE_TAB:
+        return gResourceFileBuffers[MLDF_FILEID_TEXPRE_TAB];
+    case MLDF_FILEID_BLOCKS_TAB_A:
+        return gResourceTableWorkspace.mergeBlocks;
+    case MLDF_FILEID_VOXMAP_TAB_A:
+        return gResourceTableWorkspace.mergeVoxMap;
+    case MLDF_FILEID_ANIMCURV_TAB_A:
+        return gResourceTableWorkspace.mergeAnimCurv;
     }
     return NULL;
 }
@@ -1366,7 +1654,7 @@ int mapUnload(int mapId, int flags) {
             }
             {
                 int idx = e[0];
-                if (gResourceFileBuffers[idx] != 0) {
+                if (gResourceFileBuffers[idx] != NULL) {
                     s16 v;
                     if (f80 || ((flags & e[1]) && mapId == gObjMapBlockInfo[idx]) ||
                         (f10 && mapId != MAPOWNER_RT(idx)) || (f20 && mapId == MAPOWNER_RT(idx))) {
@@ -1405,44 +1693,45 @@ int mapUnload(int mapId, int flags) {
                                     }
                                 }
                                 if (j <= 0x50 && j != 0x49 && j != 0x43 && j != 5) {
-                                    mm_free((void*)gMapRomListBuffers[j]);
-                                    gMapRomListBuffers[j] = 0;
+                                    void** romListSlot = &gMapRomListBuffers[j];
+                                    mm_free(*romListSlot);
+                                    *romListSlot = NULL;
                                 }
                                 break;
                             }
-                            mm_free((void*)MAPPTR_RT(e[0]));
+                            mm_free(MAPPTR_RT(e[0]));
                             mmSetFreeDelay(2);
-                            gResourceFileBuffers[e[0]] = 0;
+                            gResourceFileBuffers[e[0]] = NULL;
                             gObjMapBlockInfo[e[0]] = -1;
                             gResourceFileSizes[e[0]] = 0;
                             switch (e[0]) {
                             case 0x2a:
                             case 0x45:
-                                mergeTableFiles(MLDF_MERGE_MODELS, 0x2a, 0x45, 0x800);
+                                mergeTableFiles((u32*)gResourceTableWorkspace.mergeModels, 0x2a, 0x45, 0x800);
                                 break;
                             case 0x2f:
                             case 0x49:
-                                mergeTableFiles(MLDF_MERGE_ANIM, 0x2f, 0x49, 0xbb8);
+                                mergeTableFiles((u32*)gResourceTableWorkspace.mergeAnim, 0x2f, 0x49, 0xbb8);
                                 break;
                             case 0x24:
                             case 0x4e:
-                                mergeTableFiles(MLDF_MERGE_TEX0, 0x24, 0x4e, 0x1000);
+                                mergeTableFiles((u32*)gResourceTableWorkspace.mergeTex0, 0x24, 0x4e, 0x1000);
                                 break;
                             case 0x21:
                             case 0x4c:
-                                mergeTableFiles(MLDF_MERGE_TEX1, 0x21, 0x4c, 0x1000);
+                                mergeTableFiles((u32*)gResourceTableWorkspace.mergeTex1, 0x21, 0x4c, 0x1000);
                                 break;
                             case 0x26:
                             case 0x48:
-                                mergeTableFiles(MLDF_MERGE_BLOCKS, 0x26, 0x48, 0x800);
+                                mergeTableFiles((u32*)gResourceTableWorkspace.mergeBlocks, 0x26, 0x48, 0x800);
                                 break;
                             case 0x1a:
                             case 0x53:
-                                mergeTableFiles(MLDF_MERGE_VOXMAP, 0x1a, 0x53, 0x800);
+                                mergeTableFiles((u32*)gResourceTableWorkspace.mergeVoxMap, 0x1a, 0x53, 0x800);
                                 break;
                             case 0xe:
                             case 0x56:
-                                mergeTableFiles(MLDF_MERGE_ANIMCURV, 0xe, 0x56, 0x1fd0);
+                                mergeTableFiles((u32*)gResourceTableWorkspace.mergeAnimCurv, 0xe, 0x56, 0x1fd0);
                                 break;
                             }
                         }
@@ -1455,195 +1744,196 @@ int mapUnload(int mapId, int flags) {
     return 1;
 }
 
-int mergeTableFiles(void* table, int id, int idx, int count_) {
-    u32* tbl = table;
-    int i = 0;
-    int e1 = 0;
-    int e2 = 0;
-    int count = 0;
-    int* p1;
-    int* p2;
-    int* src1;
+int mergeTableFiles(void* table, int bankAFileId, int bankBFileId, int unusedCount) {
+    u32* merged = table;
+    int written = 0;
+    int endedA = 0;
+    int endedB = 0;
+    int remaining = 0;
+    int* bankA;
+    int* bankB;
+    int* firstBank;
 
-    src1 = MAPTBLP(id);
-    if (src1 == NULL || MAPTBLP(idx) == NULL) {
-        if (src1 == NULL) {
-            e1 = 1;
+    firstBank = MAPTBLP(bankAFileId);
+    if (firstBank == NULL || MAPTBLP(bankBFileId) == NULL) {
+        if (firstBank == NULL) {
+            endedA = 1;
         }
-        if (MAPTBLP(idx) == NULL) {
-            e2 = 1;
+        if (MAPTBLP(bankBFileId) == NULL) {
+            endedB = 1;
         }
     }
-    p1 = src1;
-    p2 = MAPTBLP(idx);
-    if (tbl == MLDF_MERGE_MODELS) {
-        count = 0x800;
-    } else if (tbl == MLDF_MERGE_ANIM) {
-        count = 0xbb8;
-    } else if (tbl == MLDF_MERGE_TEX0) {
-        count = 0x1000;
-    } else if (tbl == MLDF_MERGE_TEX1) {
-        count = 0x1000;
-    } else if (tbl == MLDF_MERGE_BLOCKS) {
-        count = 0x800;
-    } else if (tbl == MLDF_MERGE_VOXMAP) {
-        count = 0x800;
-    } else if (tbl == MLDF_MERGE_ANIMCURV) {
-        count = 0x1fd0;
+    /* This pointer-width round trip preserves MWCC's separate source cursor. */
+    bankA = (int*)(size_t)firstBank;
+    bankB = MAPTBLP(bankBFileId);
+    if (merged == gResourceTableWorkspace.mergeModels) {
+        remaining = ARRAY_COUNT(gResourceTableWorkspace.mergeModels);
+    } else if (merged == gResourceTableWorkspace.mergeAnim) {
+        remaining = ARRAY_COUNT(gResourceTableWorkspace.mergeAnim);
+    } else if (merged == gResourceTableWorkspace.mergeTex0) {
+        remaining = ARRAY_COUNT(gResourceTableWorkspace.mergeTex0);
+    } else if (merged == gResourceTableWorkspace.mergeTex1) {
+        remaining = ARRAY_COUNT(gResourceTableWorkspace.mergeTex1);
+    } else if (merged == gResourceTableWorkspace.mergeBlocks) {
+        remaining = ARRAY_COUNT(gResourceTableWorkspace.mergeBlocks);
+    } else if (merged == gResourceTableWorkspace.mergeVoxMap) {
+        remaining = ARRAY_COUNT(gResourceTableWorkspace.mergeVoxMap);
+    } else if (merged == gResourceTableWorkspace.mergeAnimCurv) {
+        remaining = ARRAY_COUNT(gResourceTableWorkspace.mergeAnimCurv);
     }
-    if (tbl == MLDF_MERGE_TEX0 || tbl == MLDF_MERGE_TEX1) {
-        int* w1 = p1;
-        int* dst = (int*)tbl;
-        int va;
-        int vb;
-        for (; count > 0; count--) {
-            if (!e1 && *w1 == -1) {
-                e1 = 1;
+    if (merged == gResourceTableWorkspace.mergeTex0 || merged == gResourceTableWorkspace.mergeTex1) {
+        int* cursorA = bankA;
+        int* destination = (int*)merged;
+        int entryA;
+        int entryB;
+        for (; remaining > 0; remaining--) {
+            if (!endedA && *cursorA == -1) {
+                endedA = 1;
             }
-            if (!e2 && *p2 == -1) {
-                e2 = 1;
+            if (!endedB && *bankB == -1) {
+                endedB = 1;
             }
-            if (!e1 && (va = *w1, va != -1) && (va & 0x80000000)) {
-                *dst = va & 0x7fffffff;
-                *dst = *dst | 0x40000000;
-            } else if (!e2 && (vb = *p2, vb != -1) && (vb & 0x80000000)) {
-                *dst = vb;
-            } else if (!e1 && *w1 != 0) {
-                *dst = *w1;
-            } else if (!e2 && *p2 != 0) {
-                *dst = *p2;
+            if (!endedA && (entryA = *cursorA, entryA != -1) && (entryA & 0x80000000)) {
+                *destination = entryA & 0x7fffffff;
+                *destination = *destination | 0x40000000;
+            } else if (!endedB && (entryB = *bankB, entryB != -1) && (entryB & 0x80000000)) {
+                *destination = entryB;
+            } else if (!endedA && *cursorA != 0) {
+                *destination = *cursorA;
+            } else if (!endedB && *bankB != 0) {
+                *destination = *bankB;
             } else {
-                *dst = 0;
+                *destination = 0;
             }
-            w1++;
-            p2++;
-            dst++;
-            i++;
+            cursorA++;
+            bankB++;
+            destination++;
+            written++;
         }
-    } else if (tbl == MLDF_MERGE_BLOCKS) {
-        int* w1 = p1;
-        int* dst = (int*)tbl;
-        int* w2 = p2;
-        int va;
-        int vb;
-        for (; count > 0; count--) {
-            if (!e1 && (va = *w1, va != -1) && (va & 0x10000000)) {
-                *dst = va;
-                if (p2 != NULL && *w2 == -1) {
-                    e2 = 1;
+    } else if (merged == gResourceTableWorkspace.mergeBlocks) {
+        int* cursorA = bankA;
+        int* destination = (int*)merged;
+        int* cursorB = bankB;
+        int entryA;
+        int entryB;
+        for (; remaining > 0; remaining--) {
+            if (!endedA && (entryA = *cursorA, entryA != -1) && (entryA & 0x10000000)) {
+                *destination = entryA;
+                if (bankB != NULL && *cursorB == -1) {
+                    endedB = 1;
                 }
-            } else if (!e2 && (vb = *w2, vb != -1) && (vb & 0x10000000)) {
-                *dst = (vb & 0xffffff) | 0x20000000;
-                if (p1 != NULL && *w1 == -1) {
-                    e1 = 1;
+            } else if (!endedB && (entryB = *cursorB, entryB != -1) && (entryB & 0x10000000)) {
+                *destination = (entryB & 0xffffff) | 0x20000000;
+                if (bankA != NULL && *cursorA == -1) {
+                    endedA = 1;
                 }
-            } else if (!e1 && *w1 == -1) {
-                *dst = 0;
-                e1 = 1;
-            } else if (!e2 && *w2 == -1) {
-                *dst = 0;
-                e2 = 1;
-            } else if (!e1 && *w1 != 0) {
-                *dst = *w1;
-            } else if (!e2 && *w2 != 0) {
-                *dst = *w2;
+            } else if (!endedA && *cursorA == -1) {
+                *destination = 0;
+                endedA = 1;
+            } else if (!endedB && *cursorB == -1) {
+                *destination = 0;
+                endedB = 1;
+            } else if (!endedA && *cursorA != 0) {
+                *destination = *cursorA;
+            } else if (!endedB && *cursorB != 0) {
+                *destination = *cursorB;
             } else {
-                *dst = 0;
+                *destination = 0;
             }
-            w1++;
-            dst++;
-            w2++;
-            i++;
+            cursorA++;
+            destination++;
+            cursorB++;
+            written++;
         }
-    } else if (tbl == MLDF_MERGE_VOXMAP) {
-        int* w1 = p1;
-        int* dst = (int*)tbl;
-        int va;
-        int vb;
-        for (; count > 0; count--) {
-            if (!e1 && *w1 == -1) {
-                *dst = 0;
-                e1 = 1;
-            } else if (!e2 && *p2 == -1) {
-                *dst = 0;
-                e2 = 1;
-            } else if (!e1 && (va = *w1, va != -1) && (va & 0x80000000)) {
-                *dst = va;
-            } else if (!e2 && (vb = *p2, vb != -1) && (vb & 0x80000000)) {
-                *dst = (vb & 0x7fffffff) | 0x20000000;
-            } else if (!e1 && *w1 != 0) {
-                *dst = *w1;
-            } else if (!e2 && *p2 != 0) {
-                *dst = *p2;
+    } else if (merged == gResourceTableWorkspace.mergeVoxMap) {
+        int* cursorA = bankA;
+        int* destination = (int*)merged;
+        int entryA;
+        int entryB;
+        for (; remaining > 0; remaining--) {
+            if (!endedA && *cursorA == -1) {
+                *destination = 0;
+                endedA = 1;
+            } else if (!endedB && *bankB == -1) {
+                *destination = 0;
+                endedB = 1;
+            } else if (!endedA && (entryA = *cursorA, entryA != -1) && (entryA & 0x80000000)) {
+                *destination = entryA;
+            } else if (!endedB && (entryB = *bankB, entryB != -1) && (entryB & 0x80000000)) {
+                *destination = (entryB & 0x7fffffff) | 0x20000000;
+            } else if (!endedA && *cursorA != 0) {
+                *destination = *cursorA;
+            } else if (!endedB && *bankB != 0) {
+                *destination = *bankB;
             } else {
-                *dst = 0;
+                *destination = 0;
             }
-            w1++;
-            dst++;
-            p2++;
-            i++;
+            cursorA++;
+            destination++;
+            bankB++;
+            written++;
         }
-    } else if (tbl == MLDF_MERGE_ANIMCURV) {
-        int* w1 = p1;
-        int* dst = (int*)tbl;
-        int va;
-        int vb;
-        for (; count > 0; count--) {
-            if (!e1 && *w1 == -1) {
-                *dst = 0;
-                e1 = 1;
-            } else if (!e2 && *p2 == -1) {
-                *dst = 0;
-                e2 = 1;
-            } else if (!e1 && (va = *w1, va != -1) && (va & 0x80000000)) {
-                *dst = va;
-            } else if (!e2 && (vb = *p2, vb != -1) && (vb & 0x80000000)) {
-                *dst = (vb & 0x7fffffff) | 0x20000000;
-            } else if (!e1 && *w1 != 0) {
-                *dst = *w1;
-            } else if (!e2 && *p2 != 0) {
-                *dst = *p2;
+    } else if (merged == gResourceTableWorkspace.mergeAnimCurv) {
+        int* cursorA = bankA;
+        int* destination = (int*)merged;
+        int entryA;
+        int entryB;
+        for (; remaining > 0; remaining--) {
+            if (!endedA && *cursorA == -1) {
+                *destination = 0;
+                endedA = 1;
+            } else if (!endedB && *bankB == -1) {
+                *destination = 0;
+                endedB = 1;
+            } else if (!endedA && (entryA = *cursorA, entryA != -1) && (entryA & 0x80000000)) {
+                *destination = entryA;
+            } else if (!endedB && (entryB = *bankB, entryB != -1) && (entryB & 0x80000000)) {
+                *destination = (entryB & 0x7fffffff) | 0x20000000;
+            } else if (!endedA && *cursorA != 0) {
+                *destination = *cursorA;
+            } else if (!endedB && *bankB != 0) {
+                *destination = *bankB;
             } else {
-                *dst = 0;
+                *destination = 0;
             }
-            w1++;
-            dst++;
-            p2++;
-            i++;
+            cursorA++;
+            destination++;
+            bankB++;
+            written++;
         }
     } else {
-        int* w1 = p1;
-        int* w2 = p2;
-        int* dst = (int*)tbl;
-        int va;
-        int vb;
-        for (; count > 0; count--) {
-            if (!e1 && *w1 == -1) {
-                e1 = 1;
+        int* cursorA = bankA;
+        int* cursorB = bankB;
+        int* destination = (int*)merged;
+        int entryA;
+        int entryB;
+        for (; remaining > 0; remaining--) {
+            if (!endedA && *cursorA == -1) {
+                endedA = 1;
             }
-            if (!e2 && *w2 == -1) {
-                e2 = 1;
+            if (!endedB && *cursorB == -1) {
+                endedB = 1;
             }
-            if (!e1 && (va = *w1, va != -1) && (va & 0x10000000)) {
-                *dst = va;
-            } else if (!e2 && (vb = *w2, vb != -1) && (vb & 0x10000000)) {
-                *dst = (vb & 0xffffff) | 0x20000000;
-            } else if (!e1 && p1 != NULL) {
-                *dst = *w1;
-            } else if (!e2 && p2 != NULL) {
-                *dst = *w2;
+            if (!endedA && (entryA = *cursorA, entryA != -1) && (entryA & 0x10000000)) {
+                *destination = entryA;
+            } else if (!endedB && (entryB = *cursorB, entryB != -1) && (entryB & 0x10000000)) {
+                *destination = (entryB & 0xffffff) | 0x20000000;
+            } else if (!endedA && bankA != NULL) {
+                *destination = *cursorA;
+            } else if (!endedB && bankB != NULL) {
+                *destination = *cursorB;
             } else {
-                *dst = 0;
+                *destination = 0;
             }
-            w1++;
-            w2++;
-            dst++;
-            i++;
+            cursorA++;
+            cursorB++;
+            destination++;
+            written++;
         }
     }
     {
-        int last = i - 1;
-        tbl[last] = 0xffffffff;
+        int last = written - 1;
+        merged[last] = 0xffffffff;
     }
     return 1;
 }
@@ -1656,429 +1946,435 @@ s32 mapCheckCurBlocks(int v) {
 char sMapAssetPathFormats[0x78] =
     "%s/animcurv.bin\0%s/animcurv.tab\0%s/voxmap.bin\0\0\0warlock/voxmap.bin\0\0%s/voxmap.tab\0\0"
     "\0%s/mod%d.zlb.bin\0\0\0\0%s/mod%d.tab";
-void gxSetGPMetricsEnabled(int);
 
 void* mapLoadDataFile(int mapId, int fileId) {
-    DVDFileInfo* tabFi;
-    DVDFileInfo* fi;
-    int sync = 0;
+    DVDFileInfo* tableFileInfo;
+    DVDFileInfo* fileInfo;
+    int readSynchronously = 0;
     void* result;
-    int adj;
+    int adjacentMapId;
     int slot;
-    int ok;
+    int opened;
     void* loadedBuffer;
-    int adjacentClass[1];
-    char buf[56];
+    int adjacentBank[1];
+    char path[56];
 
     if (gForceNextLoadSync != 0) {
         gForceNextLoadSync = 0;
-        sync = 1;
+        readSynchronously = 1;
     }
-    adj = MLDF_ADJ(mapId);
-    if (adj != -1) {
-        int nOwned = 0;
-        s16 o25 = MLDF_OWNER(0x25);
-        s16 o47;
-        if (o25 != -1) {
-            nOwned = 1;
+    adjacentMapId = sMapFileNameAdjacencyTable[mapId];
+    if (adjacentMapId != -1) {
+        int residentBlockBanks = 0;
+        s16 blockOwnerA = gObjMapBlockInfo[MLDF_FILEID_BLOCKS_BIN_A];
+        s16 blockOwnerB;
+        if (blockOwnerA != -1) {
+            residentBlockBanks = 1;
         }
-        o47 = MLDF_OWNER(0x47);
-        if (o47 != -1) {
-            nOwned = nOwned + 1;
+        blockOwnerB = gObjMapBlockInfo[MLDF_FILEID_BLOCKS_BIN_B];
+        if (blockOwnerB != -1) {
+            residentBlockBanks += 1;
         }
-        if (nOwned == 0) {
+        if (residentBlockBanks == 0) {
             gForceNextLoadSync = 1;
-            if (o25 == adj) {
-                adjacentClass[0] = 0;
-            } else if (o47 == adj) {
-                adjacentClass[0] = 1;
+            if (blockOwnerA == adjacentMapId) {
+                adjacentBank[0] = 0;
+            } else if (blockOwnerB == adjacentMapId) {
+                adjacentBank[0] = 1;
             } else {
-                adjacentClass[0] = -1;
+                adjacentBank[0] = -1;
             }
-            if (adjacentClass[0] == -1) {
-                mapLoadDataFile(adj, fileId);
+            if (adjacentBank[0] == -1) {
+                mapLoadDataFile(adjacentMapId, fileId);
             }
-            sync = 1;
+            readSynchronously = 1;
         }
     }
-    sync = sync | gForceLoadImmediately;
+    readSynchronously |= gForceLoadImmediately;
     switch (fileId) {
-    case 0xd:
-    case 0x55:
-        result = MLDF_PTR(0xd);
-        if ((result != 0) && (MLDF_OWNER(0xd) == mapId)) {
+    case MLDF_FILEID_ANIMCURV_BIN_A:
+    case MLDF_FILEID_ANIMCURV_BIN_B:
+        result = gResourceFileBuffers[MLDF_FILEID_ANIMCURV_BIN_A];
+        if ((result != 0) && (gObjMapBlockInfo[MLDF_FILEID_ANIMCURV_BIN_A] == mapId)) {
             return result;
         }
-        result = MLDF_PTR(0x55);
-        if ((result != 0) && (MLDF_OWNER(0x55) == mapId)) {
+        result = gResourceFileBuffers[MLDF_FILEID_ANIMCURV_BIN_B];
+        if ((result != 0) && (gObjMapBlockInfo[MLDF_FILEID_ANIMCURV_BIN_B] == mapId)) {
             return result;
         }
         {
-            if (MLDF_ID(0xd) == mapId) {
-                slot = 0xd;
-                MLDF_ID(0xd) = -1;
-            } else if (MLDF_ID(0x55) == mapId) {
-                slot = 0x55;
-                MLDF_ID(0x55) = -1;
-            } else if (MLDF_OWNER(0xd) == -1) {
-                slot = 0xd;
-            } else if (MLDF_OWNER(0x55) == -1) {
-                slot = 0x55;
+            if (gResourcePendingMapIds[MLDF_FILEID_ANIMCURV_BIN_A] == mapId) {
+                slot = MLDF_FILEID_ANIMCURV_BIN_A;
+                gResourcePendingMapIds[MLDF_FILEID_ANIMCURV_BIN_A] = -1;
+            } else if (gResourcePendingMapIds[MLDF_FILEID_ANIMCURV_BIN_B] == mapId) {
+                slot = MLDF_FILEID_ANIMCURV_BIN_B;
+                gResourcePendingMapIds[MLDF_FILEID_ANIMCURV_BIN_B] = -1;
+            } else if (gObjMapBlockInfo[MLDF_FILEID_ANIMCURV_BIN_A] == -1) {
+                slot = MLDF_FILEID_ANIMCURV_BIN_A;
+            } else if (gObjMapBlockInfo[MLDF_FILEID_ANIMCURV_BIN_B] == -1) {
+                slot = MLDF_FILEID_ANIMCURV_BIN_B;
             } else {
                 return 0;
             }
-            if (MLDF_SP_PTR(x) != 0) {
-                mm_free((void*)MLDF_SP_PTR(x));
-                MLDF_SP_PTR(x) = 0;
+            if (gResourceFileBuffers[slot] != 0) {
+                mm_free(gResourceFileBuffers[slot]);
+                gResourceFileBuffers[slot] = 0;
             }
-            sprintf(buf, sMapAssetPathFormats, MLDF_MAP_NAME(mapId));
-            fi = AtomicSList_Pop(gDvdFileInfoPool);
-            ok = DVDOpen(buf, fi);
-            if (ok == 0) {
+            sprintf(path, sMapAssetPathFormats, sMapFileNameByMapIdTable[mapId]);
+            fileInfo = AtomicSList_Pop(gDvdFileInfoPool);
+            opened = DVDOpen(path, fileInfo);
+            if (opened == 0) {
                 return 0;
             } else {
-                MLDF_SP_SIZE_INIT(x) = DVD_FI_LENGTH(fi);
-                if (MLDF_SP_SIZE(x) == 0) {
+                gResourceFileSizes[slot] = DVD_FI_LENGTH(fileInfo);
+                if (gResourceFileSizes[slot] == 0) {
                     return 0;
                 } else {
-                    MLDF_SP_PTR(x) = (uintptr_t)mmAlloc(MLDF_SP_SIZE(x), 0x7d7d7d7d, 0);
-                    DCInvalidateRange((void*)MLDF_SP_PTR(x), MLDF_SP_SIZE(x));
-                    loadedBuffer = (void*)MLDF_SP_PTR(x);
+                    gResourceFileBuffers[slot] = mmAlloc(gResourceFileSizes[slot], 0x7d7d7d7d, 0);
+                    DCInvalidateRange(gResourceFileBuffers[slot], gResourceFileSizes[slot]);
+                    loadedBuffer = gResourceFileBuffers[slot];
                     if (loadedBuffer == 0) {
-                        if (MLDF_ID_RT(fileId) == -1) {
+                        if (gResourcePendingMapIds[fileId] == -1) {
                             texRestructRefs(1);
                         }
-                        DVDClose(fi);
-                        AtomicSList_Push(gDvdFileInfoPool, fi);
-                        MLDF_SP_SIZE(x) = 0;
-                        MLDF_SP_ID(x) = mapId;
+                        DVDClose(fileInfo);
+                        AtomicSList_Push(gDvdFileInfoPool, fileInfo);
+                        gResourceFileSizes[slot] = 0;
+                        gResourcePendingMapIds[slot] = mapId;
                         return 0;
                     } else {
-                        if (sync != 0) {
-                            DVDRead(fi, loadedBuffer, MLDF_SP_SIZE(x), 0);
-                            DVDClose(fi);
-                            AtomicSList_Push(gDvdFileInfoPool, fi);
+                        if (readSynchronously != 0) {
+                            DVDRead(fileInfo, loadedBuffer, gResourceFileSizes[slot], 0);
+                            DVDClose(fileInfo);
+                            AtomicSList_Push(gDvdFileInfoPool, fileInfo);
                             if (((gAssetLoadInFlightFlags & 0x20000000) == 0) &&
                                 ((gAssetLoadInFlightFlags & 0x80000000) == 0)) {
-                                mergeTableFiles(MLDF_MERGE_ANIMCURV, 0xe, 0x56, 0x1fd0);
+                                mergeTableFiles(gResourceTableWorkspace.mergeAnimCurv, MLDF_FILEID_ANIMCURV_TAB_A,
+                                                MLDF_FILEID_ANIMCURV_TAB_B, 0x1fd0);
                             }
                         } else {
-                            if (slot == 0xd) {
-                                gAssetLoadInFlightFlags = gAssetLoadInFlightFlags | 0x10000000;
+                            if (slot == MLDF_FILEID_ANIMCURV_BIN_A) {
+                                gAssetLoadInFlightFlags |= 0x10000000;
                             } else {
-                                gAssetLoadInFlightFlags = gAssetLoadInFlightFlags | 0x40000000;
+                                gAssetLoadInFlightFlags |= 0x40000000;
                             }
-                            DVDReadAsyncPrio(fi, loadedBuffer, MLDF_SP_SIZE(x), 0, animCurvReadCb, 2);
-                            MLDF_FINFO4(x) = fi;
+                            DVDReadAsyncPrio(fileInfo, loadedBuffer, gResourceFileSizes[slot], 0, animCurvReadCb, 2);
+                            gResourceTableWorkspace.fileInfo[slot] = fileInfo;
                         }
-                        MLDF_OWNER_RT(slot) = mapId;
-                        return (void*)MLDF_SP_PTR(x);
+                        gObjMapBlockInfo[slot] = mapId;
+                        return gResourceFileBuffers[slot];
                     }
                 }
             }
         }
         break;
-    case 0xe:
-    case 0x56:
-        result = MLDF_PTR(0xe);
-        if ((result != 0) && (MLDF_OWNER(0xe) == mapId)) {
+    case MLDF_FILEID_ANIMCURV_TAB_A:
+    case MLDF_FILEID_ANIMCURV_TAB_B:
+        result = gResourceFileBuffers[MLDF_FILEID_ANIMCURV_TAB_A];
+        if ((result != 0) && (gObjMapBlockInfo[MLDF_FILEID_ANIMCURV_TAB_A] == mapId)) {
             return result;
         }
-        result = MLDF_PTR(0x56);
-        if ((result != 0) && (MLDF_OWNER(0x56) == mapId)) {
+        result = gResourceFileBuffers[MLDF_FILEID_ANIMCURV_TAB_B];
+        if ((result != 0) && (gObjMapBlockInfo[MLDF_FILEID_ANIMCURV_TAB_B] == mapId)) {
             return result;
         }
         {
             int slot;
-            DVDFileInfo* fi;
-            int ok;
+            DVDFileInfo* fileInfo;
+            int opened;
 
-            if (MLDF_OWNER(0xe) == -1) {
-                slot = 0xe;
-            } else if (MLDF_OWNER(0x56) == -1) {
-                slot = 0x56;
+            if (gObjMapBlockInfo[MLDF_FILEID_ANIMCURV_TAB_A] == -1) {
+                slot = MLDF_FILEID_ANIMCURV_TAB_A;
+            } else if (gObjMapBlockInfo[MLDF_FILEID_ANIMCURV_TAB_B] == -1) {
+                slot = MLDF_FILEID_ANIMCURV_TAB_B;
             } else {
                 return 0;
             }
-            if (MLDF_SP_PTR(x) != 0) {
-                mm_free((void*)MLDF_SP_PTR(x));
-                MLDF_SP_PTR(x) = 0;
+            if (gResourceFileBuffers[slot] != 0) {
+                mm_free(gResourceFileBuffers[slot]);
+                gResourceFileBuffers[slot] = 0;
             }
-            sprintf(buf, sMapAssetPathFormats + 0x10, MLDF_MAP_NAME(mapId));
-            fi = AtomicSList_Pop(gDvdFileInfoPool);
-            ok = DVDOpen(buf, fi);
-            if (ok == 0) {
+            sprintf(path, sMapAssetPathFormats + 0x10, sMapFileNameByMapIdTable[mapId]);
+            fileInfo = AtomicSList_Pop(gDvdFileInfoPool);
+            opened = DVDOpen(path, fileInfo);
+            if (opened == 0) {
                 return 0;
             } else {
-                MLDF_SP_SIZE_INIT(x) = DVD_FI_LENGTH(fi);
-                if (MLDF_SP_SIZE(x) == 0) {
+                gResourceFileSizes[slot] = DVD_FI_LENGTH(fileInfo);
+                if (gResourceFileSizes[slot] == 0) {
                     return 0;
                 } else {
-                    MLDF_SP_PTR(x) = (uintptr_t)mmAlloc(MLDF_SP_SIZE(x), 0x7d7d7d7d, 0);
-                    DCInvalidateRange((void*)MLDF_SP_PTR(x), MLDF_SP_SIZE(x));
-                    if (sync != 0) {
-                        DVDRead(fi, (void*)MLDF_SP_PTR(x), MLDF_SP_SIZE(x), 0);
-                        swapLoadedTabRead(fi);
-                        DVDClose(fi);
-                        AtomicSList_Push(gDvdFileInfoPool, fi);
+                    gResourceFileBuffers[slot] = mmAlloc(gResourceFileSizes[slot], 0x7d7d7d7d, 0);
+                    DCInvalidateRange(gResourceFileBuffers[slot], gResourceFileSizes[slot]);
+                    if (readSynchronously != 0) {
+                        DVDRead(fileInfo, gResourceFileBuffers[slot], gResourceFileSizes[slot], 0);
+                        swapLoadedTabRead(fileInfo);
+                        DVDClose(fileInfo);
+                        AtomicSList_Push(gDvdFileInfoPool, fileInfo);
                         if (((gAssetLoadInFlightFlags & 0x20000000) == 0) &&
                             ((gAssetLoadInFlightFlags & 0x80000000) == 0)) {
-                            mergeTableFiles(MLDF_MERGE_ANIMCURV, 0xe, 0x56, 0x1fd0);
+                            mergeTableFiles(gResourceTableWorkspace.mergeAnimCurv, MLDF_FILEID_ANIMCURV_TAB_A,
+                                            MLDF_FILEID_ANIMCURV_TAB_B, 0x1fd0);
                         }
                     } else {
-                        if (slot == 0xe) {
-                            gAssetLoadInFlightFlags = gAssetLoadInFlightFlags | 0x20000000;
+                        if (slot == MLDF_FILEID_ANIMCURV_TAB_A) {
+                            gAssetLoadInFlightFlags |= 0x20000000;
                         } else {
-                            gAssetLoadInFlightFlags = gAssetLoadInFlightFlags | 0x80000000;
+                            gAssetLoadInFlightFlags |= 0x80000000;
                         }
-                        DVDReadAsyncPrio(fi, (void*)MLDF_SP_PTR(x), MLDF_SP_SIZE(x), 0, animCurvTabReadCb, 2);
-                        MLDF_FINFO4(x) = fi;
+                        DVDReadAsyncPrio(fileInfo, gResourceFileBuffers[slot], gResourceFileSizes[slot], 0,
+                                         animCurvTabReadCb, 2);
+                        gResourceTableWorkspace.fileInfo[slot] = fileInfo;
                     }
-                    MLDF_OWNER_RT(slot) = mapId;
-                    return (void*)MLDF_SP_PTR(x);
+                    gObjMapBlockInfo[slot] = mapId;
+                    return gResourceFileBuffers[slot];
                 }
             }
         }
         break;
-    case 0x1b:
-    case 0x54:
-        result = MLDF_PTR(0x1b);
-        if ((result != 0) && (MLDF_OWNER(0x1b) == mapId)) {
+    case MLDF_FILEID_VOXMAP_BIN_A:
+    case MLDF_FILEID_VOXMAP_BIN_B:
+        result = gResourceFileBuffers[MLDF_FILEID_VOXMAP_BIN_A];
+        if ((result != 0) && (gObjMapBlockInfo[MLDF_FILEID_VOXMAP_BIN_A] == mapId)) {
             return result;
         }
-        result = MLDF_PTR(0x54);
-        if ((result != 0) && (MLDF_OWNER(0x54) == mapId)) {
+        result = gResourceFileBuffers[MLDF_FILEID_VOXMAP_BIN_B];
+        if ((result != 0) && (gObjMapBlockInfo[MLDF_FILEID_VOXMAP_BIN_B] == mapId)) {
             return result;
         }
         {
             int slot;
-            DVDFileInfo* fi;
-            int ok;
+            DVDFileInfo* fileInfo;
+            int opened;
 
-            if (MLDF_OWNER(0x1b) == -1) {
-                slot = 0x1b;
-            } else if (MLDF_OWNER(0x54) == -1) {
-                slot = 0x54;
+            if (gObjMapBlockInfo[MLDF_FILEID_VOXMAP_BIN_A] == -1) {
+                slot = MLDF_FILEID_VOXMAP_BIN_A;
+            } else if (gObjMapBlockInfo[MLDF_FILEID_VOXMAP_BIN_B] == -1) {
+                slot = MLDF_FILEID_VOXMAP_BIN_B;
             } else {
                 return 0;
             }
-            if (MLDF_SP_PTR(x) != 0) {
-                mm_free((void*)MLDF_SP_PTR(x));
-                MLDF_SP_PTR(x) = 0;
+            if (gResourceFileBuffers[slot] != 0) {
+                mm_free(gResourceFileBuffers[slot]);
+                gResourceFileBuffers[slot] = 0;
             }
-            sprintf(buf, sMapAssetPathFormats + 0x20, MLDF_MAP_NAME(mapId));
-            fi = AtomicSList_Pop(gDvdFileInfoPool);
-            ok = DVDOpen(buf, fi);
-            if (ok == 0) {
-                sprintf(buf, sMapAssetPathFormats + 0x30);
-                ok = DVDOpen(buf, fi);
-                if (ok == 0) {
+            sprintf(path, sMapAssetPathFormats + 0x20, sMapFileNameByMapIdTable[mapId]);
+            fileInfo = AtomicSList_Pop(gDvdFileInfoPool);
+            opened = DVDOpen(path, fileInfo);
+            if (opened == 0) {
+                sprintf(path, sMapAssetPathFormats + 0x30);
+                opened = DVDOpen(path, fileInfo);
+                if (opened == 0) {
                     return 0;
                     break;
                 }
             }
-            MLDF_SP_SIZE_INIT(x) = DVD_FI_LENGTH(fi);
-            if (MLDF_SP_SIZE(x) == 0) {
-                sprintf(buf, sMapAssetPathFormats + 0x30);
-                ok = DVDOpen(buf, fi);
-                if (ok == 0) {
+            gResourceFileSizes[slot] = DVD_FI_LENGTH(fileInfo);
+            if (gResourceFileSizes[slot] == 0) {
+                sprintf(path, sMapAssetPathFormats + 0x30);
+                opened = DVDOpen(path, fileInfo);
+                if (opened == 0) {
                     return 0;
                     break;
                 }
-                MLDF_SP_SIZE(x) = DVD_FI_LENGTH(fi);
+                gResourceFileSizes[slot] = DVD_FI_LENGTH(fileInfo);
             }
-            MLDF_SP_PTR(x) = (uintptr_t)mmAlloc(MLDF_SP_SIZE(x), 0x7d7d7d7d, 0);
-            DCInvalidateRange((void*)MLDF_SP_PTR(x), MLDF_SP_SIZE(x));
-            if (sync != 0) {
-                DVDRead(fi, (void*)MLDF_SP_PTR(x), MLDF_SP_SIZE(x), 0);
-                DVDClose(fi);
-                AtomicSList_Push(gDvdFileInfoPool, fi);
+            gResourceFileBuffers[slot] = mmAlloc(gResourceFileSizes[slot], 0x7d7d7d7d, 0);
+            DCInvalidateRange(gResourceFileBuffers[slot], gResourceFileSizes[slot]);
+            if (readSynchronously != 0) {
+                DVDRead(fileInfo, gResourceFileBuffers[slot], gResourceFileSizes[slot], 0);
+                DVDClose(fileInfo);
+                AtomicSList_Push(gDvdFileInfoPool, fileInfo);
                 if (((gAssetLoadInFlightFlags & 0x2000000) == 0) && ((gAssetLoadInFlightFlags & 0x8000000) == 0)) {
-                    mergeTableFiles(MLDF_MERGE_VOXMAP, 0x1a, 0x53, 0x800);
+                    mergeTableFiles(gResourceTableWorkspace.mergeVoxMap, MLDF_FILEID_VOXMAP_TAB_A,
+                                    MLDF_FILEID_VOXMAP_TAB_B, 0x800);
                 }
             } else {
-                if (slot == 0x1b) {
-                    gAssetLoadInFlightFlags = gAssetLoadInFlightFlags | 0x1000000;
+                if (slot == MLDF_FILEID_VOXMAP_BIN_A) {
+                    gAssetLoadInFlightFlags |= 0x1000000;
                 } else {
-                    gAssetLoadInFlightFlags = gAssetLoadInFlightFlags | 0x4000000;
+                    gAssetLoadInFlightFlags |= 0x4000000;
                 }
-                MLDF_FINFO4(x) = fi;
-                DVDReadAsyncPrio(fi, (void*)MLDF_SP_PTR(x), MLDF_SP_SIZE(x), 0, voxMapReadCb, 2);
+                gResourceTableWorkspace.fileInfo[slot] = fileInfo;
+                DVDReadAsyncPrio(fileInfo, gResourceFileBuffers[slot], gResourceFileSizes[slot], 0, voxMapReadCb, 2);
             }
-            MLDF_OWNER_RT(slot) = mapId;
-            return (void*)MLDF_SP_PTR(x);
+            gObjMapBlockInfo[slot] = mapId;
+            return gResourceFileBuffers[slot];
         }
         break;
-    case 0x1a:
-    case 0x53:
-        result = MLDF_PTR(0x1a);
-        if ((result != 0) && (MLDF_OWNER(0x1a) == mapId)) {
+    case MLDF_FILEID_VOXMAP_TAB_A:
+    case MLDF_FILEID_VOXMAP_TAB_B:
+        result = gResourceFileBuffers[MLDF_FILEID_VOXMAP_TAB_A];
+        if ((result != 0) && (gObjMapBlockInfo[MLDF_FILEID_VOXMAP_TAB_A] == mapId)) {
             return result;
         }
-        result = MLDF_PTR(0x53);
-        if ((result != 0) && (MLDF_OWNER(0x53) == mapId)) {
+        result = gResourceFileBuffers[MLDF_FILEID_VOXMAP_TAB_B];
+        if ((result != 0) && (gObjMapBlockInfo[MLDF_FILEID_VOXMAP_TAB_B] == mapId)) {
             return result;
         }
         {
             int slot;
-            DVDFileInfo* fi;
-            int ok;
+            DVDFileInfo* fileInfo;
+            int opened;
 
-            if (MLDF_OWNER(0x1a) == -1) {
-                slot = 0x1a;
-            } else if (MLDF_OWNER(0x53) == -1) {
-                slot = 0x53;
+            if (gObjMapBlockInfo[MLDF_FILEID_VOXMAP_TAB_A] == -1) {
+                slot = MLDF_FILEID_VOXMAP_TAB_A;
+            } else if (gObjMapBlockInfo[MLDF_FILEID_VOXMAP_TAB_B] == -1) {
+                slot = MLDF_FILEID_VOXMAP_TAB_B;
             } else {
                 return 0;
             }
-            if (MLDF_SP_PTR(x) != 0) {
-                mm_free((void*)MLDF_SP_PTR(x));
-                MLDF_SP_PTR(x) = 0;
+            if (gResourceFileBuffers[slot] != 0) {
+                mm_free(gResourceFileBuffers[slot]);
+                gResourceFileBuffers[slot] = 0;
             }
-            sprintf(buf, sMapAssetPathFormats + 0x44, MLDF_MAP_NAME(mapId));
-            fi = AtomicSList_Pop(gDvdFileInfoPool);
-            ok = DVDOpen(buf, fi);
-            if (ok == 0) {
+            sprintf(path, sMapAssetPathFormats + 0x44, sMapFileNameByMapIdTable[mapId]);
+            fileInfo = AtomicSList_Pop(gDvdFileInfoPool);
+            opened = DVDOpen(path, fileInfo);
+            if (opened == 0) {
                 return 0;
             } else {
-                MLDF_SP_SIZE_INIT(x) = DVD_FI_LENGTH(fi);
-                if (MLDF_SP_SIZE(x) == 0) {
-                    AtomicSList_Push(gDvdFileInfoPool, fi);
+                gResourceFileSizes[slot] = DVD_FI_LENGTH(fileInfo);
+                if (gResourceFileSizes[slot] == 0) {
+                    AtomicSList_Push(gDvdFileInfoPool, fileInfo);
                     return 0;
                 } else {
-                    MLDF_SP_PTR(x) = (uintptr_t)mmAlloc(MLDF_SP_SIZE(x), 0x7d7d7d7d, 0);
-                    DCInvalidateRange((void*)MLDF_SP_PTR(x), MLDF_SP_SIZE(x));
-                    if (sync != 0) {
-                        DVDRead(fi, (void*)MLDF_SP_PTR(x), MLDF_SP_SIZE(x), 0);
-                        swapLoadedTabRead(fi);
-                        DVDClose(fi);
-                        AtomicSList_Push(gDvdFileInfoPool, fi);
+                    gResourceFileBuffers[slot] = mmAlloc(gResourceFileSizes[slot], 0x7d7d7d7d, 0);
+                    DCInvalidateRange(gResourceFileBuffers[slot], gResourceFileSizes[slot]);
+                    if (readSynchronously != 0) {
+                        DVDRead(fileInfo, gResourceFileBuffers[slot], gResourceFileSizes[slot], 0);
+                        swapLoadedTabRead(fileInfo);
+                        DVDClose(fileInfo);
+                        AtomicSList_Push(gDvdFileInfoPool, fileInfo);
                         if (((gAssetLoadInFlightFlags & 0x2000000) == 0) &&
                             ((gAssetLoadInFlightFlags & 0x8000000) == 0)) {
-                            mergeTableFiles(MLDF_MERGE_VOXMAP, 0x1a, 0x53, 0x800);
+                            mergeTableFiles(gResourceTableWorkspace.mergeVoxMap, MLDF_FILEID_VOXMAP_TAB_A,
+                                            MLDF_FILEID_VOXMAP_TAB_B, 0x800);
                         }
                     } else {
-                        if (slot == 0x1a) {
-                            gAssetLoadInFlightFlags = gAssetLoadInFlightFlags | 0x2000000;
+                        if (slot == MLDF_FILEID_VOXMAP_TAB_A) {
+                            gAssetLoadInFlightFlags |= 0x2000000;
                         } else {
-                            gAssetLoadInFlightFlags = gAssetLoadInFlightFlags | 0x8000000;
+                            gAssetLoadInFlightFlags |= 0x8000000;
                         }
-                        MLDF_FINFO4(x) = fi;
-                        DVDReadAsyncPrio(fi, (void*)MLDF_SP_PTR(x), MLDF_SP_SIZE(x), 0, voxMapTabReadCb, 2);
+                        gResourceTableWorkspace.fileInfo[slot] = fileInfo;
+                        DVDReadAsyncPrio(fileInfo, gResourceFileBuffers[slot], gResourceFileSizes[slot], 0,
+                                         voxMapTabReadCb, 2);
                     }
-                    MLDF_OWNER_RT(slot) = mapId;
-                    return (void*)MLDF_SP_PTR(x);
+                    gObjMapBlockInfo[slot] = mapId;
+                    return gResourceFileBuffers[slot];
                 }
             }
         }
         break;
-    case 0x25:
-    case 0x47:
-        result = MLDF_PTR(0x25);
-        if ((result != 0) && (MLDF_OWNER(0x25) == mapId)) {
+    case MLDF_FILEID_BLOCKS_BIN_A:
+    case MLDF_FILEID_BLOCKS_BIN_B:
+        result = gResourceFileBuffers[MLDF_FILEID_BLOCKS_BIN_A];
+        if ((result != 0) && (gObjMapBlockInfo[MLDF_FILEID_BLOCKS_BIN_A] == mapId)) {
             return result;
         }
-        result = MLDF_PTR(0x47);
-        if ((result != 0) && (MLDF_OWNER(0x47) == mapId)) {
+        result = gResourceFileBuffers[MLDF_FILEID_BLOCKS_BIN_B];
+        if ((result != 0) && (gObjMapBlockInfo[MLDF_FILEID_BLOCKS_BIN_B] == mapId)) {
             return result;
         }
         {
             int slot;
-            DVDFileInfo* fi;
-            int ok;
+            DVDFileInfo* fileInfo;
+            int opened;
 
-            if (MLDF_ID(0x25) == mapId) {
-                slot = 0x25;
-                MLDF_ID(0x25) = -1;
-            } else if (MLDF_ID(0x47) == mapId) {
-                slot = 0x47;
-                MLDF_ID(0x47) = -1;
-            } else if (MLDF_OWNER(0x25) == -1) {
-                slot = 0x25;
-            } else if (MLDF_OWNER(0x47) == -1) {
-                slot = 0x47;
+            if (gResourcePendingMapIds[MLDF_FILEID_BLOCKS_BIN_A] == mapId) {
+                slot = MLDF_FILEID_BLOCKS_BIN_A;
+                gResourcePendingMapIds[MLDF_FILEID_BLOCKS_BIN_A] = -1;
+            } else if (gResourcePendingMapIds[MLDF_FILEID_BLOCKS_BIN_B] == mapId) {
+                slot = MLDF_FILEID_BLOCKS_BIN_B;
+                gResourcePendingMapIds[MLDF_FILEID_BLOCKS_BIN_B] = -1;
+            } else if (gObjMapBlockInfo[MLDF_FILEID_BLOCKS_BIN_A] == -1) {
+                slot = MLDF_FILEID_BLOCKS_BIN_A;
+            } else if (gObjMapBlockInfo[MLDF_FILEID_BLOCKS_BIN_B] == -1) {
+                slot = MLDF_FILEID_BLOCKS_BIN_B;
             } else {
                 return 0;
             }
-            if (MLDF_SP_PTR(x) != 0) {
-                mm_free((void*)MLDF_SP_PTR(x));
-                MLDF_SP_PTR(x) = 0;
+            if (gResourceFileBuffers[slot] != 0) {
+                mm_free(gResourceFileBuffers[slot]);
+                gResourceFileBuffers[slot] = 0;
             }
             if (mapId > 4) {
-                sprintf(buf, sMapAssetPathFormats + 0x54, MLDF_MAP_NAME(mapId), mapId + 1);
+                sprintf(path, sMapAssetPathFormats + 0x54, sMapFileNameByMapIdTable[mapId], mapId + 1);
             } else {
-                sprintf(buf, sMapAssetPathFormats + 0x54, MLDF_MAP_NAME(mapId), mapId);
+                sprintf(path, sMapAssetPathFormats + 0x54, sMapFileNameByMapIdTable[mapId], mapId);
             }
-            fi = AtomicSList_Pop(gDvdFileInfoPool);
-            ok = DVDOpen(buf, fi);
-            if (ok == 0) {
+            fileInfo = AtomicSList_Pop(gDvdFileInfoPool);
+            opened = DVDOpen(path, fileInfo);
+            if (opened == 0) {
                 return 0;
             } else {
-                MLDF_SP_SIZE_INIT(x) = DVD_FI_LENGTH(fi);
-                MLDF_SP_PTR(x) = (uintptr_t)mmAlloc(MLDF_SP_SIZE(x), 0x7d7d7d7d, 0);
-                DCInvalidateRange((void*)MLDF_SP_PTR(x), MLDF_SP_SIZE(x));
-                loadedBuffer = (void*)MLDF_SP_PTR(x);
+                gResourceFileSizes[slot] = DVD_FI_LENGTH(fileInfo);
+                gResourceFileBuffers[slot] = mmAlloc(gResourceFileSizes[slot], 0x7d7d7d7d, 0);
+                DCInvalidateRange(gResourceFileBuffers[slot], gResourceFileSizes[slot]);
+                loadedBuffer = gResourceFileBuffers[slot];
                 if (loadedBuffer == 0) {
-                    if (MLDF_ID_RT(fileId) == -1) {
+                    if (gResourcePendingMapIds[fileId] == -1) {
                         texRestructRefs(1);
                     }
-                    DVDClose(fi);
-                    AtomicSList_Push(gDvdFileInfoPool, fi);
-                    MLDF_SP_SIZE(x) = 0;
-                    MLDF_SP_ID(x) = mapId;
+                    DVDClose(fileInfo);
+                    AtomicSList_Push(gDvdFileInfoPool, fileInfo);
+                    gResourceFileSizes[slot] = 0;
+                    gResourcePendingMapIds[slot] = mapId;
                     return 0;
                 } else {
-                    if (sync != 0) {
-                        DVDRead(fi, loadedBuffer, MLDF_SP_SIZE(x), 0);
-                        DVDClose(fi);
-                        AtomicSList_Push(gDvdFileInfoPool, fi);
+                    if (readSynchronously != 0) {
+                        DVDRead(fileInfo, loadedBuffer, gResourceFileSizes[slot], 0);
+                        DVDClose(fileInfo);
+                        AtomicSList_Push(gDvdFileInfoPool, fileInfo);
                         if (((gAssetLoadInFlightFlags & 0x20000) == 0) && ((gAssetLoadInFlightFlags & 0x80000) == 0)) {
-                            mergeTableFiles(MLDF_MERGE_BLOCKS, 0x26, 0x48, 0x800);
+                            mergeTableFiles(gResourceTableWorkspace.mergeBlocks, MLDF_FILEID_BLOCKS_TAB_A,
+                                            MLDF_FILEID_BLOCKS_TAB_B, 0x800);
                         }
                     } else {
-                        if (slot == 0x25) {
-                            gAssetLoadInFlightFlags = gAssetLoadInFlightFlags | 0x10000;
+                        if (slot == MLDF_FILEID_BLOCKS_BIN_A) {
+                            gAssetLoadInFlightFlags |= 0x10000;
                         } else {
-                            gAssetLoadInFlightFlags = gAssetLoadInFlightFlags | 0x40000;
+                            gAssetLoadInFlightFlags |= 0x40000;
                         }
-                        MLDF_FINFO4(x) = fi;
-                        DVDReadAsyncPrio(fi, loadedBuffer, MLDF_SP_SIZE(x), 0, blocksReadCb, 2);
+                        gResourceTableWorkspace.fileInfo[slot] = fileInfo;
+                        DVDReadAsyncPrio(fileInfo, loadedBuffer, gResourceFileSizes[slot], 0, blocksReadCb, 2);
                     }
-                    MLDF_OWNER_RT(slot) = mapId;
-                    return (void*)MLDF_SP_PTR(x);
+                    gObjMapBlockInfo[slot] = mapId;
+                    return gResourceFileBuffers[slot];
                 }
             }
         }
         break;
-    case 0x26:
-    case 0x48: {
+    case MLDF_FILEID_BLOCKS_TAB_A:
+    case MLDF_FILEID_BLOCKS_TAB_B: {
         int idx;
         int* grp;
-        result = MLDF_PTR(0x26);
-        if ((result != 0) && (MLDF_OWNER(0x26) == mapId)) {
+        result = gResourceFileBuffers[MLDF_FILEID_BLOCKS_TAB_A];
+        if ((result != 0) && (gObjMapBlockInfo[MLDF_FILEID_BLOCKS_TAB_A] == mapId)) {
             return result;
         }
-        result = MLDF_PTR(0x48);
-        if ((result != 0) && (MLDF_OWNER(0x48) == mapId)) {
+        result = gResourceFileBuffers[MLDF_FILEID_BLOCKS_TAB_B];
+        if ((result != 0) && (gObjMapBlockInfo[MLDF_FILEID_BLOCKS_TAB_B] == mapId)) {
             return result;
         }
         {
             int slot;
-            DVDFileInfo* fi;
-            int ok;
+            DVDFileInfo* fileInfo;
+            int opened;
 
-            if (MLDF_OWNER(0x26) == -1) {
-                slot = 0x26;
-            } else if (MLDF_OWNER(0x48) == -1) {
-                slot = 0x48;
+            if (gObjMapBlockInfo[MLDF_FILEID_BLOCKS_TAB_A] == -1) {
+                slot = MLDF_FILEID_BLOCKS_TAB_A;
+            } else if (gObjMapBlockInfo[MLDF_FILEID_BLOCKS_TAB_B] == -1) {
+                slot = MLDF_FILEID_BLOCKS_TAB_B;
             } else {
                 return 0;
             }
-            if (MLDF_SP_PTR(x) != 0) {
-                mm_free((void*)MLDF_SP_PTR(x));
-                MLDF_SP_PTR(x) = 0;
+            if (gResourceFileBuffers[slot] != 0) {
+                mm_free(gResourceFileBuffers[slot]);
+                gResourceFileBuffers[slot] = 0;
             }
-            grp = MLDF_REMAP;
+            grp = sMapFileNameIndexRemapTable;
             for (idx = 0; idx < 0x4b; idx++) {
                 if (mapId == grp[idx]) {
                     break;
@@ -2086,561 +2382,577 @@ void* mapLoadDataFile(int mapId, int fileId) {
             }
             piRomLoadSection(0, idx, 0);
             if (mapId > 4) {
-                sprintf(buf, sMapAssetPathFormats + 0x68, MLDF_MAP_NAME(mapId), mapId + 1);
+                sprintf(path, sMapAssetPathFormats + 0x68, sMapFileNameByMapIdTable[mapId], mapId + 1);
             } else {
-                sprintf(buf, sMapAssetPathFormats + 0x68, MLDF_MAP_NAME(mapId), mapId);
+                sprintf(path, sMapAssetPathFormats + 0x68, sMapFileNameByMapIdTable[mapId], mapId);
             }
-            fi = AtomicSList_Pop(gDvdFileInfoPool);
-            ok = DVDOpen(buf, fi);
-            if (ok == 0) {
+            fileInfo = AtomicSList_Pop(gDvdFileInfoPool);
+            opened = DVDOpen(path, fileInfo);
+            if (opened == 0) {
                 return 0;
             } else {
-                MLDF_SP_SIZE_INIT(x) = DVD_FI_LENGTH(fi);
-                MLDF_SP_PTR(x) = (uintptr_t)mmAlloc(MLDF_SP_SIZE(x), 0x7d7d7d7d, 0);
-                DCInvalidateRange((void*)MLDF_SP_PTR(x), MLDF_SP_SIZE(x));
-                if (sync != 0) {
-                    DVDRead(fi, (void*)MLDF_SP_PTR(x), MLDF_SP_SIZE(x), 0);
-                    swapLoadedTabRead(fi);
-                    DVDClose(fi);
-                    AtomicSList_Push(gDvdFileInfoPool, fi);
+                gResourceFileSizes[slot] = DVD_FI_LENGTH(fileInfo);
+                gResourceFileBuffers[slot] = mmAlloc(gResourceFileSizes[slot], 0x7d7d7d7d, 0);
+                DCInvalidateRange(gResourceFileBuffers[slot], gResourceFileSizes[slot]);
+                if (readSynchronously != 0) {
+                    DVDRead(fileInfo, gResourceFileBuffers[slot], gResourceFileSizes[slot], 0);
+                    swapLoadedTabRead(fileInfo);
+                    DVDClose(fileInfo);
+                    AtomicSList_Push(gDvdFileInfoPool, fileInfo);
                     if (((gAssetLoadInFlightFlags & 0x20000) == 0) && ((gAssetLoadInFlightFlags & 0x80000) == 0)) {
-                        mergeTableFiles(MLDF_MERGE_BLOCKS, 0x26, 0x48, 0x800);
+                        mergeTableFiles(gResourceTableWorkspace.mergeBlocks, MLDF_FILEID_BLOCKS_TAB_A,
+                                        MLDF_FILEID_BLOCKS_TAB_B, 0x800);
                     }
                 } else {
-                    if (slot == 0x26) {
-                        gAssetLoadInFlightFlags = gAssetLoadInFlightFlags | 0x20000;
+                    if (slot == MLDF_FILEID_BLOCKS_TAB_A) {
+                        gAssetLoadInFlightFlags |= 0x20000;
                     } else {
-                        gAssetLoadInFlightFlags = gAssetLoadInFlightFlags | 0x80000;
+                        gAssetLoadInFlightFlags |= 0x80000;
                     }
-                    MLDF_FINFO4(x) = fi;
-                    DVDReadAsyncPrio(fi, (void*)MLDF_SP_PTR(x), MLDF_SP_SIZE(x), 0, blocksTabReadCb, 2);
+                    gResourceTableWorkspace.fileInfo[slot] = fileInfo;
+                    DVDReadAsyncPrio(fileInfo, gResourceFileBuffers[slot], gResourceFileSizes[slot], 0, blocksTabReadCb,
+                                     2);
                 }
-                MLDF_OWNER_RT(slot) = mapId;
-                return (void*)MLDF_SP_PTR(x);
+                gObjMapBlockInfo[slot] = mapId;
+                return gResourceFileBuffers[slot];
             }
         }
         break;
     }
-    case 0x2b:
-    case 0x46:
-        result = MLDF_PTR(0x2b);
-        if ((result != 0) && (MLDF_OWNER(0x2b) == mapId)) {
+    case MLDF_FILEID_MODELS_BIN_A:
+    case MLDF_FILEID_MODELS_BIN_B:
+        result = gResourceFileBuffers[MLDF_FILEID_MODELS_BIN_A];
+        if ((result != 0) && (gObjMapBlockInfo[MLDF_FILEID_MODELS_BIN_A] == mapId)) {
             return result;
         }
-        result = MLDF_PTR(0x46);
-        if ((result != 0) && (MLDF_OWNER(0x46) == mapId)) {
+        result = gResourceFileBuffers[MLDF_FILEID_MODELS_BIN_B];
+        if ((result != 0) && (gObjMapBlockInfo[MLDF_FILEID_MODELS_BIN_B] == mapId)) {
             return result;
         }
         {
             int slot;
-            DVDFileInfo* fi;
-            int ok;
+            DVDFileInfo* fileInfo;
+            int opened;
 
-            if (MLDF_ID(0x2b) == mapId) {
-                slot = 0x2b;
-                MLDF_ID(0x2b) = -1;
-            } else if (MLDF_ID(0x46) == mapId) {
-                slot = 0x46;
-                MLDF_ID(0x46) = -1;
-            } else if (MLDF_OWNER(0x2b) == -1) {
-                slot = 0x2b;
-            } else if (MLDF_OWNER(0x46) == -1) {
-                slot = 0x46;
+            if (gResourcePendingMapIds[MLDF_FILEID_MODELS_BIN_A] == mapId) {
+                slot = MLDF_FILEID_MODELS_BIN_A;
+                gResourcePendingMapIds[MLDF_FILEID_MODELS_BIN_A] = -1;
+            } else if (gResourcePendingMapIds[MLDF_FILEID_MODELS_BIN_B] == mapId) {
+                slot = MLDF_FILEID_MODELS_BIN_B;
+                gResourcePendingMapIds[MLDF_FILEID_MODELS_BIN_B] = -1;
+            } else if (gObjMapBlockInfo[MLDF_FILEID_MODELS_BIN_A] == -1) {
+                slot = MLDF_FILEID_MODELS_BIN_A;
+            } else if (gObjMapBlockInfo[MLDF_FILEID_MODELS_BIN_B] == -1) {
+                slot = MLDF_FILEID_MODELS_BIN_B;
             } else {
                 return 0;
             }
-            if (MLDF_SP_PTR(x) != 0) {
-                mm_free((void*)MLDF_SP_PTR(x));
-                MLDF_SP_PTR(x) = 0;
+            if (gResourceFileBuffers[slot] != 0) {
+                mm_free(gResourceFileBuffers[slot]);
+                gResourceFileBuffers[slot] = 0;
             }
-            sprintf(buf, sArchivePathFormat, MLDF_MAP_NAME(mapId), MLDF_FILE_NAME(fileId));
-            fi = AtomicSList_Pop(gDvdFileInfoPool);
-            ok = DVDOpen(buf, fi);
-            if (ok == 0) {
+            sprintf(path, sArchivePathFormat, sMapFileNameByMapIdTable[mapId], sResourceFileNameTable[fileId]);
+            fileInfo = AtomicSList_Pop(gDvdFileInfoPool);
+            opened = DVDOpen(path, fileInfo);
+            if (opened == 0) {
                 return 0;
             } else {
-                MLDF_SP_SIZE_INIT(x) = DVD_FI_LENGTH(fi);
-                MLDF_SP_PTR(x) = (uintptr_t)mmAlloc(MLDF_SP_SIZE(x), 0x7d7d7d7d, 0);
-                DCInvalidateRange((void*)MLDF_SP_PTR(x), MLDF_SP_SIZE(x));
-                loadedBuffer = (void*)MLDF_SP_PTR(x);
+                gResourceFileSizes[slot] = DVD_FI_LENGTH(fileInfo);
+                gResourceFileBuffers[slot] = mmAlloc(gResourceFileSizes[slot], 0x7d7d7d7d, 0);
+                DCInvalidateRange(gResourceFileBuffers[slot], gResourceFileSizes[slot]);
+                loadedBuffer = gResourceFileBuffers[slot];
                 if (loadedBuffer == 0) {
-                    if (MLDF_ID_RT(fileId) == -1) {
+                    if (gResourcePendingMapIds[fileId] == -1) {
                         texRestructRefs(1);
                     }
-                    DVDClose(fi);
-                    AtomicSList_Push(gDvdFileInfoPool, fi);
-                    MLDF_SP_SIZE(x) = 0;
-                    MLDF_SP_ID(x) = mapId;
+                    DVDClose(fileInfo);
+                    AtomicSList_Push(gDvdFileInfoPool, fileInfo);
+                    gResourceFileSizes[slot] = 0;
+                    gResourcePendingMapIds[slot] = mapId;
                     return 0;
                 } else {
-                    if (sync != 0) {
-                        DVDRead(fi, loadedBuffer, MLDF_SP_SIZE(x), 0);
-                        DVDClose(fi);
-                        AtomicSList_Push(gDvdFileInfoPool, fi);
+                    if (readSynchronously != 0) {
+                        DVDRead(fileInfo, loadedBuffer, gResourceFileSizes[slot], 0);
+                        DVDClose(fileInfo);
+                        AtomicSList_Push(gDvdFileInfoPool, fileInfo);
                         if (((gAssetLoadInFlightFlags & 4) == 0) && ((gAssetLoadInFlightFlags & 8) == 0)) {
-                            mergeTableFiles(MLDF_MERGE_MODELS, 0x2a, 0x45, 0x800);
+                            mergeTableFiles(gResourceTableWorkspace.mergeModels, MLDF_FILEID_MODELS_TAB_A,
+                                            MLDF_FILEID_MODELS_TAB_B, 0x800);
                         }
-                        gModelsArchiveLoadCount = gModelsArchiveLoadCount + 1;
+                        gModelsArchiveLoadCount += 1;
                     } else {
-                        gModelsArchiveLoadCount = gModelsArchiveLoadCount + 1;
-                        if (slot == 0x2b) {
-                            gAssetLoadInFlightFlags = gAssetLoadInFlightFlags | 1;
+                        gModelsArchiveLoadCount += 1;
+                        if (slot == MLDF_FILEID_MODELS_BIN_A) {
+                            gAssetLoadInFlightFlags |= 1;
                         } else {
-                            gAssetLoadInFlightFlags = gAssetLoadInFlightFlags | 2;
+                            gAssetLoadInFlightFlags |= 2;
                         }
-                        MLDF_FINFO4(x) = fi;
-                        DVDReadAsyncPrio(fi, loadedBuffer, MLDF_SP_SIZE(x), 0, modelsReadCb, 2);
+                        gResourceTableWorkspace.fileInfo[slot] = fileInfo;
+                        DVDReadAsyncPrio(fileInfo, loadedBuffer, gResourceFileSizes[slot], 0, modelsReadCb, 2);
                     }
-                    MLDF_OWNER_RT(slot) = mapId;
-                    return (void*)MLDF_SP_PTR(x);
+                    gObjMapBlockInfo[slot] = mapId;
+                    return gResourceFileBuffers[slot];
                 }
             }
         }
         break;
-    case 0x2a:
-    case 0x45:
-        result = MLDF_PTR(0x2a);
-        if ((result != 0) && (MLDF_OWNER(0x2a) == mapId)) {
+    case MLDF_FILEID_MODELS_TAB_A:
+    case MLDF_FILEID_MODELS_TAB_B:
+        result = gResourceFileBuffers[MLDF_FILEID_MODELS_TAB_A];
+        if ((result != 0) && (gObjMapBlockInfo[MLDF_FILEID_MODELS_TAB_A] == mapId)) {
             return result;
         }
-        result = MLDF_PTR(0x45);
-        if ((result != 0) && (MLDF_OWNER(0x45) == mapId)) {
+        result = gResourceFileBuffers[MLDF_FILEID_MODELS_TAB_B];
+        if ((result != 0) && (gObjMapBlockInfo[MLDF_FILEID_MODELS_TAB_B] == mapId)) {
             return result;
         }
         {
             int slot;
-            DVDFileInfo* fi;
-            int ok;
+            DVDFileInfo* fileInfo;
+            int opened;
 
-            if (MLDF_OWNER(0x2a) == -1) {
-                slot = 0x2a;
-            } else if (MLDF_OWNER(0x45) == -1) {
-                slot = 0x45;
+            if (gObjMapBlockInfo[MLDF_FILEID_MODELS_TAB_A] == -1) {
+                slot = MLDF_FILEID_MODELS_TAB_A;
+            } else if (gObjMapBlockInfo[MLDF_FILEID_MODELS_TAB_B] == -1) {
+                slot = MLDF_FILEID_MODELS_TAB_B;
             } else {
                 return 0;
             }
-            if (MLDF_SP_PTR(x) != 0) {
-                mm_free((void*)MLDF_SP_PTR(x));
-                MLDF_SP_PTR(x) = 0;
+            if (gResourceFileBuffers[slot] != 0) {
+                mm_free(gResourceFileBuffers[slot]);
+                gResourceFileBuffers[slot] = 0;
             }
-            sprintf(buf, sArchivePathFormat, MLDF_MAP_NAME(mapId), MLDF_FILE_NAME(fileId));
-            fi = AtomicSList_Pop(gDvdFileInfoPool);
-            ok = DVDOpen(buf, fi);
-            if (ok == 0) {
+            sprintf(path, sArchivePathFormat, sMapFileNameByMapIdTable[mapId], sResourceFileNameTable[fileId]);
+            fileInfo = AtomicSList_Pop(gDvdFileInfoPool);
+            opened = DVDOpen(path, fileInfo);
+            if (opened == 0) {
                 return 0;
             } else {
-                MLDF_SP_SIZE_INIT(x) = DVD_FI_LENGTH(fi);
-                MLDF_SP_PTR(x) = (uintptr_t)mmAlloc(MLDF_SP_SIZE(x), 0x7d7d7d7d, 0);
-                DCInvalidateRange((void*)MLDF_SP_PTR(x), MLDF_SP_SIZE(x));
-                if (sync != 0) {
-                    DVDRead(fi, (void*)MLDF_SP_PTR(x), MLDF_SP_SIZE(x), 0);
-                    swapLoadedTabRead(fi);
-                    DVDClose(fi);
-                    AtomicSList_Push(gDvdFileInfoPool, fi);
+                gResourceFileSizes[slot] = DVD_FI_LENGTH(fileInfo);
+                gResourceFileBuffers[slot] = mmAlloc(gResourceFileSizes[slot], 0x7d7d7d7d, 0);
+                DCInvalidateRange(gResourceFileBuffers[slot], gResourceFileSizes[slot]);
+                if (readSynchronously != 0) {
+                    DVDRead(fileInfo, gResourceFileBuffers[slot], gResourceFileSizes[slot], 0);
+                    swapLoadedTabRead(fileInfo);
+                    DVDClose(fileInfo);
+                    AtomicSList_Push(gDvdFileInfoPool, fileInfo);
                     if (((gAssetLoadInFlightFlags & 4) == 0) && ((gAssetLoadInFlightFlags & 8) == 0)) {
-                        mergeTableFiles(MLDF_MERGE_MODELS, 0x2a, 0x45, 0x800);
+                        mergeTableFiles(gResourceTableWorkspace.mergeModels, MLDF_FILEID_MODELS_TAB_A,
+                                        MLDF_FILEID_MODELS_TAB_B, 0x800);
                     }
                 } else {
-                    if (slot == 0x2a) {
-                        gAssetLoadInFlightFlags = gAssetLoadInFlightFlags | 4;
+                    if (slot == MLDF_FILEID_MODELS_TAB_A) {
+                        gAssetLoadInFlightFlags |= 4;
                     } else {
-                        gAssetLoadInFlightFlags = gAssetLoadInFlightFlags | 8;
+                        gAssetLoadInFlightFlags |= 8;
                     }
-                    MLDF_FINFO4(x) = fi;
-                    DVDReadAsyncPrio(fi, (void*)MLDF_SP_PTR(x), MLDF_SP_SIZE(x), 0, modelsTabReadCb, 2);
+                    gResourceTableWorkspace.fileInfo[slot] = fileInfo;
+                    DVDReadAsyncPrio(fileInfo, gResourceFileBuffers[slot], gResourceFileSizes[slot], 0, modelsTabReadCb,
+                                     2);
                 }
-                MLDF_OWNER_RT(slot) = mapId;
-                return (void*)MLDF_SP_PTR(x);
+                gObjMapBlockInfo[slot] = mapId;
+                return gResourceFileBuffers[slot];
             }
         }
         break;
-    case 0x30:
-    case 0x4a:
-        result = MLDF_PTR(0x30);
-        if ((result != 0) && (MLDF_OWNER(0x30) == mapId)) {
+    case MLDF_FILEID_ANIM_BIN_A:
+    case MLDF_FILEID_ANIM_BIN_B:
+        result = gResourceFileBuffers[MLDF_FILEID_ANIM_BIN_A];
+        if ((result != 0) && (gObjMapBlockInfo[MLDF_FILEID_ANIM_BIN_A] == mapId)) {
             return result;
         }
-        result = MLDF_PTR(0x4a);
-        if ((result != 0) && (MLDF_OWNER(0x4a) == mapId)) {
+        result = gResourceFileBuffers[MLDF_FILEID_ANIM_BIN_B];
+        if ((result != 0) && (gObjMapBlockInfo[MLDF_FILEID_ANIM_BIN_B] == mapId)) {
             return result;
         }
         {
             int slot;
-            DVDFileInfo* fi;
-            int ok;
+            DVDFileInfo* fileInfo;
+            int opened;
 
-            if (MLDF_ID(0x30) == mapId) {
-                slot = 0x30;
-                MLDF_ID(0x30) = -1;
-            } else if (MLDF_ID(0x4a) == mapId) {
-                slot = 0x4a;
-                MLDF_ID(0x4a) = -1;
-            } else if (MLDF_OWNER(0x30) == -1) {
-                slot = 0x30;
-            } else if (MLDF_OWNER(0x4a) == -1) {
-                slot = 0x4a;
+            if (gResourcePendingMapIds[MLDF_FILEID_ANIM_BIN_A] == mapId) {
+                slot = MLDF_FILEID_ANIM_BIN_A;
+                gResourcePendingMapIds[MLDF_FILEID_ANIM_BIN_A] = -1;
+            } else if (gResourcePendingMapIds[MLDF_FILEID_ANIM_BIN_B] == mapId) {
+                slot = MLDF_FILEID_ANIM_BIN_B;
+                gResourcePendingMapIds[MLDF_FILEID_ANIM_BIN_B] = -1;
+            } else if (gObjMapBlockInfo[MLDF_FILEID_ANIM_BIN_A] == -1) {
+                slot = MLDF_FILEID_ANIM_BIN_A;
+            } else if (gObjMapBlockInfo[MLDF_FILEID_ANIM_BIN_B] == -1) {
+                slot = MLDF_FILEID_ANIM_BIN_B;
             } else {
                 return 0;
             }
-            if (MLDF_SP_PTR(x) != 0) {
-                mm_free((void*)MLDF_SP_PTR(x));
-                MLDF_SP_PTR(x) = 0;
+            if (gResourceFileBuffers[slot] != 0) {
+                mm_free(gResourceFileBuffers[slot]);
+                gResourceFileBuffers[slot] = 0;
             }
-            sprintf(buf, sArchivePathFormat, MLDF_MAP_NAME(mapId), MLDF_FILE_NAME(fileId));
-            fi = AtomicSList_Pop(gDvdFileInfoPool);
-            ok = DVDOpen(buf, fi);
-            if (ok == 0) {
+            sprintf(path, sArchivePathFormat, sMapFileNameByMapIdTable[mapId], sResourceFileNameTable[fileId]);
+            fileInfo = AtomicSList_Pop(gDvdFileInfoPool);
+            opened = DVDOpen(path, fileInfo);
+            if (opened == 0) {
                 return 0;
             } else {
-                MLDF_SP_SIZE_INIT(x) = DVD_FI_LENGTH(fi);
-                MLDF_SP_PTR(x) = (uintptr_t)mmAlloc(MLDF_SP_SIZE(x), 0x7d7d7d7d, 0);
-                DCInvalidateRange((void*)MLDF_SP_PTR(x), MLDF_SP_SIZE(x));
-                loadedBuffer = (void*)MLDF_SP_PTR(x);
+                gResourceFileSizes[slot] = DVD_FI_LENGTH(fileInfo);
+                gResourceFileBuffers[slot] = mmAlloc(gResourceFileSizes[slot], 0x7d7d7d7d, 0);
+                DCInvalidateRange(gResourceFileBuffers[slot], gResourceFileSizes[slot]);
+                loadedBuffer = gResourceFileBuffers[slot];
                 if (loadedBuffer == 0) {
-                    if (MLDF_ID_RT(fileId) == -1) {
+                    if (gResourcePendingMapIds[fileId] == -1) {
                         texRestructRefs(1);
                     }
-                    DVDClose(fi);
-                    AtomicSList_Push(gDvdFileInfoPool, fi);
-                    MLDF_SP_SIZE(x) = 0;
-                    MLDF_SP_ID(x) = mapId;
+                    DVDClose(fileInfo);
+                    AtomicSList_Push(gDvdFileInfoPool, fileInfo);
+                    gResourceFileSizes[slot] = 0;
+                    gResourcePendingMapIds[slot] = mapId;
                     return 0;
                 } else {
-                    if (sync != 0) {
-                        DVDRead(fi, loadedBuffer, MLDF_SP_SIZE(x), 0);
-                        DVDClose(fi);
-                        AtomicSList_Push(gDvdFileInfoPool, fi);
+                    if (readSynchronously != 0) {
+                        DVDRead(fileInfo, loadedBuffer, gResourceFileSizes[slot], 0);
+                        DVDClose(fileInfo);
+                        AtomicSList_Push(gDvdFileInfoPool, fileInfo);
                         if (((gAssetLoadInFlightFlags & 0x40) == 0) && ((gAssetLoadInFlightFlags & 0x80) == 0)) {
-                            mergeTableFiles(MLDF_MERGE_ANIM, 0x2f, 0x49, 3000);
+                            mergeTableFiles(gResourceTableWorkspace.mergeAnim, MLDF_FILEID_ANIM_TAB_A,
+                                            MLDF_FILEID_ANIM_TAB_B, 3000);
                         }
                     } else {
-                        if (slot == 0x30) {
-                            gAssetLoadInFlightFlags = gAssetLoadInFlightFlags | 0x10;
+                        if (slot == MLDF_FILEID_ANIM_BIN_A) {
+                            gAssetLoadInFlightFlags |= 0x10;
                         } else {
-                            gAssetLoadInFlightFlags = gAssetLoadInFlightFlags | 0x20;
+                            gAssetLoadInFlightFlags |= 0x20;
                         }
-                        MLDF_FINFO4(x) = fi;
-                        DVDReadAsyncPrio(fi, loadedBuffer, MLDF_SP_SIZE(x), 0, animReadCb, 2);
+                        gResourceTableWorkspace.fileInfo[slot] = fileInfo;
+                        DVDReadAsyncPrio(fileInfo, loadedBuffer, gResourceFileSizes[slot], 0, animReadCb, 2);
                     }
-                    MLDF_OWNER_RT(slot) = mapId;
-                    return (void*)MLDF_SP_PTR(x);
+                    gObjMapBlockInfo[slot] = mapId;
+                    return gResourceFileBuffers[slot];
                 }
             }
         }
         break;
-    case 0x2f:
-    case 0x49:
-        result = MLDF_PTR(0x2f);
-        if ((result != 0) && (MLDF_OWNER(0x2f) == mapId)) {
+    case MLDF_FILEID_ANIM_TAB_A:
+    case MLDF_FILEID_ANIM_TAB_B:
+        result = gResourceFileBuffers[MLDF_FILEID_ANIM_TAB_A];
+        if ((result != 0) && (gObjMapBlockInfo[MLDF_FILEID_ANIM_TAB_A] == mapId)) {
             return result;
         }
-        result = MLDF_PTR(0x49);
-        if ((result != 0) && (MLDF_OWNER(0x49) == mapId)) {
+        result = gResourceFileBuffers[MLDF_FILEID_ANIM_TAB_B];
+        if ((result != 0) && (gObjMapBlockInfo[MLDF_FILEID_ANIM_TAB_B] == mapId)) {
             return result;
         }
         {
             int slot;
-            DVDFileInfo* fi;
-            int ok;
+            DVDFileInfo* fileInfo;
+            int opened;
 
-            if (MLDF_OWNER(0x2f) == -1) {
-                slot = 0x2f;
-            } else if (MLDF_OWNER(0x49) == -1) {
-                slot = 0x49;
+            if (gObjMapBlockInfo[MLDF_FILEID_ANIM_TAB_A] == -1) {
+                slot = MLDF_FILEID_ANIM_TAB_A;
+            } else if (gObjMapBlockInfo[MLDF_FILEID_ANIM_TAB_B] == -1) {
+                slot = MLDF_FILEID_ANIM_TAB_B;
             } else {
                 return 0;
             }
-            if (MLDF_SP_PTR(x) != 0) {
-                mm_free((void*)MLDF_SP_PTR(x));
-                MLDF_SP_PTR(x) = 0;
+            if (gResourceFileBuffers[slot] != 0) {
+                mm_free(gResourceFileBuffers[slot]);
+                gResourceFileBuffers[slot] = 0;
             }
-            sprintf(buf, sArchivePathFormat, MLDF_MAP_NAME(mapId), MLDF_FILE_NAME(fileId));
-            fi = AtomicSList_Pop(gDvdFileInfoPool);
-            ok = DVDOpen(buf, fi);
-            if (ok == 0) {
+            sprintf(path, sArchivePathFormat, sMapFileNameByMapIdTable[mapId], sResourceFileNameTable[fileId]);
+            fileInfo = AtomicSList_Pop(gDvdFileInfoPool);
+            opened = DVDOpen(path, fileInfo);
+            if (opened == 0) {
                 return 0;
             } else {
-                MLDF_SP_SIZE_INIT(x) = DVD_FI_LENGTH(fi);
-                MLDF_SP_PTR(x) = (uintptr_t)mmAlloc(MLDF_SP_SIZE(x), 0x7d7d7d7d, 0);
-                DCInvalidateRange((void*)MLDF_SP_PTR(x), MLDF_SP_SIZE(x));
-                if (sync != 0) {
-                    DVDRead(fi, (void*)MLDF_SP_PTR(x), MLDF_SP_SIZE(x), 0);
-                    swapLoadedTabRead(fi);
-                    DVDClose(fi);
-                    AtomicSList_Push(gDvdFileInfoPool, fi);
+                gResourceFileSizes[slot] = DVD_FI_LENGTH(fileInfo);
+                gResourceFileBuffers[slot] = mmAlloc(gResourceFileSizes[slot], 0x7d7d7d7d, 0);
+                DCInvalidateRange(gResourceFileBuffers[slot], gResourceFileSizes[slot]);
+                if (readSynchronously != 0) {
+                    DVDRead(fileInfo, gResourceFileBuffers[slot], gResourceFileSizes[slot], 0);
+                    swapLoadedTabRead(fileInfo);
+                    DVDClose(fileInfo);
+                    AtomicSList_Push(gDvdFileInfoPool, fileInfo);
                     if (((gAssetLoadInFlightFlags & 0x40) == 0) && ((gAssetLoadInFlightFlags & 0x80) == 0)) {
-                        mergeTableFiles(MLDF_MERGE_ANIM, 0x2f, 0x49, 3000);
+                        mergeTableFiles(gResourceTableWorkspace.mergeAnim, MLDF_FILEID_ANIM_TAB_A,
+                                        MLDF_FILEID_ANIM_TAB_B, 3000);
                     }
                 } else {
-                    if (slot == 0x2f) {
-                        gAssetLoadInFlightFlags = gAssetLoadInFlightFlags | 0x40;
+                    if (slot == MLDF_FILEID_ANIM_TAB_A) {
+                        gAssetLoadInFlightFlags |= 0x40;
                     } else {
-                        gAssetLoadInFlightFlags = gAssetLoadInFlightFlags | 0x80;
+                        gAssetLoadInFlightFlags |= 0x80;
                     }
-                    MLDF_FINFO4(x) = fi;
-                    DVDReadAsyncPrio(fi, (void*)MLDF_SP_PTR(x), MLDF_SP_SIZE(x), 0, animTabReadCb, 2);
+                    gResourceTableWorkspace.fileInfo[slot] = fileInfo;
+                    DVDReadAsyncPrio(fileInfo, gResourceFileBuffers[slot], gResourceFileSizes[slot], 0, animTabReadCb,
+                                     2);
                 }
-                MLDF_OWNER_RT(slot) = mapId;
-                return (void*)MLDF_SP_PTR(x);
+                gObjMapBlockInfo[slot] = mapId;
+                return gResourceFileBuffers[slot];
             }
         }
         break;
-    case 0x23:
-    case 0x4d:
-        result = MLDF_PTR(0x23);
-        if ((result != 0) && (MLDF_OWNER(0x23) == mapId)) {
+    case MLDF_FILEID_TEX0_BIN_A:
+    case MLDF_FILEID_TEX0_BIN_B:
+        result = gResourceFileBuffers[MLDF_FILEID_TEX0_BIN_A];
+        if ((result != 0) && (gObjMapBlockInfo[MLDF_FILEID_TEX0_BIN_A] == mapId)) {
             return result;
         }
-        result = MLDF_PTR(0x4d);
-        if ((result != 0) && (MLDF_OWNER(0x4d) == mapId)) {
+        result = gResourceFileBuffers[MLDF_FILEID_TEX0_BIN_B];
+        if ((result != 0) && (gObjMapBlockInfo[MLDF_FILEID_TEX0_BIN_B] == mapId)) {
             return result;
         }
         {
             int slot;
-            DVDFileInfo* fi;
-            int ok;
+            DVDFileInfo* fileInfo;
+            int opened;
 
-            if (MLDF_ID(0x23) == mapId) {
-                slot = 0x23;
-                MLDF_ID(0x23) = -1;
-            } else if (MLDF_ID(0x4d) == mapId) {
-                slot = 0x4d;
-                MLDF_ID(0x4d) = -1;
-            } else if (MLDF_OWNER(0x23) == -1) {
-                slot = 0x23;
-            } else if (MLDF_OWNER(0x4d) == -1) {
-                slot = 0x4d;
+            if (gResourcePendingMapIds[MLDF_FILEID_TEX0_BIN_A] == mapId) {
+                slot = MLDF_FILEID_TEX0_BIN_A;
+                gResourcePendingMapIds[MLDF_FILEID_TEX0_BIN_A] = -1;
+            } else if (gResourcePendingMapIds[MLDF_FILEID_TEX0_BIN_B] == mapId) {
+                slot = MLDF_FILEID_TEX0_BIN_B;
+                gResourcePendingMapIds[MLDF_FILEID_TEX0_BIN_B] = -1;
+            } else if (gObjMapBlockInfo[MLDF_FILEID_TEX0_BIN_A] == -1) {
+                slot = MLDF_FILEID_TEX0_BIN_A;
+            } else if (gObjMapBlockInfo[MLDF_FILEID_TEX0_BIN_B] == -1) {
+                slot = MLDF_FILEID_TEX0_BIN_B;
             } else {
                 return 0;
             }
-            if (MLDF_SP_PTR(x) != 0) {
-                mm_free((void*)MLDF_SP_PTR(x));
-                MLDF_SP_PTR(x) = 0;
+            if (gResourceFileBuffers[slot] != 0) {
+                mm_free(gResourceFileBuffers[slot]);
+                gResourceFileBuffers[slot] = 0;
             }
-            sprintf(buf, sArchivePathFormat, MLDF_MAP_NAME(mapId), MLDF_FILE_NAME(fileId));
-            fi = AtomicSList_Pop(gDvdFileInfoPool);
-            ok = DVDOpen(buf, fi);
-            if (ok == 0) {
+            sprintf(path, sArchivePathFormat, sMapFileNameByMapIdTable[mapId], sResourceFileNameTable[fileId]);
+            fileInfo = AtomicSList_Pop(gDvdFileInfoPool);
+            opened = DVDOpen(path, fileInfo);
+            if (opened == 0) {
                 return 0;
             } else {
-                MLDF_SP_SIZE_INIT(x) = DVD_FI_LENGTH(fi);
-                MLDF_SP_PTR(x) = (uintptr_t)mmAlloc(MLDF_SP_SIZE(x) + 0x20, 0x7d7d7d7d, 0);
-                DCInvalidateRange((void*)MLDF_SP_PTR(x), MLDF_SP_SIZE(x));
-                loadedBuffer = (void*)MLDF_SP_PTR(x);
+                gResourceFileSizes[slot] = DVD_FI_LENGTH(fileInfo);
+                gResourceFileBuffers[slot] = mmAlloc(gResourceFileSizes[slot] + 0x20, 0x7d7d7d7d, 0);
+                DCInvalidateRange(gResourceFileBuffers[slot], gResourceFileSizes[slot]);
+                loadedBuffer = gResourceFileBuffers[slot];
                 if (loadedBuffer == 0) {
-                    if (MLDF_ID_RT(fileId) == -1) {
+                    if (gResourcePendingMapIds[fileId] == -1) {
                         texRestructRefs(1);
                     }
-                    DVDClose(fi);
-                    AtomicSList_Push(gDvdFileInfoPool, fi);
-                    MLDF_SP_SIZE(x) = 0;
-                    MLDF_SP_ID(x) = mapId;
+                    DVDClose(fileInfo);
+                    AtomicSList_Push(gDvdFileInfoPool, fileInfo);
+                    gResourceFileSizes[slot] = 0;
+                    gResourcePendingMapIds[slot] = mapId;
                     return 0;
                 } else {
-                    if (sync != 0) {
-                        DVDRead(fi, loadedBuffer, MLDF_SP_SIZE(x), 0);
-                        DVDClose(fi);
-                        AtomicSList_Push(gDvdFileInfoPool, fi);
+                    if (readSynchronously != 0) {
+                        DVDRead(fileInfo, loadedBuffer, gResourceFileSizes[slot], 0);
+                        DVDClose(fileInfo);
+                        AtomicSList_Push(gDvdFileInfoPool, fileInfo);
                         if (((gAssetLoadInFlightFlags & 0x400) == 0) && ((gAssetLoadInFlightFlags & 0x800) == 0)) {
-                            mergeTableFiles(MLDF_MERGE_TEX0, 0x24, 0x4e, 0x1000);
+                            mergeTableFiles(gResourceTableWorkspace.mergeTex0, MLDF_FILEID_TEX0_TAB_A,
+                                            MLDF_FILEID_TEX0_TAB_B, 0x1000);
                         }
                     } else {
-                        if (slot == 0x23) {
-                            gAssetLoadInFlightFlags = gAssetLoadInFlightFlags | 0x100;
+                        if (slot == MLDF_FILEID_TEX0_BIN_A) {
+                            gAssetLoadInFlightFlags |= 0x100;
                         } else {
-                            gAssetLoadInFlightFlags = gAssetLoadInFlightFlags | 0x200;
+                            gAssetLoadInFlightFlags |= 0x200;
                         }
-                        MLDF_FINFO4(x) = fi;
-                        DVDReadAsyncPrio(fi, loadedBuffer, MLDF_SP_SIZE(x), 0, tex0readCb, 2);
+                        gResourceTableWorkspace.fileInfo[slot] = fileInfo;
+                        DVDReadAsyncPrio(fileInfo, loadedBuffer, gResourceFileSizes[slot], 0, tex0readCb, 2);
                     }
-                    MLDF_OWNER_RT(slot) = mapId;
-                    return (void*)MLDF_SP_PTR(x);
+                    gObjMapBlockInfo[slot] = mapId;
+                    return gResourceFileBuffers[slot];
                 }
             }
         }
         break;
-    case 0x24:
-    case 0x4e:
-        result = MLDF_PTR(0x24);
-        if ((result != 0) && (MLDF_OWNER(0x24) == mapId)) {
+    case MLDF_FILEID_TEX0_TAB_A:
+    case MLDF_FILEID_TEX0_TAB_B:
+        result = gResourceFileBuffers[MLDF_FILEID_TEX0_TAB_A];
+        if ((result != 0) && (gObjMapBlockInfo[MLDF_FILEID_TEX0_TAB_A] == mapId)) {
             return result;
         }
-        result = MLDF_PTR(0x4e);
-        if ((result != 0) && (MLDF_OWNER(0x4e) == mapId)) {
+        result = gResourceFileBuffers[MLDF_FILEID_TEX0_TAB_B];
+        if ((result != 0) && (gObjMapBlockInfo[MLDF_FILEID_TEX0_TAB_B] == mapId)) {
             return result;
         }
         {
             int slot;
-            DVDFileInfo* fi;
-            int ok;
+            DVDFileInfo* fileInfo;
+            int opened;
 
-            if (MLDF_OWNER(0x24) == -1) {
-                slot = 0x24;
-            } else if (MLDF_OWNER(0x4e) == -1) {
-                slot = 0x4e;
+            if (gObjMapBlockInfo[MLDF_FILEID_TEX0_TAB_A] == -1) {
+                slot = MLDF_FILEID_TEX0_TAB_A;
+            } else if (gObjMapBlockInfo[MLDF_FILEID_TEX0_TAB_B] == -1) {
+                slot = MLDF_FILEID_TEX0_TAB_B;
             } else {
                 return 0;
             }
-            if (MLDF_SP_PTR(x) != 0) {
-                mm_free((void*)MLDF_SP_PTR(x));
-                MLDF_SP_PTR(x) = 0;
+            if (gResourceFileBuffers[slot] != 0) {
+                mm_free(gResourceFileBuffers[slot]);
+                gResourceFileBuffers[slot] = 0;
             }
-            sprintf(buf, sArchivePathFormat, MLDF_MAP_NAME(mapId), MLDF_FILE_NAME(fileId));
-            fi = AtomicSList_Pop(gDvdFileInfoPool);
-            ok = DVDOpen(buf, fi);
-            if (ok == 0) {
+            sprintf(path, sArchivePathFormat, sMapFileNameByMapIdTable[mapId], sResourceFileNameTable[fileId]);
+            fileInfo = AtomicSList_Pop(gDvdFileInfoPool);
+            opened = DVDOpen(path, fileInfo);
+            if (opened == 0) {
                 return 0;
             } else {
-                MLDF_SP_SIZE_INIT(x) = DVD_FI_LENGTH(fi);
-                MLDF_SP_PTR(x) = (uintptr_t)mmAlloc(MLDF_SP_SIZE(x) + 0x20, 0x7d7d7d7d, 0);
-                DCInvalidateRange((void*)MLDF_SP_PTR(x), MLDF_SP_SIZE(x));
-                if (sync != 0) {
-                    DVDRead(fi, (void*)MLDF_SP_PTR(x), MLDF_SP_SIZE(x), 0);
-                    swapLoadedTabRead(fi);
-                    DVDClose(fi);
-                    AtomicSList_Push(gDvdFileInfoPool, fi);
+                gResourceFileSizes[slot] = DVD_FI_LENGTH(fileInfo);
+                gResourceFileBuffers[slot] = mmAlloc(gResourceFileSizes[slot] + 0x20, 0x7d7d7d7d, 0);
+                DCInvalidateRange(gResourceFileBuffers[slot], gResourceFileSizes[slot]);
+                if (readSynchronously != 0) {
+                    DVDRead(fileInfo, gResourceFileBuffers[slot], gResourceFileSizes[slot], 0);
+                    swapLoadedTabRead(fileInfo);
+                    DVDClose(fileInfo);
+                    AtomicSList_Push(gDvdFileInfoPool, fileInfo);
                     if (((gAssetLoadInFlightFlags & 0x400) == 0) && ((gAssetLoadInFlightFlags & 0x800) == 0)) {
-                        mergeTableFiles(MLDF_MERGE_TEX0, 0x24, 0x4e, 0x1000);
+                        mergeTableFiles(gResourceTableWorkspace.mergeTex0, MLDF_FILEID_TEX0_TAB_A,
+                                        MLDF_FILEID_TEX0_TAB_B, 0x1000);
                     }
                 } else {
-                    if (slot == 0x24) {
-                        gAssetLoadInFlightFlags = gAssetLoadInFlightFlags | 0x400;
-                        MLDF_FINFO4(x) = fi;
-                        DVDReadAsyncPrio(fi, (void*)MLDF_SP_PTR(x), MLDF_SP_SIZE(x), 0, tex0tab1readCb, 2);
+                    if (slot == MLDF_FILEID_TEX0_TAB_A) {
+                        gAssetLoadInFlightFlags |= 0x400;
+                        gResourceTableWorkspace.fileInfo[slot] = fileInfo;
+                        DVDReadAsyncPrio(fileInfo, gResourceFileBuffers[slot], gResourceFileSizes[slot], 0,
+                                         tex0tab1readCb, 2);
                     } else {
-                        gAssetLoadInFlightFlags = gAssetLoadInFlightFlags | 0x800;
-                        MLDF_FINFO4(x) = fi;
-                        DVDReadAsyncPrio(fi, (void*)MLDF_SP_PTR(x), MLDF_SP_SIZE(x), 0, tex0tab2readCb, 2);
+                        gAssetLoadInFlightFlags |= 0x800;
+                        gResourceTableWorkspace.fileInfo[slot] = fileInfo;
+                        DVDReadAsyncPrio(fileInfo, gResourceFileBuffers[slot], gResourceFileSizes[slot], 0,
+                                         tex0tab2readCb, 2);
                     }
                 }
-                MLDF_OWNER_RT(slot) = mapId;
-                return (void*)MLDF_SP_PTR(x);
+                gObjMapBlockInfo[slot] = mapId;
+                return gResourceFileBuffers[slot];
             }
         }
         break;
-    case 0x20:
-    case 0x4b:
-        result = MLDF_PTR(0x20);
-        if ((result != 0) && (MLDF_OWNER(0x20) == mapId)) {
+    case MLDF_FILEID_TEX1_BIN_A:
+    case MLDF_FILEID_TEX1_BIN_B:
+        result = gResourceFileBuffers[MLDF_FILEID_TEX1_BIN_A];
+        if ((result != 0) && (gObjMapBlockInfo[MLDF_FILEID_TEX1_BIN_A] == mapId)) {
             return result;
         }
-        result = MLDF_PTR(0x4b);
-        if ((result != 0) && (MLDF_OWNER(0x4b) == mapId)) {
+        result = gResourceFileBuffers[MLDF_FILEID_TEX1_BIN_B];
+        if ((result != 0) && (gObjMapBlockInfo[MLDF_FILEID_TEX1_BIN_B] == mapId)) {
             return result;
         }
         {
-            DVDFileInfo* fi;
+            DVDFileInfo* fileInfo;
 
-            if (MLDF_ID(0x20) == mapId) {
-                slot = 0x20;
-                MLDF_ID(0x20) = -1;
-            } else if (MLDF_ID(0x4b) == mapId) {
-                slot = 0x4b;
-                MLDF_ID(0x4b) = -1;
-            } else if (MLDF_OWNER(0x20) == -1) {
-                slot = 0x20;
-            } else if (MLDF_OWNER(0x4b) == -1) {
-                slot = 0x4b;
+            if (gResourcePendingMapIds[MLDF_FILEID_TEX1_BIN_A] == mapId) {
+                slot = MLDF_FILEID_TEX1_BIN_A;
+                gResourcePendingMapIds[MLDF_FILEID_TEX1_BIN_A] = -1;
+            } else if (gResourcePendingMapIds[MLDF_FILEID_TEX1_BIN_B] == mapId) {
+                slot = MLDF_FILEID_TEX1_BIN_B;
+                gResourcePendingMapIds[MLDF_FILEID_TEX1_BIN_B] = -1;
+            } else if (gObjMapBlockInfo[MLDF_FILEID_TEX1_BIN_A] == -1) {
+                slot = MLDF_FILEID_TEX1_BIN_A;
+            } else if (gObjMapBlockInfo[MLDF_FILEID_TEX1_BIN_B] == -1) {
+                slot = MLDF_FILEID_TEX1_BIN_B;
             } else {
                 return 0;
             }
-            if (MLDF_SP_PTR(x) != 0) {
-                mm_free((void*)MLDF_SP_PTR(x));
-                MLDF_SP_PTR(x) = 0;
+            if (gResourceFileBuffers[slot] != 0) {
+                mm_free(gResourceFileBuffers[slot]);
+                gResourceFileBuffers[slot] = 0;
             }
-            sprintf(buf, sArchivePathFormat, MLDF_MAP_NAME(mapId), MLDF_FILE_NAME(fileId));
-            fi = AtomicSList_Pop(gDvdFileInfoPool);
-            ok = DVDOpen(buf, fi);
-            if (ok == 0) {
+            sprintf(path, sArchivePathFormat, sMapFileNameByMapIdTable[mapId], sResourceFileNameTable[fileId]);
+            fileInfo = AtomicSList_Pop(gDvdFileInfoPool);
+            opened = DVDOpen(path, fileInfo);
+            if (opened == 0) {
                 return 0;
             } else {
-                MLDF_SP_SIZE_INIT(x) = DVD_FI_LENGTH(fi);
-                MLDF_SP_PTR(x) = (uintptr_t)mmAlloc(MLDF_SP_SIZE(x) + 0x20, 0x7d7d7d7d, 0);
-                DCInvalidateRange((void*)MLDF_SP_PTR(x), MLDF_SP_SIZE(x));
-                loadedBuffer = (void*)MLDF_SP_PTR(x);
+                gResourceFileSizes[slot] = DVD_FI_LENGTH(fileInfo);
+                gResourceFileBuffers[slot] = mmAlloc(gResourceFileSizes[slot] + 0x20, 0x7d7d7d7d, 0);
+                DCInvalidateRange(gResourceFileBuffers[slot], gResourceFileSizes[slot]);
+                loadedBuffer = gResourceFileBuffers[slot];
                 if (loadedBuffer == 0) {
-                    if (MLDF_ID_RT(fileId) == -1) {
+                    if (gResourcePendingMapIds[fileId] == -1) {
                         texRestructRefs(1);
                     }
-                    DVDClose(fi);
-                    AtomicSList_Push(gDvdFileInfoPool, fi);
-                    MLDF_SP_SIZE(x) = 0;
-                    MLDF_SP_ID(x) = mapId;
+                    DVDClose(fileInfo);
+                    AtomicSList_Push(gDvdFileInfoPool, fileInfo);
+                    gResourceFileSizes[slot] = 0;
+                    gResourcePendingMapIds[slot] = mapId;
                     return 0;
                 } else {
-                    if (sync != 0) {
-                        DVDRead(fi, loadedBuffer, MLDF_SP_SIZE(x), 0);
-                        DVDClose(fi);
-                        AtomicSList_Push(gDvdFileInfoPool, fi);
+                    if (readSynchronously != 0) {
+                        DVDRead(fileInfo, loadedBuffer, gResourceFileSizes[slot], 0);
+                        DVDClose(fileInfo);
+                        AtomicSList_Push(gDvdFileInfoPool, fileInfo);
                         if (((gAssetLoadInFlightFlags & 0x4000) == 0) && ((gAssetLoadInFlightFlags & 0x8000) == 0)) {
-                            mergeTableFiles(MLDF_MERGE_TEX1, 0x21, 0x4c, 0x1000);
+                            mergeTableFiles(gResourceTableWorkspace.mergeTex1, MLDF_FILEID_TEX1_TAB_A,
+                                            MLDF_FILEID_TEX1_TAB_B, 0x1000);
                         }
                     } else {
-                        if (slot == 0x20) {
-                            gAssetLoadInFlightFlags = gAssetLoadInFlightFlags | 0x1000;
+                        if (slot == MLDF_FILEID_TEX1_BIN_A) {
+                            gAssetLoadInFlightFlags |= 0x1000;
                         } else {
-                            gAssetLoadInFlightFlags = gAssetLoadInFlightFlags | 0x2000;
+                            gAssetLoadInFlightFlags |= 0x2000;
                         }
-                        MLDF_FINFO4(x) = fi;
-                        DVDReadAsyncPrio(fi, loadedBuffer, MLDF_SP_SIZE(x), 0, tex1ReadCb, 2);
+                        gResourceTableWorkspace.fileInfo[slot] = fileInfo;
+                        DVDReadAsyncPrio(fileInfo, loadedBuffer, gResourceFileSizes[slot], 0, tex1ReadCb, 2);
                     }
-                    MLDF_OWNER_RT(slot) = mapId;
-                    return (void*)MLDF_SP_PTR(x);
+                    gObjMapBlockInfo[slot] = mapId;
+                    return gResourceFileBuffers[slot];
                 }
             }
         }
         break;
-    case 0x21:
-    case 0x4c:
-        result = MLDF_PTR(0x21);
-        if ((result != 0) && (MLDF_OWNER(0x21) == mapId)) {
+    case MLDF_FILEID_TEX1_TAB_A:
+    case MLDF_FILEID_TEX1_TAB_B:
+        result = gResourceFileBuffers[MLDF_FILEID_TEX1_TAB_A];
+        if ((result != 0) && (gObjMapBlockInfo[MLDF_FILEID_TEX1_TAB_A] == mapId)) {
             return result;
         }
-        result = MLDF_PTR(0x4c);
-        if ((result != 0) && (MLDF_OWNER(0x4c) == mapId)) {
+        result = gResourceFileBuffers[MLDF_FILEID_TEX1_TAB_B];
+        if ((result != 0) && (gObjMapBlockInfo[MLDF_FILEID_TEX1_TAB_B] == mapId)) {
             return result;
         }
         {
-            if (MLDF_OWNER(0x21) == -1) {
-                slot = 0x21;
-            } else if (MLDF_OWNER(0x4c) == -1) {
-                slot = 0x4c;
+            if (gObjMapBlockInfo[MLDF_FILEID_TEX1_TAB_A] == -1) {
+                slot = MLDF_FILEID_TEX1_TAB_A;
+            } else if (gObjMapBlockInfo[MLDF_FILEID_TEX1_TAB_B] == -1) {
+                slot = MLDF_FILEID_TEX1_TAB_B;
             } else {
                 return 0;
             }
-            if (MLDF_SP_PTR(x) != 0) {
-                mm_free((void*)MLDF_SP_PTR(x));
-                MLDF_SP_PTR(x) = 0;
+            if (gResourceFileBuffers[slot] != 0) {
+                mm_free(gResourceFileBuffers[slot]);
+                gResourceFileBuffers[slot] = 0;
             }
-            sprintf(buf, sArchivePathFormat, MLDF_MAP_NAME(mapId), MLDF_FILE_NAME(fileId));
-            tabFi = AtomicSList_Pop(gDvdFileInfoPool);
-            ok = DVDOpen(buf, tabFi);
-            if (ok == 0) {
+            sprintf(path, sArchivePathFormat, sMapFileNameByMapIdTable[mapId], sResourceFileNameTable[fileId]);
+            tableFileInfo = AtomicSList_Pop(gDvdFileInfoPool);
+            opened = DVDOpen(path, tableFileInfo);
+            if (opened == 0) {
                 return 0;
             } else {
-                MLDF_SP_SIZE_INIT(x) = DVD_FI_LENGTH(tabFi);
-                MLDF_SP_PTR(x) = (uintptr_t)mmAlloc(MLDF_SP_SIZE(x), 0x7d7d7d7d, 0);
-                DCInvalidateRange((void*)MLDF_SP_PTR(x), MLDF_SP_SIZE(x));
-                if (sync != 0) {
-                    DVDRead(tabFi, (void*)MLDF_SP_PTR(x), MLDF_SP_SIZE(x), 0);
-                    swapLoadedTabRead(tabFi);
-                    DVDClose(tabFi);
-                    AtomicSList_Push(gDvdFileInfoPool, tabFi);
+                gResourceFileSizes[slot] = DVD_FI_LENGTH(tableFileInfo);
+                gResourceFileBuffers[slot] = mmAlloc(gResourceFileSizes[slot], 0x7d7d7d7d, 0);
+                DCInvalidateRange(gResourceFileBuffers[slot], gResourceFileSizes[slot]);
+                if (readSynchronously != 0) {
+                    DVDRead(tableFileInfo, gResourceFileBuffers[slot], gResourceFileSizes[slot], 0);
+                    swapLoadedTabRead(tableFileInfo);
+                    DVDClose(tableFileInfo);
+                    AtomicSList_Push(gDvdFileInfoPool, tableFileInfo);
                     if (((gAssetLoadInFlightFlags & 0x4000) == 0) && ((gAssetLoadInFlightFlags & 0x8000) == 0)) {
-                        mergeTableFiles(MLDF_MERGE_TEX1, 0x21, 0x4c, 0x1000);
+                        mergeTableFiles(gResourceTableWorkspace.mergeTex1, MLDF_FILEID_TEX1_TAB_A,
+                                        MLDF_FILEID_TEX1_TAB_B, 0x1000);
                     }
                 } else {
-                    MLDF_FINFO4(x) = tabFi;
-                    if (slot == 0x21) {
-                        gAssetLoadInFlightFlags = gAssetLoadInFlightFlags | 0x4000;
-                        DVDReadAsyncPrio(tabFi, (void*)MLDF_SP_PTR(x), MLDF_SP_SIZE(x), 0, tex1tab1readCb, 2);
+                    gResourceTableWorkspace.fileInfo[slot] = tableFileInfo;
+                    if (slot == MLDF_FILEID_TEX1_TAB_A) {
+                        gAssetLoadInFlightFlags |= 0x4000;
+                        DVDReadAsyncPrio(tableFileInfo, gResourceFileBuffers[slot], gResourceFileSizes[slot], 0,
+                                         tex1tab1readCb, 2);
                     } else {
-                        gAssetLoadInFlightFlags = gAssetLoadInFlightFlags | 0x8000;
-                        DVDReadAsyncPrio(tabFi, (void*)MLDF_SP_PTR(x), MLDF_SP_SIZE(x), 0, tex1tab2readCb, 2);
+                        gAssetLoadInFlightFlags |= 0x8000;
+                        DVDReadAsyncPrio(tableFileInfo, gResourceFileBuffers[slot], gResourceFileSizes[slot], 0,
+                                         tex1tab2readCb, 2);
                     }
                 }
-                MLDF_OWNER_RT(slot) = mapId;
-                return (void*)MLDF_SP_PTR(x);
+                gObjMapBlockInfo[slot] = mapId;
+                return gResourceFileBuffers[slot];
             }
         }
         break;
@@ -2651,847 +2963,865 @@ void* mapLoadDataFile(int mapId, int fileId) {
     return result;
 }
 
-/* The decompression path below manipulates loaded-buffer addresses as
-   integers, while mapLoadDataFile itself treats them as pointers. */
-#undef MLDF_PTR
-#define MLDF_PTR(s) (gResourceFileBuffers[s])
-
 char sAssetHaltFormat[] = "HALT\t%s\n";
 char sRomlistZlbPathFormat[] = "%s.romlist.zlb";
 
 void* loadAndDecompressDataFile(int fileId, void* destBuf, int offsetFlags, u32 length, int* sizeOut, int entryIndex,
                                 u32 flagBits) {
-    uintptr_t tab0 = 0; /* TAB ptr of the primary slot of the pair, 0 = not ready */
-    uintptr_t tab1 = 0; /* TAB ptr of the alternate slot of the pair */
-    u8 frame = 0;       /* run a full frame per wait iteration once dvd error UI is up */
-    /* Slot-select scratch; case 0x2b reuses it for a flags snapshot and cases 0x51/0x4f for a TAB ptr. */
-    uintptr_t slotScratch;
-    int entryOff;
-    int flags;
-    int intr;
-    int i;
-    int prev;
-    uintptr_t slotPtrAddr; /* payload address for the packed-resource size probes */
-    uintptr_t fileBuf;
+    size_t tableScratch = 0; /* Primary TAB address, reused as a TEXPRE search index. */
+    int* tableB = NULL;
+    u8 runWaitFrame = 0; /* Run a full frame while the DVD error UI is active. */
+    /* Selection scratch, also used for the MODELS flags snapshot and PREANIM table address. */
+    size_t selectionScratch;
+    int entryOffset;
+    int loadFlags;
+    int interruptState;
+    int workIndex; /* Texture load-state snapshot, then table scan index. */
+    int currentIndex;
+    size_t resourceCursor; /* Biased slot address, reused as the payload address during size probes. */
+    u8* entry;
     u32 alignedSize;
-    int tmp;
-    u32 decompSize;
-    int entryByteOff;
-    uintptr_t qptr; /* MLDF_QPTR from the guard, reused for the first use of each branch */
-    DVDFileInfo buf;
+    int isPacked;
+    u32 unpackedSize;
+    int entryByteOffset;
+    u8* residentArchive; /* Cached guard result; later uses reload the selected slot. */
+    DVDFileInfo fileInfo;
 
     switch (fileId) {
-    case 0xd:
+    case MLDF_FILEID_ANIMCURV_BIN_A:
         /* This file family does not use the caller's entry index. Reuse its
            local for one protected snapshot: both the BIN and TAB reads for a
            slot must finish before its merged table pointer is usable. */
-        intr = OSDisableInterrupts();
+        interruptState = OSDisableInterrupts();
         entryIndex = gAssetLoadInFlightFlags;
-        OSRestoreInterrupts(intr);
+        OSRestoreInterrupts(interruptState);
         if ((entryIndex & 0x20000000) == 0 && (entryIndex & 0x10000000) == 0) {
-            tab0 = MLDF_PTR(0xe);
+            tableScratch = (size_t)gResourceFileBuffers[MLDF_FILEID_ANIMCURV_TAB_A];
         }
         if ((entryIndex & 0x80000000) == 0 && (entryIndex & 0x40000000) == 0) {
-            tab1 = MLDF_PTR(0x56);
+            tableB = gResourceFileBuffers[MLDF_FILEID_ANIMCURV_TAB_B];
         }
-        slotScratch = offsetFlags & 0x80000000;
-        if (slotScratch != 0 && tab0 == 0) {
-            while (intr = OSDisableInterrupts(), entryIndex = gAssetLoadInFlightFlags, OSRestoreInterrupts(intr),
-                   entryIndex != 0) {
+        selectionScratch = offsetFlags & 0x80000000;
+        if (selectionScratch != 0 && tableScratch == 0) {
+            while (interruptState = OSDisableInterrupts(), entryIndex = gAssetLoadInFlightFlags,
+                   OSRestoreInterrupts(interruptState), entryIndex != 0) {
                 if ((entryIndex & 0x20000000) == 0 && (entryIndex & 0x10000000) == 0) {
-                    tab0 = *(u32*)((char*)&gResourceFileBuffers[0] + 0x80000000);
+                    /* Retail wait-path bug: the request bit becomes a byte displacement. */
+                    tableScratch = (size_t)*(void**)((size_t)gResourceFileBuffers + 0x80000000u);
                     break;
                 }
                 padUpdate();
                 checkReset();
-                if (frame != 0) {
+                if (runWaitFrame != 0) {
                     waitNextFrame();
                 }
                 loadDataFiles(0);
                 dvdCheckError();
-                if (frame != 0) {
+                if (runWaitFrame != 0) {
                     mmFreeTick(0);
                     gameTextRun();
                     GXFlush_(1, 0);
                 }
                 if (gDvdErrorPauseActive != 0) {
-                    frame = 1;
+                    runWaitFrame = 1;
                 }
             }
-        } else if ((offsetFlags & 0x20000000) != 0 && tab1 == 0) {
-            while (intr = OSDisableInterrupts(), entryIndex = gAssetLoadInFlightFlags, OSRestoreInterrupts(intr),
-                   entryIndex != 0) {
+        } else if ((offsetFlags & 0x20000000) != 0 && tableB == 0) {
+            while (interruptState = OSDisableInterrupts(), entryIndex = gAssetLoadInFlightFlags,
+                   OSRestoreInterrupts(interruptState), entryIndex != 0) {
                 if ((entryIndex & 0x80000000) == 0 && (entryIndex & 0x40000000) == 0) {
-                    tab1 = MLDF_PTR(0);
+                    /* Retail reloads AUDIO_TAB here, not ANIMCURV_TAB_B. */
+                    tableB = gResourceFileBuffers[MLDF_FILEID_AUDIO_TAB];
                     break;
                 }
                 padUpdate();
                 checkReset();
-                if (frame != 0) {
+                if (runWaitFrame != 0) {
                     waitNextFrame();
                 }
                 loadDataFiles(0);
                 dvdCheckError();
-                if (frame != 0) {
+                if (runWaitFrame != 0) {
                     mmFreeTick(0);
                     gameTextRun();
                     GXFlush_(1, 0);
                 }
                 if (gDvdErrorPauseActive != 0) {
-                    frame = 1;
+                    runWaitFrame = 1;
                 }
             }
         }
-        if ((offsetFlags & 0x20000000) != 0 && tab1 != 0) {
-            fileId = 0x55;
-        } else if (slotScratch != 0 && tab0 != 0) {
-            fileId = 0xd;
-        } else if (tab0 != 0) {
-            fileId = 0xd;
-        } else if (tab1 != 0) {
-            fileId = 0x55;
+        if ((offsetFlags & 0x20000000) != 0 && tableB != 0) {
+            fileId = MLDF_FILEID_ANIMCURV_BIN_B;
+        } else if (selectionScratch != 0 && tableScratch != 0) {
+            fileId = MLDF_FILEID_ANIMCURV_BIN_A;
+        } else if (tableScratch != 0) {
+            fileId = MLDF_FILEID_ANIMCURV_BIN_A;
+        } else if (tableB != 0) {
+            fileId = MLDF_FILEID_ANIMCURV_BIN_B;
         }
-        offsetFlags = offsetFlags & 0xfffffff;
+        offsetFlags &= 0xfffffff;
         break;
-    case 0x1b:
-        intr = OSDisableInterrupts();
+    case MLDF_FILEID_VOXMAP_BIN_A:
+        interruptState = OSDisableInterrupts();
         entryIndex = gAssetLoadInFlightFlags;
-        OSRestoreInterrupts(intr);
+        OSRestoreInterrupts(interruptState);
         if ((entryIndex & 0x2000000) == 0 && (entryIndex & 0x1000000) == 0) {
-            tab0 = MLDF_PTR(0x1a);
+            tableScratch = (size_t)gResourceFileBuffers[MLDF_FILEID_VOXMAP_TAB_A];
         }
         if ((entryIndex & 0x8000000) == 0 && (entryIndex & 0x4000000) == 0) {
-            tab1 = MLDF_PTR(0x53);
+            tableB = gResourceFileBuffers[MLDF_FILEID_VOXMAP_TAB_B];
         }
-        slotScratch = offsetFlags & 0x80000000;
-        if (slotScratch != 0 && tab0 == 0) {
-            while (intr = OSDisableInterrupts(), entryIndex = gAssetLoadInFlightFlags, OSRestoreInterrupts(intr),
-                   entryIndex != 0) {
+        selectionScratch = offsetFlags & 0x80000000;
+        if (selectionScratch != 0 && tableScratch == 0) {
+            while (interruptState = OSDisableInterrupts(), entryIndex = gAssetLoadInFlightFlags,
+                   OSRestoreInterrupts(interruptState), entryIndex != 0) {
                 if ((entryIndex & 0x2000000) == 0 && (entryIndex & 0x1000000) == 0) {
-                    tab0 = MLDF_PTR(0x1a);
+                    tableScratch = (size_t)gResourceFileBuffers[MLDF_FILEID_VOXMAP_TAB_A];
                     break;
                 }
                 padUpdate();
                 checkReset();
-                if (frame != 0) {
+                if (runWaitFrame != 0) {
                     waitNextFrame();
                 }
                 loadDataFiles(0);
                 dvdCheckError();
-                if (frame != 0) {
+                if (runWaitFrame != 0) {
                     mmFreeTick(0);
                     gameTextRun();
                     GXFlush_(1, 0);
                 }
                 if (gDvdErrorPauseActive != 0) {
-                    frame = 1;
+                    runWaitFrame = 1;
                 }
             }
-        } else if ((offsetFlags & 0x20000000) != 0 && tab1 == 0) {
-            while (intr = OSDisableInterrupts(), entryIndex = gAssetLoadInFlightFlags, OSRestoreInterrupts(intr),
-                   entryIndex != 0) {
+        } else if ((offsetFlags & 0x20000000) != 0 && tableB == 0) {
+            while (interruptState = OSDisableInterrupts(), entryIndex = gAssetLoadInFlightFlags,
+                   OSRestoreInterrupts(interruptState), entryIndex != 0) {
                 if ((entryIndex & 0x8000000) == 0 && (entryIndex & 0x4000000) == 0) {
-                    tab1 = MLDF_PTR(0x53);
+                    tableB = gResourceFileBuffers[MLDF_FILEID_VOXMAP_TAB_B];
                     break;
                 }
                 padUpdate();
                 checkReset();
-                if (frame != 0) {
+                if (runWaitFrame != 0) {
                     waitNextFrame();
                 }
                 loadDataFiles(0);
                 dvdCheckError();
-                if (frame != 0) {
+                if (runWaitFrame != 0) {
                     mmFreeTick(0);
                     gameTextRun();
                     GXFlush_(1, 0);
                 }
                 if (gDvdErrorPauseActive != 0) {
-                    frame = 1;
+                    runWaitFrame = 1;
                 }
             }
         }
-        if ((offsetFlags & 0x20000000) != 0 && tab1 != 0) {
-            fileId = 0x54;
-        } else if (slotScratch != 0 && tab0 != 0) {
-            fileId = 0x1b;
-        } else if (tab0 != 0) {
-            fileId = 0x1b;
-        } else if (tab1 != 0) {
-            fileId = 0x54;
+        if ((offsetFlags & 0x20000000) != 0 && tableB != 0) {
+            fileId = MLDF_FILEID_VOXMAP_BIN_B;
+        } else if (selectionScratch != 0 && tableScratch != 0) {
+            fileId = MLDF_FILEID_VOXMAP_BIN_A;
+        } else if (tableScratch != 0) {
+            fileId = MLDF_FILEID_VOXMAP_BIN_A;
+        } else if (tableB != 0) {
+            fileId = MLDF_FILEID_VOXMAP_BIN_B;
         }
-        offsetFlags = offsetFlags & 0xfffffff;
+        offsetFlags &= 0xfffffff;
         break;
-    case 0x25:
-        intr = OSDisableInterrupts();
+    case MLDF_FILEID_BLOCKS_BIN_A:
+        interruptState = OSDisableInterrupts();
         entryIndex = gAssetLoadInFlightFlags;
-        OSRestoreInterrupts(intr);
+        OSRestoreInterrupts(interruptState);
         if ((entryIndex & 0x20000) == 0 && (entryIndex & 0x10000) == 0) {
-            tab0 = MLDF_PTR(0x26);
+            tableScratch = (size_t)gResourceFileBuffers[MLDF_FILEID_BLOCKS_TAB_A];
         }
         if ((entryIndex & 0x80000) == 0 && (entryIndex & 0x40000) == 0) {
-            tab1 = MLDF_PTR(0x48);
+            tableB = gResourceFileBuffers[MLDF_FILEID_BLOCKS_TAB_B];
         }
-        if ((offsetFlags & 0x20000000) != 0 && tab1 != 0) {
-            fileId = 0x47;
-        } else if ((offsetFlags & 0x10000000) != 0 && tab0 != 0) {
-            fileId = 0x25;
-        } else if (tab0 != 0) {
-            fileId = 0x25;
-        } else if (tab1 != 0) {
-            fileId = 0x47;
+        if ((offsetFlags & 0x20000000) != 0 && tableB != 0) {
+            fileId = MLDF_FILEID_BLOCKS_BIN_B;
+        } else if ((offsetFlags & 0x10000000) != 0 && tableScratch != 0) {
+            fileId = MLDF_FILEID_BLOCKS_BIN_A;
+        } else if (tableScratch != 0) {
+            fileId = MLDF_FILEID_BLOCKS_BIN_A;
+        } else if (tableB != 0) {
+            fileId = MLDF_FILEID_BLOCKS_BIN_B;
         }
-        offsetFlags = offsetFlags & 0xfffffff;
+        offsetFlags &= 0xfffffff;
         break;
-    case 0x2b:
-        intr = OSDisableInterrupts();
-        slotScratch = gAssetLoadInFlightFlags;
-        OSRestoreInterrupts(intr);
-        if (((int)slotScratch & 4) == 0 && ((int)slotScratch & 1) == 0) {
-            tab0 = MLDF_PTR(0x2a);
+    case MLDF_FILEID_MODELS_BIN_A:
+        interruptState = OSDisableInterrupts();
+        selectionScratch = gAssetLoadInFlightFlags;
+        OSRestoreInterrupts(interruptState);
+        if (((int)selectionScratch & 4) == 0 && ((int)selectionScratch & 1) == 0) {
+            tableScratch = (size_t)gResourceFileBuffers[MLDF_FILEID_MODELS_TAB_A];
         }
-        if (((int)slotScratch & 8) == 0 && ((int)slotScratch & 2) == 0) {
-            tab1 = MLDF_PTR(0x45);
+        if (((int)selectionScratch & 8) == 0 && ((int)selectionScratch & 2) == 0) {
+            tableB = gResourceFileBuffers[MLDF_FILEID_MODELS_TAB_B];
         }
-        entryOff = offsetFlags & 0x10000000;
-        if (entryOff != 0 && tab0 == 0) {
-            while (intr = OSDisableInterrupts(), flags = gAssetLoadInFlightFlags, OSRestoreInterrupts(intr),
-                   flags != 0) {
-                if ((flags & 4) == 0 && (flags & 1) == 0) {
-                    tab0 = MLDF_PTR(0x2a);
+        entryOffset = offsetFlags & 0x10000000;
+        if (entryOffset != 0 && tableScratch == 0) {
+            while (interruptState = OSDisableInterrupts(), loadFlags = gAssetLoadInFlightFlags,
+                   OSRestoreInterrupts(interruptState), loadFlags != 0) {
+                if ((loadFlags & 4) == 0 && (loadFlags & 1) == 0) {
+                    tableScratch = (size_t)gResourceFileBuffers[MLDF_FILEID_MODELS_TAB_A];
                     break;
                 }
                 padUpdate();
                 checkReset();
-                if (frame != 0) {
+                if (runWaitFrame != 0) {
                     waitNextFrame();
                 }
                 loadDataFiles(0);
                 dvdCheckError();
-                if (frame != 0) {
+                if (runWaitFrame != 0) {
                     mmFreeTick(0);
                     gameTextRun();
                     GXFlush_(1, 0);
                 }
                 if (gDvdErrorPauseActive != 0) {
-                    frame = 1;
+                    runWaitFrame = 1;
                 }
             }
-        } else if ((offsetFlags & 0x20000000) != 0 && tab1 == 0) {
-            while (intr = OSDisableInterrupts(), flags = gAssetLoadInFlightFlags, OSRestoreInterrupts(intr),
-                   flags != 0) {
-                if ((flags & 8) == 0 && (flags & 2) == 0) {
-                    tab1 = MLDF_PTR(0x45);
+        } else if ((offsetFlags & 0x20000000) != 0 && tableB == 0) {
+            while (interruptState = OSDisableInterrupts(), loadFlags = gAssetLoadInFlightFlags,
+                   OSRestoreInterrupts(interruptState), loadFlags != 0) {
+                if ((loadFlags & 8) == 0 && (loadFlags & 2) == 0) {
+                    tableB = gResourceFileBuffers[MLDF_FILEID_MODELS_TAB_B];
                     break;
                 }
                 padUpdate();
                 checkReset();
-                if (frame != 0) {
+                if (runWaitFrame != 0) {
                     waitNextFrame();
                 }
                 loadDataFiles(0);
                 dvdCheckError();
-                if (frame != 0) {
+                if (runWaitFrame != 0) {
                     mmFreeTick(0);
                     gameTextRun();
                     GXFlush_(1, 0);
                 }
                 if (gDvdErrorPauseActive != 0) {
-                    frame = 1;
+                    runWaitFrame = 1;
                 }
             }
         }
-        if (tab1 != 0 && (offsetFlags & 0x20000000) != 0) {
-            fileId = 0x46;
+        if (tableB != 0 && (offsetFlags & 0x20000000) != 0) {
+            fileId = MLDF_FILEID_MODELS_BIN_B;
             if (sizeOut != NULL) {
-                entryOff = ((int*)tab1)[entryIndex] & 0xffffff;
-                i = 0;
-                if (entryOff == 0) {
+                entryOffset = tableB[entryIndex] & 0xffffff;
+                workIndex = 0;
+                if (entryOffset == 0) {
                     do {
-                        prev = i;
-                        i = i + 1;
-                    } while ((((int*)tab1)[prev] & 0xffffff) <= entryOff);
-                    *sizeOut = (((int*)(tab1 - 4))[i] & 0xffffff) - entryOff;
-                } else if (entryOff < (((int*)(tab1 - 4))[entryIndex] & 0xffffff)) {
-                    i = 0;
+                        currentIndex = workIndex;
+                        workIndex += 1;
+                    } while ((tableB[currentIndex] & 0xffffff) <= entryOffset);
+                    *sizeOut = (tableB[workIndex - 1] & 0xffffff) - entryOffset;
+                } else if (entryOffset < (tableB[entryIndex - 1] & 0xffffff)) {
+                    workIndex = 0;
                     do {
-                        prev = i;
-                        i = i + 1;
-                    } while (entryOff != (((int*)tab1)[prev] & 0xffffff));
+                        currentIndex = workIndex;
+                        workIndex += 1;
+                    } while (entryOffset != (tableB[currentIndex] & 0xffffff));
                     do {
-                        prev = i;
-                        i = i + 1;
-                    } while ((((int*)tab1)[prev] & 0xffffff) <= entryOff);
-                    *sizeOut = (((int*)(tab1 - 4))[i] & 0xffffff) - entryOff;
+                        currentIndex = workIndex;
+                        workIndex += 1;
+                    } while ((tableB[currentIndex] & 0xffffff) <= entryOffset);
+                    *sizeOut = (tableB[workIndex - 1] & 0xffffff) - entryOffset;
                 } else {
-                    i = entryIndex;
+                    workIndex = entryIndex;
                     do {
-                        prev = i;
-                        i = i + 1;
-                    } while ((((int*)tab1)[prev] & 0xffffff) <= entryOff);
-                    *sizeOut = (((int*)(tab1 - 4))[i] & 0xffffff) - entryOff;
+                        currentIndex = workIndex;
+                        workIndex += 1;
+                    } while ((tableB[currentIndex] & 0xffffff) <= entryOffset);
+                    *sizeOut = (tableB[workIndex - 1] & 0xffffff) - entryOffset;
                 }
             }
-        } else if (tab0 != 0 && entryOff != 0) {
-            fileId = 0x2b;
+        } else if (tableScratch != 0 && entryOffset != 0) {
+            fileId = MLDF_FILEID_MODELS_BIN_A;
             if (sizeOut != NULL) {
-                entryOff = ((int*)tab0)[entryIndex] & 0xffffff;
-                i = 0;
-                if (entryOff == 0) {
+                int* tableA = (int*)tableScratch;
+                entryOffset = tableA[entryIndex] & 0xffffff;
+                workIndex = 0;
+                if (entryOffset == 0) {
                     do {
-                        prev = i;
-                        i = i + 1;
-                    } while ((((int*)tab0)[prev] & 0xffffff) <= entryOff);
-                    *sizeOut = (((int*)(tab0 - 4))[i] & 0xffffff) - entryOff;
-                } else if (entryOff < (((int*)(tab0 - 4))[entryIndex] & 0xffffff)) {
-                    i = 0;
+                        currentIndex = workIndex;
+                        workIndex += 1;
+                    } while ((tableA[currentIndex] & 0xffffff) <= entryOffset);
+                    *sizeOut = (tableA[workIndex - 1] & 0xffffff) - entryOffset;
+                } else if (entryOffset < (tableA[entryIndex - 1] & 0xffffff)) {
+                    workIndex = 0;
                     do {
-                        prev = i;
-                        i = i + 1;
-                    } while (entryOff != (((int*)tab0)[prev] & 0xffffff));
+                        currentIndex = workIndex;
+                        workIndex += 1;
+                    } while (entryOffset != (tableA[currentIndex] & 0xffffff));
                     do {
-                        prev = i;
-                        i = i + 1;
-                    } while ((((int*)tab0)[prev] & 0xffffff) <= entryOff);
-                    *sizeOut = (((int*)(tab0 - 4))[i] & 0xffffff) - entryOff;
+                        currentIndex = workIndex;
+                        workIndex += 1;
+                    } while ((tableA[currentIndex] & 0xffffff) <= entryOffset);
+                    *sizeOut = (tableA[workIndex - 1] & 0xffffff) - entryOffset;
                 } else {
-                    i = entryIndex;
+                    workIndex = entryIndex;
                     do {
-                        prev = i;
-                        i = i + 1;
-                    } while ((((int*)tab0)[prev] & 0xffffff) <= entryOff);
-                    *sizeOut = (((int*)(tab0 - 4))[i] & 0xffffff) - entryOff;
+                        currentIndex = workIndex;
+                        workIndex += 1;
+                    } while ((tableA[currentIndex] & 0xffffff) <= entryOffset);
+                    *sizeOut = (tableA[workIndex - 1] & 0xffffff) - entryOffset;
                 }
             }
-        } else if (tab0 != 0) {
-            fileId = 0x2b;
+        } else if (tableScratch != 0) {
+            fileId = MLDF_FILEID_MODELS_BIN_A;
             if (sizeOut != NULL) {
-                entryOff = ((int*)tab0)[entryIndex] & 0xffffff;
-                i = 0;
-                if (entryOff == 0) {
+                int* tableA = (int*)tableScratch;
+                entryOffset = tableA[entryIndex] & 0xffffff;
+                workIndex = 0;
+                if (entryOffset == 0) {
                     do {
-                        prev = i;
-                        i = i + 1;
-                    } while ((((int*)tab0)[prev] & 0xffffff) <= entryOff);
-                    *sizeOut = (((int*)(tab0 - 4))[i] & 0xffffff) - entryOff;
-                } else if (entryOff < (((int*)(tab0 - 4))[entryIndex] & 0xffffff)) {
-                    i = 0;
+                        currentIndex = workIndex;
+                        workIndex += 1;
+                    } while ((tableA[currentIndex] & 0xffffff) <= entryOffset);
+                    *sizeOut = (tableA[workIndex - 1] & 0xffffff) - entryOffset;
+                } else if (entryOffset < (tableA[entryIndex - 1] & 0xffffff)) {
+                    workIndex = 0;
                     do {
-                        prev = i;
-                        i = i + 1;
-                    } while (entryOff != (((int*)tab0)[prev] & 0xffffff));
+                        currentIndex = workIndex;
+                        workIndex += 1;
+                    } while (entryOffset != (tableA[currentIndex] & 0xffffff));
                     do {
-                        prev = i;
-                        i = i + 1;
-                    } while ((((int*)tab0)[prev] & 0xffffff) <= entryOff);
-                    *sizeOut = (((int*)(tab0 - 4))[i] & 0xffffff) - entryOff;
+                        currentIndex = workIndex;
+                        workIndex += 1;
+                    } while ((tableA[currentIndex] & 0xffffff) <= entryOffset);
+                    *sizeOut = (tableA[workIndex - 1] & 0xffffff) - entryOffset;
                 } else {
-                    i = entryIndex;
+                    workIndex = entryIndex;
                     do {
-                        prev = i;
-                        i = i + 1;
-                    } while ((((int*)tab0)[prev] & 0xffffff) <= entryOff);
-                    *sizeOut = (((int*)(tab0 - 4))[i] & 0xffffff) - entryOff;
+                        currentIndex = workIndex;
+                        workIndex += 1;
+                    } while ((tableA[currentIndex] & 0xffffff) <= entryOffset);
+                    *sizeOut = (tableA[workIndex - 1] & 0xffffff) - entryOffset;
                 }
             }
-        } else if (tab1 != 0) {
-            fileId = 0x46;
+        } else if (tableB != 0) {
+            fileId = MLDF_FILEID_MODELS_BIN_B;
             if (sizeOut != NULL) {
-                entryOff = ((int*)tab1)[entryIndex] & 0xffffff;
-                i = 0;
-                if (entryOff == 0) {
+                entryOffset = tableB[entryIndex] & 0xffffff;
+                workIndex = 0;
+                if (entryOffset == 0) {
                     do {
-                        prev = i;
-                        i = i + 1;
-                    } while ((((int*)tab1)[prev] & 0xffffff) <= entryOff);
-                    *sizeOut = (((int*)(tab1 - 4))[i] & 0xffffff) - entryOff;
-                } else if (entryOff < (((int*)(tab1 - 4))[entryIndex] & 0xffffff)) {
-                    i = 0;
+                        currentIndex = workIndex;
+                        workIndex += 1;
+                    } while ((tableB[currentIndex] & 0xffffff) <= entryOffset);
+                    *sizeOut = (tableB[workIndex - 1] & 0xffffff) - entryOffset;
+                } else if (entryOffset < (tableB[entryIndex - 1] & 0xffffff)) {
+                    workIndex = 0;
                     do {
-                        prev = i;
-                        i = i + 1;
-                    } while (entryOff != (((int*)tab1)[prev] & 0xffffff));
+                        currentIndex = workIndex;
+                        workIndex += 1;
+                    } while (entryOffset != (tableB[currentIndex] & 0xffffff));
                     do {
-                        prev = i;
-                        i = i + 1;
-                    } while ((((int*)tab1)[prev] & 0xffffff) <= entryOff);
-                    *sizeOut = (((int*)(tab1 - 4))[i] & 0xffffff) - entryOff;
+                        currentIndex = workIndex;
+                        workIndex += 1;
+                    } while ((tableB[currentIndex] & 0xffffff) <= entryOffset);
+                    *sizeOut = (tableB[workIndex - 1] & 0xffffff) - entryOffset;
                 } else {
-                    i = entryIndex;
+                    workIndex = entryIndex;
                     do {
-                        prev = i;
-                        i = i + 1;
-                    } while ((((int*)tab1)[prev] & 0xffffff) <= entryOff);
-                    *sizeOut = (((int*)(tab1 - 4))[i] & 0xffffff) - entryOff;
+                        currentIndex = workIndex;
+                        workIndex += 1;
+                    } while ((tableB[currentIndex] & 0xffffff) <= entryOffset);
+                    *sizeOut = (tableB[workIndex - 1] & 0xffffff) - entryOffset;
                 }
             }
         }
-        offsetFlags = offsetFlags & 0xfffffff;
+        offsetFlags &= 0xfffffff;
         break;
-    case 0x30:
-        intr = OSDisableInterrupts();
-        flags = gAssetLoadInFlightFlags;
-        OSRestoreInterrupts(intr);
-        if ((flags & 0x40) == 0 && (flags & 0x10) == 0) {
-            tab0 = MLDF_PTR(0x2f);
+    case MLDF_FILEID_ANIM_BIN_A:
+        interruptState = OSDisableInterrupts();
+        loadFlags = gAssetLoadInFlightFlags;
+        OSRestoreInterrupts(interruptState);
+        if ((loadFlags & 0x40) == 0 && (loadFlags & 0x10) == 0) {
+            tableScratch = (size_t)gResourceFileBuffers[MLDF_FILEID_ANIM_TAB_A];
         }
-        if ((flags & 0x80) == 0 && (flags & 0x20) == 0) {
-            tab1 = MLDF_PTR(0x49);
+        if ((loadFlags & 0x80) == 0 && (loadFlags & 0x20) == 0) {
+            tableB = gResourceFileBuffers[MLDF_FILEID_ANIM_TAB_B];
         }
-        if ((offsetFlags & 0x10000000) != 0 && tab0 == 0) {
-            while (intr = OSDisableInterrupts(), flags = gAssetLoadInFlightFlags, OSRestoreInterrupts(intr),
-                   flags != 0) {
-                if ((flags & 0x40) == 0 && (flags & 0x10) == 0) {
-                    tab0 = MLDF_PTR(0x2f);
+        if ((offsetFlags & 0x10000000) != 0 && tableScratch == 0) {
+            while (interruptState = OSDisableInterrupts(), loadFlags = gAssetLoadInFlightFlags,
+                   OSRestoreInterrupts(interruptState), loadFlags != 0) {
+                if ((loadFlags & 0x40) == 0 && (loadFlags & 0x10) == 0) {
+                    tableScratch = (size_t)gResourceFileBuffers[MLDF_FILEID_ANIM_TAB_A];
                     break;
                 }
                 padUpdate();
                 checkReset();
-                if (frame != 0) {
+                if (runWaitFrame != 0) {
                     waitNextFrame();
                 }
                 loadDataFiles(0);
                 dvdCheckError();
-                if (frame != 0) {
+                if (runWaitFrame != 0) {
                     mmFreeTick(0);
                     gameTextRun();
                     GXFlush_(1, 0);
                 }
                 if (gDvdErrorPauseActive != 0) {
-                    frame = 1;
+                    runWaitFrame = 1;
                 }
             }
-        } else if ((offsetFlags & 0x20000000) != 0 && tab1 == 0) {
-            while (intr = OSDisableInterrupts(), flags = gAssetLoadInFlightFlags, OSRestoreInterrupts(intr),
-                   flags != 0) {
-                if ((flags & 0x80) == 0 && (flags & 0x20) == 0) {
-                    tab1 = MLDF_PTR(0x49);
+        } else if ((offsetFlags & 0x20000000) != 0 && tableB == 0) {
+            while (interruptState = OSDisableInterrupts(), loadFlags = gAssetLoadInFlightFlags,
+                   OSRestoreInterrupts(interruptState), loadFlags != 0) {
+                if ((loadFlags & 0x80) == 0 && (loadFlags & 0x20) == 0) {
+                    tableB = gResourceFileBuffers[MLDF_FILEID_ANIM_TAB_B];
                     break;
                 }
                 padUpdate();
                 checkReset();
-                if (frame != 0) {
+                if (runWaitFrame != 0) {
                     waitNextFrame();
                 }
                 loadDataFiles(0);
                 dvdCheckError();
-                if (frame != 0) {
+                if (runWaitFrame != 0) {
                     mmFreeTick(0);
                     gameTextRun();
                     GXFlush_(1, 0);
                 }
                 if (gDvdErrorPauseActive != 0) {
-                    frame = 1;
+                    runWaitFrame = 1;
                 }
             }
         }
         if ((offsetFlags & 0x20000000) != 0) {
-            fileId = 0x4a;
+            fileId = MLDF_FILEID_ANIM_BIN_B;
             if (sizeOut != NULL) {
-                *sizeOut = (((u32*)(tab1 + 4))[entryIndex] & 0xfffffff) - (((u32*)tab1)[entryIndex] & 0xfffffff);
+                *sizeOut = (((u32*)((u8*)tableB + sizeof(u32)))[entryIndex] & 0xfffffff) -
+                           (((u32*)tableB)[entryIndex] & 0xfffffff);
             }
         } else if ((offsetFlags & 0x10000000) != 0) {
-            fileId = 0x30;
+            fileId = MLDF_FILEID_ANIM_BIN_A;
             if (sizeOut != NULL) {
-                *sizeOut = (((u32*)(tab0 + 4))[entryIndex] & 0xfffffff) - (((u32*)tab0)[entryIndex] & 0xfffffff);
+                int* tableA = (int*)tableScratch;
+                *sizeOut = (((u32*)((u8*)tableA + sizeof(u32)))[entryIndex] & 0xfffffff) -
+                           (((u32*)tableA)[entryIndex] & 0xfffffff);
             }
-        } else if (tab0 != 0) {
-            fileId = 0x30;
+        } else if (tableScratch != 0) {
+            fileId = MLDF_FILEID_ANIM_BIN_A;
             if (sizeOut != NULL) {
-                *sizeOut = (((u32*)(tab0 + 4))[entryIndex] & 0xfffffff) - (((u32*)tab0)[entryIndex] & 0xfffffff);
+                int* tableA = (int*)tableScratch;
+                *sizeOut = (((u32*)((u8*)tableA + sizeof(u32)))[entryIndex] & 0xfffffff) -
+                           (((u32*)tableA)[entryIndex] & 0xfffffff);
             }
-        } else if (tab1 != 0) {
-            fileId = 0x4a;
+        } else if (tableB != 0) {
+            fileId = MLDF_FILEID_ANIM_BIN_B;
             if (sizeOut != NULL) {
-                *sizeOut = (((u32*)(tab1 + 4))[entryIndex] & 0xfffffff) - (((u32*)tab1)[entryIndex] & 0xfffffff);
+                *sizeOut = (((u32*)((u8*)tableB + sizeof(u32)))[entryIndex] & 0xfffffff) -
+                           (((u32*)tableB)[entryIndex] & 0xfffffff);
             }
         }
-        offsetFlags = offsetFlags & 0xfffffff;
+        offsetFlags &= 0xfffffff;
         if (((u8)flagBits & 1) != 0) {
-            qptr = MLDF_QPTR;
-            slotPtrAddr = qptr + offsetFlags;
-            tmp = ObjModel_IsPackedResource((u8*)slotPtrAddr);
-            if (tmp != 0) {
-                *sizeOut = ObjModel_GetUnpackedResourceSize((u8*)slotPtrAddr, *sizeOut);
+            residentArchive = gResourceFileBuffers[fileId];
+            resourceCursor = (size_t)(residentArchive + offsetFlags);
+            isPacked = ObjModel_IsPackedResource((u8*)resourceCursor);
+            if (isPacked != 0) {
+                *sizeOut = ObjModel_GetUnpackedResourceSize((u8*)resourceCursor, *sizeOut);
             }
         }
         break;
-    case 0x51:
-        slotScratch = MLDF_PTR(0x52);
-        if (slotScratch != 0) {
-            fileId = 0x51;
+    case MLDF_FILEID_PREANIM_BIN:
+        selectionScratch = (size_t)gResourceFileBuffers[MLDF_FILEID_PREANIM_TAB];
+        if (selectionScratch != 0) {
+            fileId = MLDF_FILEID_PREANIM_BIN;
             if (sizeOut != NULL) {
+                u32* table = (u32*)selectionScratch;
                 *sizeOut =
-                    (((u32*)(slotScratch + 4))[entryIndex] & 0xfffffff) - (((u32*)slotScratch)[entryIndex] & 0xfffffff);
+                    (((u32*)((u8*)table + sizeof(u32)))[entryIndex] & 0xfffffff) - (table[entryIndex] & 0xfffffff);
             }
         }
-        offsetFlags = offsetFlags & 0xfffffff;
+        offsetFlags &= 0xfffffff;
         if (((u8)flagBits & 1) != 0) {
-            qptr = MLDF_QPTR;
-            slotPtrAddr = qptr + offsetFlags;
-            tmp = ObjModel_IsPackedResource((u8*)slotPtrAddr);
-            if (tmp != 0) {
-                *sizeOut = ObjModel_GetUnpackedResourceSize((u8*)slotPtrAddr, *sizeOut);
+            residentArchive = gResourceFileBuffers[fileId];
+            resourceCursor = (size_t)(residentArchive + offsetFlags);
+            isPacked = ObjModel_IsPackedResource((u8*)resourceCursor);
+            if (isPacked != 0) {
+                *sizeOut = ObjModel_GetUnpackedResourceSize((u8*)resourceCursor, *sizeOut);
             }
         }
         break;
-    case 0x23:
-        intr = OSDisableInterrupts();
-        i = gAssetLoadInFlightFlags;
-        OSRestoreInterrupts(intr);
-        if ((i & 0x100) == 0 && (i & 0x100) == 0) {
-            tab0 = MLDF_PTR(0x24);
+    case MLDF_FILEID_TEX0_BIN_A:
+        interruptState = OSDisableInterrupts();
+        workIndex = gAssetLoadInFlightFlags;
+        OSRestoreInterrupts(interruptState);
+        if ((workIndex & 0x100) == 0 && (workIndex & 0x100) == 0) {
+            tableScratch = (size_t)gResourceFileBuffers[MLDF_FILEID_TEX0_TAB_A];
         }
-        if ((i & 0x800) == 0 && (i & 0x200) == 0) {
-            tab1 = MLDF_PTR(0x4e);
+        if ((workIndex & 0x800) == 0 && (workIndex & 0x200) == 0) {
+            tableB = gResourceFileBuffers[MLDF_FILEID_TEX0_TAB_B];
         }
-        if ((offsetFlags & 0x40000000) != 0 && tab0 == 0) {
-            while (intr = OSDisableInterrupts(), i = gAssetLoadInFlightFlags, OSRestoreInterrupts(intr), i != 0) {
-                if ((i & 0x100) == 0 && (i & 0x100) == 0) {
-                    tab0 = MLDF_PTR(0x24);
+        if ((offsetFlags & TEX_TAB_MAP_A) != 0 && tableScratch == 0) {
+            while (interruptState = OSDisableInterrupts(), workIndex = gAssetLoadInFlightFlags,
+                   OSRestoreInterrupts(interruptState), workIndex != 0) {
+                if ((workIndex & 0x100) == 0 && (workIndex & 0x100) == 0) {
+                    tableScratch = (size_t)gResourceFileBuffers[MLDF_FILEID_TEX0_TAB_A];
                     break;
                 }
                 padUpdate();
                 checkReset();
-                if (frame != 0) {
+                if (runWaitFrame != 0) {
                     waitNextFrame();
                 }
                 loadDataFiles(0);
                 dvdCheckError();
-                if (frame != 0) {
+                if (runWaitFrame != 0) {
                     mmFreeTick(0);
                     gameTextRun();
                     GXFlush_(1, 0);
                 }
                 if (gDvdErrorPauseActive != 0) {
-                    frame = 1;
+                    runWaitFrame = 1;
                 }
             }
-        } else if ((offsetFlags & 0x80000000) != 0 && tab1 == 0) {
-            while (intr = OSDisableInterrupts(), i = gAssetLoadInFlightFlags, OSRestoreInterrupts(intr), i != 0) {
-                if ((i & 0x800) == 0 && (i & 0x200) == 0) {
-                    tab1 = MLDF_PTR(0x4e);
+        } else if ((offsetFlags & 0x80000000) != 0 && tableB == 0) {
+            while (interruptState = OSDisableInterrupts(), workIndex = gAssetLoadInFlightFlags,
+                   OSRestoreInterrupts(interruptState), workIndex != 0) {
+                if ((workIndex & 0x800) == 0 && (workIndex & 0x200) == 0) {
+                    tableB = gResourceFileBuffers[MLDF_FILEID_TEX0_TAB_B];
                     break;
                 }
                 padUpdate();
                 checkReset();
-                if (frame != 0) {
+                if (runWaitFrame != 0) {
                     waitNextFrame();
                 }
                 loadDataFiles(0);
                 dvdCheckError();
-                if (frame != 0) {
+                if (runWaitFrame != 0) {
                     mmFreeTick(0);
                     gameTextRun();
                     GXFlush_(1, 0);
                 }
                 if (gDvdErrorPauseActive != 0) {
-                    frame = 1;
+                    runWaitFrame = 1;
                 }
             }
         }
-        if (tab1 != 0 &&
-            (entryByteOff = entryIndex << 2, (*(u32*)((u8*)MLDF_MERGE_TEX0 + entryByteOff) & 0x80000000) != 0)) {
-            fileId = 0x4d;
+        if (tableB != 0 && (entryByteOffset = entryIndex << 2,
+                            (*(u32*)((u8*)gResourceTableWorkspace.mergeTex0 + entryByteOffset) & TEX_TAB_MAP_B) != 0)) {
+            fileId = MLDF_FILEID_TEX0_BIN_B;
             if (sizeOut != NULL) {
-                offsetFlags = *(int*)((u8*)tab1 + entryByteOff) & 0xffffff;
+                offsetFlags = tableB[entryIndex] & 0xffffff;
                 if (offsetFlags == 0) {
-                    i = 0;
+                    workIndex = 0;
                     do {
-                        prev = i;
-                        i = i + 1;
-                    } while ((((int*)tab1)[prev] & 0xffffff) <= offsetFlags);
-                    *sizeOut = (((int*)(tab1 - 4))[i] & 0xffffff) - offsetFlags;
+                        currentIndex = workIndex;
+                        workIndex += 1;
+                    } while ((tableB[currentIndex] & 0xffffff) <= offsetFlags);
+                    *sizeOut = (tableB[workIndex - 1] & 0xffffff) - offsetFlags;
                 } else {
-                    i = entryIndex;
+                    workIndex = entryIndex;
                     do {
-                        prev = i;
-                        i = i + 1;
-                    } while ((((int*)tab1)[prev] & 0xffffff) <= offsetFlags);
-                    *sizeOut = (((int*)(tab1 - 4))[i] & 0xffffff) - offsetFlags;
+                        currentIndex = workIndex;
+                        workIndex += 1;
+                    } while ((tableB[currentIndex] & 0xffffff) <= offsetFlags);
+                    *sizeOut = (tableB[workIndex - 1] & 0xffffff) - offsetFlags;
                 }
             }
-        } else if (tab0 != 0 &&
-                   (entryByteOff = entryIndex << 2, (*(int*)((u8*)MLDF_MERGE_TEX0 + entryByteOff) & 0x40000000) != 0)) {
-            fileId = 0x23;
+        } else if (tableScratch != 0 &&
+                   (entryByteOffset = entryIndex << 2,
+                    (*(int*)((u8*)gResourceTableWorkspace.mergeTex0 + entryByteOffset) & TEX_TAB_MAP_A) != 0)) {
+            fileId = MLDF_FILEID_TEX0_BIN_A;
             if (sizeOut != NULL) {
-                offsetFlags = *(int*)((u8*)tab0 + entryByteOff) & 0xffffff;
+                int* tableA = (int*)tableScratch;
+                offsetFlags = tableA[entryIndex] & 0xffffff;
                 if (offsetFlags == 0) {
-                    i = 0;
+                    workIndex = 0;
                     do {
-                        prev = i;
-                        i = i + 1;
-                    } while ((((int*)tab0)[prev] & 0xffffff) <= offsetFlags);
-                    *sizeOut = (((int*)(tab0 - 4))[i] & 0xffffff) - offsetFlags;
+                        currentIndex = workIndex;
+                        workIndex += 1;
+                    } while ((tableA[currentIndex] & 0xffffff) <= offsetFlags);
+                    *sizeOut = (tableA[workIndex - 1] & 0xffffff) - offsetFlags;
                 } else {
-                    i = entryIndex;
+                    workIndex = entryIndex;
                     do {
-                        prev = i;
-                        i = i + 1;
-                    } while ((((int*)tab0)[prev] & 0xffffff) <= offsetFlags);
-                    *sizeOut = (((int*)(tab0 - 4))[i] & 0xffffff) - offsetFlags;
+                        currentIndex = workIndex;
+                        workIndex += 1;
+                    } while ((tableA[currentIndex] & 0xffffff) <= offsetFlags);
+                    *sizeOut = (tableA[workIndex - 1] & 0xffffff) - offsetFlags;
                 }
             }
-        } else if (tab1 != 0) {
-            fileId = 0x4d;
+        } else if (tableB != 0) {
+            fileId = MLDF_FILEID_TEX0_BIN_B;
             if (sizeOut != NULL) {
-                offsetFlags = ((int*)tab1)[entryIndex] & 0xffffff;
+                offsetFlags = tableB[entryIndex] & 0xffffff;
                 if (offsetFlags == 0) {
-                    i = 0;
+                    workIndex = 0;
                     do {
-                        prev = i;
-                        i = i + 1;
-                    } while ((((int*)tab1)[prev] & 0xffffff) <= offsetFlags);
-                    *sizeOut = (((int*)(tab1 - 4))[i] & 0xffffff) - offsetFlags;
+                        currentIndex = workIndex;
+                        workIndex += 1;
+                    } while ((tableB[currentIndex] & 0xffffff) <= offsetFlags);
+                    *sizeOut = (tableB[workIndex - 1] & 0xffffff) - offsetFlags;
                 } else {
-                    i = entryIndex;
+                    workIndex = entryIndex;
                     do {
-                        prev = i;
-                        i = i + 1;
-                    } while ((((int*)tab1)[prev] & 0xffffff) <= offsetFlags);
-                    *sizeOut = (((int*)(tab1 - 4))[i] & 0xffffff) - offsetFlags;
+                        currentIndex = workIndex;
+                        workIndex += 1;
+                    } while ((tableB[currentIndex] & 0xffffff) <= offsetFlags);
+                    *sizeOut = (tableB[workIndex - 1] & 0xffffff) - offsetFlags;
                 }
             }
-        } else if (tab0 != 0) {
-            fileId = 0x23;
+        } else if (tableScratch != 0) {
+            fileId = MLDF_FILEID_TEX0_BIN_A;
             if (sizeOut != NULL) {
-                offsetFlags = ((int*)tab0)[entryIndex] & 0xffffff;
+                int* tableA = (int*)tableScratch;
+                offsetFlags = tableA[entryIndex] & 0xffffff;
                 if (offsetFlags == 0) {
-                    i = 0;
+                    workIndex = 0;
                     do {
-                        prev = i;
-                        i = i + 1;
-                    } while ((((int*)tab0)[prev] & 0xffffff) <= offsetFlags);
-                    *sizeOut = (((int*)(tab0 - 4))[i] & 0xffffff) - offsetFlags;
+                        currentIndex = workIndex;
+                        workIndex += 1;
+                    } while ((tableA[currentIndex] & 0xffffff) <= offsetFlags);
+                    *sizeOut = (tableA[workIndex - 1] & 0xffffff) - offsetFlags;
                 } else {
-                    i = entryIndex;
+                    workIndex = entryIndex;
                     do {
-                        prev = i;
-                        i = i + 1;
-                    } while ((((int*)tab0)[prev] & 0xffffff) <= offsetFlags);
-                    *sizeOut = (((int*)(tab0 - 4))[i] & 0xffffff) - offsetFlags;
+                        currentIndex = workIndex;
+                        workIndex += 1;
+                    } while ((tableA[currentIndex] & 0xffffff) <= offsetFlags);
+                    *sizeOut = (tableA[workIndex - 1] & 0xffffff) - offsetFlags;
                 }
             }
         }
-        offsetFlags = offsetFlags & 0xfffffff;
+        offsetFlags &= 0xfffffff;
         break;
-    case 0x20:
-        intr = OSDisableInterrupts();
-        i = gAssetLoadInFlightFlags;
-        OSRestoreInterrupts(intr);
-        if ((i & 0x4000) == 0 && (i & 0x1000) == 0) {
-            tab0 = MLDF_PTR(0x21);
+    case MLDF_FILEID_TEX1_BIN_A:
+        interruptState = OSDisableInterrupts();
+        workIndex = gAssetLoadInFlightFlags;
+        OSRestoreInterrupts(interruptState);
+        if ((workIndex & 0x4000) == 0 && (workIndex & 0x1000) == 0) {
+            tableScratch = (size_t)gResourceFileBuffers[MLDF_FILEID_TEX1_TAB_A];
         }
-        if ((i & 0x8000) == 0 && (i & 0x2000) == 0) {
-            tab1 = MLDF_PTR(0x4c);
+        if ((workIndex & 0x8000) == 0 && (workIndex & 0x2000) == 0) {
+            tableB = gResourceFileBuffers[MLDF_FILEID_TEX1_TAB_B];
         }
-        if ((offsetFlags & 0x40000000) != 0 && tab0 == 0) {
-            while (intr = OSDisableInterrupts(), i = gAssetLoadInFlightFlags, OSRestoreInterrupts(intr), i != 0) {
-                if ((i & 0x1000) == 0 && (i & 0x1000) == 0) {
-                    tab0 = MLDF_PTR(0x21);
+        if ((offsetFlags & TEX_TAB_MAP_A) != 0 && tableScratch == 0) {
+            while (interruptState = OSDisableInterrupts(), workIndex = gAssetLoadInFlightFlags,
+                   OSRestoreInterrupts(interruptState), workIndex != 0) {
+                if ((workIndex & 0x1000) == 0 && (workIndex & 0x1000) == 0) {
+                    tableScratch = (size_t)gResourceFileBuffers[MLDF_FILEID_TEX1_TAB_A];
                     break;
                 }
                 padUpdate();
                 checkReset();
-                if (frame != 0) {
+                if (runWaitFrame != 0) {
                     waitNextFrame();
                 }
                 loadDataFiles(0);
                 dvdCheckError();
-                if (frame != 0) {
+                if (runWaitFrame != 0) {
                     mmFreeTick(0);
                     gameTextRun();
                     GXFlush_(1, 0);
                 }
                 if (gDvdErrorPauseActive != 0) {
-                    frame = 1;
+                    runWaitFrame = 1;
                 }
             }
-        } else if ((offsetFlags & 0x80000000) != 0 && tab1 == 0) {
-            while (intr = OSDisableInterrupts(), i = gAssetLoadInFlightFlags, OSRestoreInterrupts(intr), i != 0) {
-                if ((i & 0x8000) == 0 && (i & 0x2000) == 0) {
-                    tab1 = MLDF_PTR(0x4c);
+        } else if ((offsetFlags & 0x80000000) != 0 && tableB == 0) {
+            while (interruptState = OSDisableInterrupts(), workIndex = gAssetLoadInFlightFlags,
+                   OSRestoreInterrupts(interruptState), workIndex != 0) {
+                if ((workIndex & 0x8000) == 0 && (workIndex & 0x2000) == 0) {
+                    tableB = gResourceFileBuffers[MLDF_FILEID_TEX1_TAB_B];
                     break;
                 }
                 padUpdate();
                 checkReset();
-                if (frame != 0) {
+                if (runWaitFrame != 0) {
                     waitNextFrame();
                 }
                 loadDataFiles(0);
                 dvdCheckError();
-                if (frame != 0) {
+                if (runWaitFrame != 0) {
                     mmFreeTick(0);
                     gameTextRun();
                     GXFlush_(1, 0);
                 }
                 if (gDvdErrorPauseActive != 0) {
-                    frame = 1;
+                    runWaitFrame = 1;
                 }
             }
         }
-        if (tab1 != 0 &&
-            (entryByteOff = entryIndex << 2, (*(u32*)((u8*)MLDF_MERGE_TEX1 + entryByteOff) & 0x80000000) != 0)) {
-            fileId = 0x4b;
+        if (tableB != 0 && (entryByteOffset = entryIndex << 2,
+                            (*(u32*)((u8*)gResourceTableWorkspace.mergeTex1 + entryByteOffset) & TEX_TAB_MAP_B) != 0)) {
+            fileId = MLDF_FILEID_TEX1_BIN_B;
             if (sizeOut != NULL) {
-                offsetFlags = *(int*)((u8*)tab1 + entryByteOff) & 0xffffff;
+                offsetFlags = tableB[entryIndex] & 0xffffff;
                 if (offsetFlags == 0) {
-                    i = 0;
+                    workIndex = 0;
                     do {
-                        prev = i;
-                        i = i + 1;
-                    } while ((((int*)tab1)[prev] & 0xffffff) <= offsetFlags);
-                    *sizeOut = (((int*)(tab1 - 4))[i] & 0xffffff) - offsetFlags;
+                        currentIndex = workIndex;
+                        workIndex += 1;
+                    } while ((tableB[currentIndex] & 0xffffff) <= offsetFlags);
+                    *sizeOut = (tableB[workIndex - 1] & 0xffffff) - offsetFlags;
                 } else {
-                    i = entryIndex;
+                    workIndex = entryIndex;
                     do {
-                        prev = i;
-                        i = i + 1;
-                    } while ((((int*)tab1)[prev] & 0xffffff) <= offsetFlags);
-                    *sizeOut = (((int*)(tab1 - 4))[i] & 0xffffff) - offsetFlags;
+                        currentIndex = workIndex;
+                        workIndex += 1;
+                    } while ((tableB[currentIndex] & 0xffffff) <= offsetFlags);
+                    *sizeOut = (tableB[workIndex - 1] & 0xffffff) - offsetFlags;
                 }
             }
-        } else if (tab0 != 0 &&
-                   (entryByteOff = entryIndex << 2, (*(int*)((u8*)MLDF_MERGE_TEX1 + entryByteOff) & 0x40000000) != 0)) {
-            fileId = 0x20;
+        } else if (tableScratch != 0 &&
+                   (entryByteOffset = entryIndex << 2,
+                    (*(int*)((u8*)gResourceTableWorkspace.mergeTex1 + entryByteOffset) & TEX_TAB_MAP_A) != 0)) {
+            fileId = MLDF_FILEID_TEX1_BIN_A;
             if (sizeOut != NULL) {
-                offsetFlags = *(int*)((u8*)tab0 + entryByteOff) & 0xffffff;
+                int* tableA = (int*)tableScratch;
+                offsetFlags = tableA[entryIndex] & 0xffffff;
                 if (offsetFlags == 0) {
-                    i = 0;
+                    workIndex = 0;
                     do {
-                        prev = i;
-                        i = i + 1;
-                    } while ((((int*)tab0)[prev] & 0xffffff) <= offsetFlags);
-                    *sizeOut = (((int*)(tab0 - 4))[i] & 0xffffff) - offsetFlags;
+                        currentIndex = workIndex;
+                        workIndex += 1;
+                    } while ((tableA[currentIndex] & 0xffffff) <= offsetFlags);
+                    *sizeOut = (tableA[workIndex - 1] & 0xffffff) - offsetFlags;
                 } else {
-                    i = entryIndex;
+                    workIndex = entryIndex;
                     do {
-                        prev = i;
-                        i = i + 1;
-                    } while ((((int*)tab0)[prev] & 0xffffff) <= offsetFlags);
-                    *sizeOut = (((int*)(tab0 - 4))[i] & 0xffffff) - offsetFlags;
+                        currentIndex = workIndex;
+                        workIndex += 1;
+                    } while ((tableA[currentIndex] & 0xffffff) <= offsetFlags);
+                    *sizeOut = (tableA[workIndex - 1] & 0xffffff) - offsetFlags;
                 }
             }
-        } else if (tab1 != 0) {
-            fileId = 0x4b;
+        } else if (tableB != 0) {
+            fileId = MLDF_FILEID_TEX1_BIN_B;
             if (sizeOut != NULL) {
-                offsetFlags = ((int*)tab1)[entryIndex] & 0xffffff;
+                offsetFlags = tableB[entryIndex] & 0xffffff;
                 if (offsetFlags == 0) {
-                    i = 0;
+                    workIndex = 0;
                     do {
-                        prev = i;
-                        i = i + 1;
-                    } while ((((int*)tab1)[prev] & 0xffffff) <= offsetFlags);
-                    *sizeOut = (((int*)(tab1 - 4))[i] & 0xffffff) - offsetFlags;
+                        currentIndex = workIndex;
+                        workIndex += 1;
+                    } while ((tableB[currentIndex] & 0xffffff) <= offsetFlags);
+                    *sizeOut = (tableB[workIndex - 1] & 0xffffff) - offsetFlags;
                 } else {
-                    i = entryIndex;
+                    workIndex = entryIndex;
                     do {
-                        prev = i;
-                        i = i + 1;
-                    } while ((((int*)tab1)[prev] & 0xffffff) <= offsetFlags);
-                    *sizeOut = (((int*)(tab1 - 4))[i] & 0xffffff) - offsetFlags;
+                        currentIndex = workIndex;
+                        workIndex += 1;
+                    } while ((tableB[currentIndex] & 0xffffff) <= offsetFlags);
+                    *sizeOut = (tableB[workIndex - 1] & 0xffffff) - offsetFlags;
                 }
             }
-        } else if (tab0 != 0) {
-            fileId = 0x20;
+        } else if (tableScratch != 0) {
+            fileId = MLDF_FILEID_TEX1_BIN_A;
             if (sizeOut != NULL) {
-                offsetFlags = ((int*)tab0)[entryIndex] & 0xffffff;
+                int* tableA = (int*)tableScratch;
+                offsetFlags = tableA[entryIndex] & 0xffffff;
                 if (offsetFlags == 0) {
-                    i = 0;
+                    workIndex = 0;
                     do {
-                        prev = i;
-                        i = i + 1;
-                    } while ((((int*)tab0)[prev] & 0xffffff) <= offsetFlags);
-                    *sizeOut = (((int*)(tab0 - 4))[i] & 0xffffff) - offsetFlags;
+                        currentIndex = workIndex;
+                        workIndex += 1;
+                    } while ((tableA[currentIndex] & 0xffffff) <= offsetFlags);
+                    *sizeOut = (tableA[workIndex - 1] & 0xffffff) - offsetFlags;
                 } else {
-                    i = entryIndex;
+                    workIndex = entryIndex;
                     do {
-                        prev = i;
-                        i = i + 1;
-                    } while ((((int*)tab0)[prev] & 0xffffff) <= offsetFlags);
-                    *sizeOut = (((int*)(tab0 - 4))[i] & 0xffffff) - offsetFlags;
+                        currentIndex = workIndex;
+                        workIndex += 1;
+                    } while ((tableA[currentIndex] & 0xffffff) <= offsetFlags);
+                    *sizeOut = (tableA[workIndex - 1] & 0xffffff) - offsetFlags;
                 }
             }
         }
-        offsetFlags = offsetFlags & 0xfffffff;
+        offsetFlags &= 0xfffffff;
         break;
-    case 0x4f: {
-        uintptr_t tabPtr;
+    case MLDF_FILEID_TEXPRE_BIN: {
+        int* table;
 
-        tabPtr = MLDF_PTR(0x50);
-        if (tabPtr != 0) {
-            fileId = 0x4f;
+        table = gResourceFileBuffers[MLDF_FILEID_TEXPRE_TAB];
+        if (table != 0) {
+            fileId = MLDF_FILEID_TEXPRE_BIN;
             if (sizeOut != NULL) {
-                offsetFlags = ((int*)tabPtr)[entryIndex] & 0xffffff;
+                offsetFlags = table[entryIndex] & 0xffffff;
                 if (offsetFlags == 0) {
                     do {
-                        prev = tab0;
-                        tab0 = tab0 + 1;
-                    } while ((((int*)tabPtr)[prev] & 0xffffff) <= offsetFlags);
-                    *sizeOut = (((int*)(tabPtr - 4))[tab0] & 0xffffff) - offsetFlags;
+                        currentIndex = tableScratch;
+                        tableScratch += 1;
+                    } while ((table[currentIndex] & 0xffffff) <= offsetFlags);
+                    *sizeOut = (table[tableScratch - 1] & 0xffffff) - offsetFlags;
                 } else {
-                    i = entryIndex;
+                    workIndex = entryIndex;
                     do {
-                        prev = i;
-                        i = i + 1;
-                    } while ((((int*)tabPtr)[prev] & 0xffffff) <= offsetFlags);
-                    *sizeOut = (((int*)(tabPtr - 4))[i] & 0xffffff) - offsetFlags;
+                        currentIndex = workIndex;
+                        workIndex += 1;
+                    } while ((table[currentIndex] & 0xffffff) <= offsetFlags);
+                    *sizeOut = (table[workIndex - 1] & 0xffffff) - offsetFlags;
                 }
             }
         }
-        offsetFlags = offsetFlags & 0xfffffff;
+        offsetFlags &= 0xfffffff;
         break;
     }
     }
     if (((u8)flagBits & 1) != 0) {
         return 0;
     }
-    qptr = MLDF_QPTR;
-    if (qptr != 0) {
-        if (fileId == 0xd || fileId == 0x55) {
-            if (qptr == 0) {
+    resourceCursor =
+        (fileId << MLDF_BUFFER_SLOT_SHIFT) + ((size_t)gResourceFileBuffers + MLDF_BUFFER_PTRS_FROM_ARENA_END);
+    residentArchive = MLDF_BUFFER_FROM_CURSOR(resourceCursor);
+    if (residentArchive != 0) {
+        if (fileId == MLDF_FILEID_ANIMCURV_BIN_A || fileId == MLDF_FILEID_ANIMCURV_BIN_B) {
+            if (residentArchive == 0) {
                 return 0;
             }
-            memcpy(destBuf, (void*)(qptr + offsetFlags), length);
-        } else if (fileId == 0x1b || fileId == 0x54) {
-            if (qptr == 0) {
+            memcpy(destBuf, (void*)(residentArchive + offsetFlags), length);
+        } else if (fileId == MLDF_FILEID_VOXMAP_BIN_A || fileId == MLDF_FILEID_VOXMAP_BIN_B) {
+            if (residentArchive == 0) {
                 return 0;
             }
-            fileBuf = qptr + offsetFlags;
-            if (strncmp((char*)fileBuf, sZlbBlockTag, 3) == 0) {
-                decompSize = fhSwap32(ZLB_HDR(fileBuf)->decompressedSize);
-                zlbDecompress((u8*)(MLDF_QPTR + offsetFlags + 0x10), fhSwap32(ZLB_HDR(fileBuf)->compressedSize),
-                              (u8*)destBuf, &decompSize);
-                DCStoreRange(destBuf, decompSize);
+            entry = residentArchive + offsetFlags;
+            if (strncmp((char*)entry, sZlbBlockTag, 3) == 0) {
+                unpackedSize = fhSwap32(ZLB_HDR(entry)->stream.decompressedSize);
+                zlbDecompress((u8*)(MLDF_BUFFER_FROM_CURSOR(resourceCursor) + offsetFlags + 0x10),
+                              fhSwap32(ZLB_HDR(entry)->stream.compressedSize), (u8*)destBuf, &unpackedSize);
+                DCStoreRange(destBuf, unpackedSize);
             } else {
                 return 0;
             }
-        } else if (fileId == 0x25 || fileId == 0x47) {
-            if (qptr == 0) {
+        } else if (fileId == MLDF_FILEID_BLOCKS_BIN_A || fileId == MLDF_FILEID_BLOCKS_BIN_B) {
+            if (residentArchive == 0) {
                 return 0;
             }
-            fileBuf = qptr + offsetFlags;
-            if (strncmp((char*)fileBuf, sZlbBlockTag, 3) == 0) {
-                decompSize = fhSwap32(ZLB_HDR(fileBuf)->decompressedSize);
-                zlbDecompress((u8*)(MLDF_QPTR + offsetFlags + 0x10), fhSwap32(ZLB_HDR(fileBuf)->compressedSize),
-                              (u8*)destBuf, &decompSize);
-                DCStoreRange(destBuf, decompSize);
+            entry = residentArchive + offsetFlags;
+            if (strncmp((char*)entry, sZlbBlockTag, 3) == 0) {
+                unpackedSize = fhSwap32(ZLB_HDR(entry)->stream.decompressedSize);
+                zlbDecompress((u8*)(MLDF_BUFFER_FROM_CURSOR(resourceCursor) + offsetFlags + 0x10),
+                              fhSwap32(ZLB_HDR(entry)->stream.compressedSize), (u8*)destBuf, &unpackedSize);
+                DCStoreRange(destBuf, unpackedSize);
             } else {
                 return 0;
             }
-        } else if (fileId == 0x2b || fileId == 0x46) {
+        } else if (fileId == MLDF_FILEID_MODELS_BIN_A || fileId == MLDF_FILEID_MODELS_BIN_B) {
             struct PackHeader hdr;
-            uintptr_t pack = qptr + offsetFlags;
-            fhReadPackHeader((void*)pack, &hdr);
+            u8* pack = residentArchive + offsetFlags;
+            fhReadPackHeader(pack, &hdr);
             if (hdr.magic == 0xe0e0e0e0) {
-                memcpy(destBuf, (void*)(pack + hdr.auxSize + 0x18), hdr.decompressedSize);
+                memcpy(destBuf, pack + hdr.auxSize + 0x18, hdr.decompressedSize);
             } else if (hdr.magic == 0xfacefeed) {
-                zlbDecompress((u8*)(pack + hdr.auxSize + 0x28), hdr.compressedSize - 0x10, (u8*)destBuf,
+                zlbDecompress(pack + hdr.auxSize + 0x28, hdr.compressedSize - 0x10, (u8*)destBuf,
                               &hdr.decompressedSize);
                 DCStoreRange(destBuf, hdr.decompressedSize);
             }
             {
-                char* fhName = MLDF_FILE_NAME(fileId);
+                char* fhName = sResourceFileNameTable[fileId];
                 int fhLen = fhName ? (int)strlen(fhName) : 0;
                 if (fhLen > 4 && strcmp(fhName + fhLen - 4, ".tab") == 0) {
                     if (fhTabIs16Bit(fhName)) {
@@ -3501,92 +3831,95 @@ void* loadAndDecompressDataFile(int fileId, void* destBuf, int offsetFlags, u32 
                     }
                 }
             }
-        } else if (fileId == 0x23 || fileId == 0x4d) {
-            fileBuf = qptr + (offsetFlags & 0xffffff);
-            decompSize = fhSwap32(ZLB_HDR(fileBuf)->decompressedSize);
-            zlbDecompress((u8*)(fileBuf + 0x10), fhSwap32(ZLB_HDR(fileBuf)->compressedSize), (u8*)destBuf, &decompSize);
-            DCStoreRange(destBuf, decompSize);
+        } else if (fileId == MLDF_FILEID_TEX0_BIN_A || fileId == MLDF_FILEID_TEX0_BIN_B) {
+            entry = residentArchive + (offsetFlags & 0xffffff);
+            unpackedSize = fhSwap32(ZLB_HDR(entry)->stream.decompressedSize);
+            zlbDecompress((u8*)(entry + 0x10), fhSwap32(ZLB_HDR(entry)->stream.compressedSize), (u8*)destBuf,
+                          &unpackedSize);
+            DCStoreRange(destBuf, unpackedSize);
             {
-                char* fhName = MLDF_FILE_NAME(fileId);
+                char* fhName = sResourceFileNameTable[fileId];
                 int fhLen = fhName ? (int)strlen(fhName) : 0;
                 if (fhLen > 4 && strcmp(fhName + fhLen - 4, ".tab") == 0) {
                     if (fhTabIs16Bit(fhName)) {
-                        fhSwapU16Array(destBuf, decompSize / 2);
+                        fhSwapU16Array(destBuf, unpackedSize / 2);
                     } else {
-                        fhSwapU32Array(destBuf, decompSize / 4);
+                        fhSwapU32Array(destBuf, unpackedSize / 4);
                     }
                 }
             }
-        } else if (fileId == 0x20 || fileId == 0x4b) {
+        } else if (fileId == MLDF_FILEID_TEX1_BIN_A || fileId == MLDF_FILEID_TEX1_BIN_B) {
             entryIndex = offsetFlags & 0xffffff;
-            fileBuf = qptr + entryIndex;
-            if (strncmp(sDirBlockTag, (char*)fileBuf, 3) == 0) {
-                return (void*)(MLDF_QPTR + entryIndex + 0x20);
+            entry = residentArchive + entryIndex;
+            if (strncmp(sDirBlockTag, (char*)entry, 3) == 0) {
+                return (void*)(MLDF_BUFFER_FROM_CURSOR(resourceCursor) + entryIndex + 0x20);
             }
-            if (strncmp((char*)fileBuf, sZlbBlockTag, 3) == 0) {
-                decompSize = fhSwap32(ZLB_HDR(fileBuf)->decompressedSize);
-                zlbDecompress((u8*)(MLDF_QPTR + entryIndex + 0x10), fhSwap32(ZLB_HDR(fileBuf)->compressedSize),
-                              (u8*)destBuf, &decompSize);
-                DCStoreRange(destBuf, decompSize);
+            if (strncmp((char*)entry, sZlbBlockTag, 3) == 0) {
+                unpackedSize = fhSwap32(ZLB_HDR(entry)->stream.decompressedSize);
+                zlbDecompress((u8*)(MLDF_BUFFER_FROM_CURSOR(resourceCursor) + entryIndex + 0x10),
+                              fhSwap32(ZLB_HDR(entry)->stream.compressedSize), (u8*)destBuf, &unpackedSize);
+                DCStoreRange(destBuf, unpackedSize);
             }
-        } else if (fileId == 0x4f) {
+        } else if (fileId == MLDF_FILEID_TEXPRE_BIN) {
             entryIndex = offsetFlags & 0xffffff;
-            fileBuf = qptr + entryIndex;
-            if (strncmp(sDirBlockTag, (char*)fileBuf, 3) == 0) {
-                return (void*)(MLDF_QPTR + entryIndex + 0x20);
+            entry = residentArchive + entryIndex;
+            if (strncmp(sDirBlockTag, (char*)entry, 3) == 0) {
+                return (void*)(MLDF_BUFFER_FROM_CURSOR(resourceCursor) + entryIndex + 0x20);
             }
-            if (strncmp((char*)fileBuf, sZlbBlockTag, 3) == 0) {
-                decompSize = fhSwap32(ZLB_HDR(fileBuf)->decompressedSize);
-                zlbDecompress((u8*)(MLDF_QPTR + entryIndex + 0x10), fhSwap32(ZLB_HDR(fileBuf)->compressedSize),
-                              (u8*)destBuf, &decompSize);
-                DCStoreRange(destBuf, decompSize);
+            if (strncmp((char*)entry, sZlbBlockTag, 3) == 0) {
+                unpackedSize = fhSwap32(ZLB_HDR(entry)->stream.decompressedSize);
+                zlbDecompress((u8*)(MLDF_BUFFER_FROM_CURSOR(resourceCursor) + entryIndex + 0x10),
+                              fhSwap32(ZLB_HDR(entry)->stream.compressedSize), (u8*)destBuf, &unpackedSize);
+                DCStoreRange(destBuf, unpackedSize);
             }
-        } else if (fileId == 0x30 || fileId == 0x51 || fileId == 0x4a) {
-            fileBuf = qptr + offsetFlags;
-            tmp = ObjModel_IsPackedResource((u8*)fileBuf);
-            if (tmp != 0) {
-                ObjModel_UnpackResourcePayload((u8*)fileBuf, *sizeOut, (u8*)destBuf,
-                                               ObjModel_GetUnpackedResourceSize((u8*)fileBuf, *sizeOut));
+        } else if (fileId == MLDF_FILEID_ANIM_BIN_A || fileId == MLDF_FILEID_PREANIM_BIN ||
+                   fileId == MLDF_FILEID_ANIM_BIN_B) {
+            entry = residentArchive + offsetFlags;
+            isPacked = ObjModel_IsPackedResource((u8*)entry);
+            if (isPacked != 0) {
+                ObjModel_UnpackResourcePayload((u8*)entry, *sizeOut, (u8*)destBuf,
+                                               ObjModel_GetUnpackedResourceSize((u8*)entry, *sizeOut));
             } else {
-                memcpy(destBuf, (void*)(MLDF_QPTR + offsetFlags), length);
+                memcpy(destBuf, (void*)(MLDF_BUFFER_FROM_CURSOR(resourceCursor) + offsetFlags), length);
             }
         } else {
-            memcpy(destBuf, (void*)(qptr + offsetFlags), length);
+            memcpy(destBuf, (void*)(residentArchive + offsetFlags), length);
         }
-    } else if (fileId == 0x20 || fileId == 0x4b) {
-        uintptr_t srcBuf;
+    } else if (fileId == MLDF_FILEID_TEX1_BIN_A || fileId == MLDF_FILEID_TEX1_BIN_B) {
+        u8* srcBuf;
 
-        DVDOpen(sResourceFileNameTable[fileId], &buf);
+        DVDOpen(sResourceFileNameTable[fileId], &fileInfo);
         alignedSize = (length + 0x1f) & 0xffffffe0;
-        srcBuf = (uintptr_t)mmAlloc(alignedSize, 0x7f7f7fff, 0);
-        DVDRead(&buf, (void*)srcBuf, alignedSize, offsetFlags & 0xffffff);
-        DVDClose(&buf);
+        srcBuf = mmAlloc(alignedSize, 0x7f7f7fff, 0);
+        DVDRead(&fileInfo, (void*)srcBuf, alignedSize, offsetFlags & 0xffffff);
+        DVDClose(&fileInfo);
         DCStoreRange((void*)srcBuf, length);
         if (strncmp(sDirBlockTag, (char*)srcBuf, 3) == 0) {
             for (;;) {
             }
         }
         if (strncmp((char*)srcBuf, sZlbBlockTag, 3) == 0) {
-            decompSize = fhSwap32(ZLB_HDR(srcBuf)->decompressedSize);
-            zlbDecompress((u8*)(srcBuf + 0x10), fhSwap32(ZLB_HDR(srcBuf)->compressedSize), (u8*)destBuf, &decompSize);
+            unpackedSize = fhSwap32(ZLB_HDR(srcBuf)->stream.decompressedSize);
+            zlbDecompress((u8*)(srcBuf + 0x10), fhSwap32(ZLB_HDR(srcBuf)->stream.compressedSize), (u8*)destBuf,
+                          &unpackedSize);
         }
         mm_free((void*)srcBuf);
     } else {
-        DVDOpen(sResourceFileNameTable[fileId], &buf);
-        if (((uintptr_t)destBuf & 0x1f) != 0 || ((int)length & 0x1f) != 0) {
+        DVDOpen(sResourceFileNameTable[fileId], &fileInfo);
+        if (((size_t)destBuf & 0x1f) != 0 || ((int)length & 0x1f) != 0) {
             u32 bounceSize;
-            uintptr_t bounceBuf;
+            void* bounceBuf;
 
             bounceSize = (length + 0x1f) & 0xffffffe0;
-            bounceBuf = (uintptr_t)mmAlloc(bounceSize, 0x7f7f7fff, 0);
-            DVDRead(&buf, (void*)bounceBuf, bounceSize, offsetFlags);
+            bounceBuf = mmAlloc(bounceSize, 0x7f7f7fff, 0);
+            DVDRead(&fileInfo, (void*)bounceBuf, bounceSize, offsetFlags);
             memcpy(destBuf, (void*)bounceBuf, length);
             mm_free((void*)bounceBuf);
         } else {
-            DVDRead(&buf, destBuf, length, offsetFlags);
+            DVDRead(&fileInfo, destBuf, length, offsetFlags);
         }
         DCStoreRange(destBuf, length);
-        DVDClose(&buf);
+        DVDClose(&fileInfo);
     }
     return 0;
 }
@@ -3631,37 +3964,38 @@ void loadDataFiles() {
     }
     loadTableFiles();
 }
-void piRomLoadSection(int romOffset, int mapIndex, void* destBuf) {
+void piRomLoadSection(int mapsOffset, int mapIndex, void* destBuf) {
     char buf[1024];
     DVDFileInfo* fi;
     int ok;
     struct PackHeader hdr;
 
-    if ((destBuf == NULL) && ((void*)gMapRomListBuffers[mapIndex] == NULL)) {
+    if ((destBuf == NULL) && (gMapRomListBuffers[mapIndex] == NULL)) {
         sprintf(buf, sRomlistZlbPathFormat, sMapFileNameTable[mapIndex]);
         fi = AtomicSList_Pop(gDvdFileInfoPool);
         ok = DVDOpen(buf, fi);
         if (ok != 0) {
-            gMapRomListBuffers[mapIndex] = (uintptr_t)mmAlloc(DVD_FI_LENGTH(fi), 0x7d7d7d7d, 0);
+            gMapRomListBuffers[mapIndex] = mmAlloc(DVD_FI_LENGTH(fi), 0x7d7d7d7d, 0);
             gRomListLoadInFlight = 1;
-            DVDReadAsyncPrio(fi, (void*)gMapRomListBuffers[mapIndex], DVD_FI_LENGTH(fi), 0, romListReadCb, 2);
+            DVDReadAsyncPrio(fi, gMapRomListBuffers[mapIndex], DVD_FI_LENGTH(fi), 0, romListReadCb, 2);
         }
     } else {
-        if ((void*)gMapRomListBuffers[mapIndex] == NULL) {
+        if (gMapRomListBuffers[mapIndex] == NULL) {
             sprintf(buf, sRomlistZlbPathFormat, sMapFileNameTable[mapIndex]);
             fi = AtomicSList_Pop(gDvdFileInfoPool);
             ok = DVDOpen(buf, fi);
             if (ok == 0) {
                 return;
             }
-            gMapRomListBuffers[mapIndex] = (uintptr_t)mmAlloc(DVD_FI_LENGTH(fi), 0x7d7d7d7d, 0);
-            DVDRead(fi, (void*)gMapRomListBuffers[mapIndex], DVD_FI_LENGTH(fi), 0);
+            gMapRomListBuffers[mapIndex] = mmAlloc(DVD_FI_LENGTH(fi), 0x7d7d7d7d, 0);
+            DVDRead(fi, gMapRomListBuffers[mapIndex], DVD_FI_LENGTH(fi), 0);
             DVDClose(fi);
             AtomicSList_Push(gDvdFileInfoPool, fi);
         }
-        fhReadPackHeader((void*)(gResourceFileBuffers[0x1d] + romOffset), &hdr);
+        /* MAPS.bin owns the header; the per-map romlist owns the compressed payload. */
+        fhReadPackHeader((u8*)gResourceFileBuffers[0x1d] + mapsOffset, &hdr);
         if (hdr.magic == 0xfacefeed) {
-            zlbDecompress((u8*)(gMapRomListBuffers[mapIndex] + 0x10), hdr.compressedSize, (u8*)destBuf,
+            zlbDecompress((u8*)gMapRomListBuffers[mapIndex] + 0x10, hdr.compressedSize, (u8*)destBuf,
                           &hdr.decompressedSize);
             fhSwapRomListSection(destBuf, hdr.decompressedSize);
             DCStoreRange(destBuf, hdr.decompressedSize);
@@ -3669,197 +4003,204 @@ void piRomLoadSection(int romOffset, int mapIndex, void* destBuf) {
     }
 }
 
-void tex1GetFrame(int texId, int unused, int* outA, int* outB, int count, int* frameTable, int queryMode) {
-    int idx = -1;
-    if (gResourceFileBuffers[0x20] != 0 || gResourceFileBuffers[0x4b] != 0) {
-        int s = OSDisableInterrupts();
-        int flags = gAssetLoadInFlightFlags;
-        uintptr_t f46c;
-        uintptr_t f518;
-        OSRestoreInterrupts(s);
-        f46c = gResourceFileBuffers[0x21];
-        f518 = gResourceFileBuffers[0x4c];
-        if ((texId & 0x80000000) != 0 && (flags & 0x2000) == 0) {
-            idx = 0x4b;
-        } else if ((texId & 0x40000000) != 0 && (flags & 0x1000) == 0) {
-            idx = 0x20;
-        } else if (f46c != 0 && (flags & 0x1000) == 0 && gResourceFileBuffers[0x20] != 0) {
-            idx = 0x20;
-        } else if (f518 != 0 && (flags & 0x2000) == 0 && gResourceFileBuffers[0x4b] != 0) {
-            idx = 0x4b;
+void tex1GetFrame(int bankWord, int unused, int* decompressedSize, int* compressedSize, int frameIndexOrCount,
+                  int* frameOffsets, int queryMode) {
+    int archiveId = -1;
+    if (gResourceFileBuffers[MLDF_FILEID_TEX1_BIN_A] != 0 || gResourceFileBuffers[MLDF_FILEID_TEX1_BIN_B] != 0) {
+        int interruptState = OSDisableInterrupts();
+        int loadFlags = gAssetLoadInFlightFlags;
+        void* tableA;
+        void* tableB;
+        OSRestoreInterrupts(interruptState);
+        tableA = gResourceFileBuffers[MLDF_FILEID_TEX1_TAB_A];
+        tableB = gResourceFileBuffers[MLDF_FILEID_TEX1_TAB_B];
+        if ((bankWord & TEX_TAB_MAP_B) != 0 && (loadFlags & 0x2000) == 0) {
+            archiveId = MLDF_FILEID_TEX1_BIN_B;
+        } else if ((bankWord & TEX_TAB_MAP_A) != 0 && (loadFlags & 0x1000) == 0) {
+            archiveId = MLDF_FILEID_TEX1_BIN_A;
+        } else if (tableA != 0 && (loadFlags & 0x1000) == 0 && gResourceFileBuffers[MLDF_FILEID_TEX1_BIN_A] != 0) {
+            archiveId = MLDF_FILEID_TEX1_BIN_A;
+        } else if (tableB != 0 && (loadFlags & 0x2000) == 0 && gResourceFileBuffers[MLDF_FILEID_TEX1_BIN_B] != 0) {
+            archiveId = MLDF_FILEID_TEX1_BIN_B;
         }
         {
-            uintptr_t base = gResourceFileBuffers[idx];
-            if (base != 0) {
-                if (queryMode == 1 && frameTable != 0) {
-                    uintptr_t e = (texId & 0xffffff) * 2 + frameTable[count];
-                    int v;
-                    e = base + e + 4;
-                    v = (int)fhSwap32(*(u32*)(e + 4));
-                    *outB = (int)fhSwap32(*(u32*)(e + 8));
-                    *outA = v;
-                } else if (queryMode == 2 && frameTable != 0) {
-                    memcpy(frameTable, (void*)(base + (texId & 0xffffff) * 2), (count + 1) * 4);
-                    fhSwapU32Array(frameTable, count + 1);
+            u8* archive = gResourceFileBuffers[archiveId];
+            if (archive != 0) {
+                if (queryMode == TEXTURE_FRAME_QUERY_INDEXED_HEADER && frameOffsets != 0) {
+                    struct ZlbStreamInfo* stream;
+                    int unpackedSize;
+                    stream = &ZLB_HDR(archive + (bankWord & 0xffffff) * 2 + frameOffsets[frameIndexOrCount])->stream;
+                    unpackedSize = (int)fhSwap32(stream->decompressedSize);
+                    *compressedSize = (int)fhSwap32(stream->compressedSize);
+                    *decompressedSize = unpackedSize;
+                } else if (queryMode == TEXTURE_FRAME_QUERY_OFFSETS && frameOffsets != 0) {
+                    memcpy(frameOffsets, (void*)(archive + (bankWord & 0xffffff) * 2), (frameIndexOrCount + 1) * 4);
+                    fhSwapU32Array(frameOffsets, frameIndexOrCount + 1);
                 } else {
-                    uintptr_t e = base + (texId & 0xffffff) * 2;
-                    int v = (int)fhSwap32(*(u32*)(e + 0xc));
-                    *outA = (int)fhSwap32(*(u32*)(e + 8));
-                    if (strncmp(sDirBlockTag, (char*)e, 3) == 0) {
-                        *outB = 0xffffffff;
+                    struct ZlbHeader* header = (struct ZlbHeader*)(archive + (bankWord & 0xffffff) * 2);
+                    int packedSize = (int)fhSwap32(header->stream.compressedSize);
+                    *decompressedSize = (int)fhSwap32(header->stream.decompressedSize);
+                    if (strncmp(sDirBlockTag, header->tag, 3) == 0) {
+                        *compressedSize = -1;
                     } else {
-                        *outB = v;
+                        *compressedSize = packedSize;
                     }
                 }
             } else {
                 DVDFileInfo fileInfo;
-                int v;
-                char* buf;
-                DVDOpen(sResourceFileNameTable[idx], &fileInfo);
-                buf = mmAlloc(0x400, 0x7f7f7fff, 0);
-                DVDRead(&fileInfo, buf, 0x400, (texId & 0xffffff) * 2);
+                int packedSize;
+                char* readBuffer;
+                DVDOpen(sResourceFileNameTable[archiveId], &fileInfo);
+                readBuffer = mmAlloc(0x400, 0x7f7f7fff, 0);
+                DVDRead(&fileInfo, readBuffer, 0x400, (bankWord & 0xffffff) * 2);
                 DVDClose(&fileInfo);
-                DCStoreRange(buf, 0x400);
-                if (queryMode == 1 && frameTable != 0) {
-                    uintptr_t e = frameTable[count];
-                    int v;
-                    e = (uintptr_t)buf + e + 4;
-                    v = (int)fhSwap32(*(u32*)(e + 4));
-                    *outB = (int)fhSwap32(*(u32*)(e + 8));
-                    *outA = v;
-                } else if (queryMode == 2 && frameTable != 0) {
-                    memcpy(frameTable, buf, (count + 1) * 4);
-                    fhSwapU32Array(frameTable, count + 1);
+                DCStoreRange(readBuffer, 0x400);
+                if (queryMode == TEXTURE_FRAME_QUERY_INDEXED_HEADER && frameOffsets != 0) {
+                    struct ZlbStreamInfo* stream;
+                    int unpackedSize;
+                    stream = &ZLB_HDR(readBuffer + frameOffsets[frameIndexOrCount])->stream;
+                    unpackedSize = (int)fhSwap32(stream->decompressedSize);
+                    *compressedSize = (int)fhSwap32(stream->compressedSize);
+                    *decompressedSize = unpackedSize;
+                } else if (queryMode == TEXTURE_FRAME_QUERY_OFFSETS && frameOffsets != 0) {
+                    memcpy(frameOffsets, readBuffer, (frameIndexOrCount + 1) * 4);
+                    fhSwapU32Array(frameOffsets, frameIndexOrCount + 1);
                 } else {
-                    v = (int)fhSwap32(*(u32*)(buf + 0xc));
-                    *outA = (int)fhSwap32(*(u32*)(buf + 8));
-                    if (strncmp(sDirBlockTag, buf, 3) == 0) {
-                        *outB = 0xffffffff;
+                    packedSize = (int)fhSwap32(ZLB_HDR(readBuffer)->stream.compressedSize);
+                    *decompressedSize = (int)fhSwap32(ZLB_HDR(readBuffer)->stream.decompressedSize);
+                    if (strncmp(sDirBlockTag, readBuffer, 3) == 0) {
+                        *compressedSize = -1;
                     } else {
-                        *outB = v;
+                        *compressedSize = packedSize;
                     }
                 }
-                mm_free(buf);
+                mm_free(readBuffer);
             }
         }
     }
 }
 
-void tex0GetFrame(int texId, int unused, int* outA, int* outB, int count, int* frameTable, int queryMode) {
-    int idx = -1;
-    if (gResourceFileBuffers[0x23] != 0 || gResourceFileBuffers[0x4d] != 0) {
-        int s = OSDisableInterrupts();
-        int flags = gAssetLoadInFlightFlags;
-        uintptr_t f478;
-        uintptr_t f520;
-        OSRestoreInterrupts(s);
-        f478 = gResourceFileBuffers[0x24];
-        f520 = gResourceFileBuffers[0x4e];
-        if ((texId & 0x80000000) != 0 && (flags & 0x200) == 0) {
-            idx = 0x4d;
-        } else if ((texId & 0x40000000) != 0 && (flags & 0x100) == 0) {
-            idx = 0x23;
-        } else if (f478 != 0 && (flags & 0x100) == 0) {
-            idx = 0x23;
-        } else if (f520 != 0 && (flags & 0x200) == 0) {
-            idx = 0x4d;
+void tex0GetFrame(int bankWord, int unused, int* decompressedSize, int* compressedSize, int frameIndexOrCount,
+                  int* frameOffsets, int queryMode) {
+    int archiveId = -1;
+    if (gResourceFileBuffers[MLDF_FILEID_TEX0_BIN_A] != 0 || gResourceFileBuffers[MLDF_FILEID_TEX0_BIN_B] != 0) {
+        int interruptState = OSDisableInterrupts();
+        int loadFlags = gAssetLoadInFlightFlags;
+        void* tableA;
+        void* tableB;
+        OSRestoreInterrupts(interruptState);
+        tableA = gResourceFileBuffers[MLDF_FILEID_TEX0_TAB_A];
+        tableB = gResourceFileBuffers[MLDF_FILEID_TEX0_TAB_B];
+        if ((bankWord & TEX_TAB_MAP_B) != 0 && (loadFlags & 0x200) == 0) {
+            archiveId = MLDF_FILEID_TEX0_BIN_B;
+        } else if ((bankWord & TEX_TAB_MAP_A) != 0 && (loadFlags & 0x100) == 0) {
+            archiveId = MLDF_FILEID_TEX0_BIN_A;
+        } else if (tableA != 0 && (loadFlags & 0x100) == 0) {
+            archiveId = MLDF_FILEID_TEX0_BIN_A;
+        } else if (tableB != 0 && (loadFlags & 0x200) == 0) {
+            archiveId = MLDF_FILEID_TEX0_BIN_B;
         }
-        if (queryMode == 1 && frameTable != 0) {
-            uintptr_t base = gResourceFileBuffers[idx];
-            uintptr_t e = base + (texId & 0xffffff) * 2 + frameTable[count] + 4;
-            int v = (int)fhSwap32(*(u32*)(e + 8));
-            *outA = (int)fhSwap32(*(u32*)(e + 4));
-            *outB = v;
-        } else if (queryMode == 2 && frameTable != 0) {
-            memcpy(frameTable, (void*)(gResourceFileBuffers[idx] + (texId & 0xffffff) * 2), (count + 1) * 4);
-            fhSwapU32Array(frameTable, count + 1);
+        if (queryMode == TEXTURE_FRAME_QUERY_INDEXED_HEADER && frameOffsets != 0) {
+            u8* archive = gResourceFileBuffers[archiveId];
+            struct ZlbStreamInfo* stream =
+                &ZLB_HDR(archive + (bankWord & 0xffffff) * 2 + frameOffsets[frameIndexOrCount])->stream;
+            int packedSize = (int)fhSwap32(stream->compressedSize);
+            *decompressedSize = (int)fhSwap32(stream->decompressedSize);
+            *compressedSize = packedSize;
+        } else if (queryMode == TEXTURE_FRAME_QUERY_OFFSETS && frameOffsets != 0) {
+            memcpy(frameOffsets, (void*)((u8*)gResourceFileBuffers[archiveId] + (bankWord & 0xffffff) * 2),
+                   (frameIndexOrCount + 1) * 4);
+            fhSwapU32Array(frameOffsets, frameIndexOrCount + 1);
         } else {
-            uintptr_t e = gResourceFileBuffers[idx] + (texId & 0xffffff) * 2 + 4;
-            int v = (int)fhSwap32(*(u32*)(e + 8));
-            *outA = (int)fhSwap32(*(u32*)(e + 4));
-            *outB = v;
+            struct ZlbStreamInfo* stream =
+                &ZLB_HDR((u8*)gResourceFileBuffers[archiveId] + (bankWord & 0xffffff) * 2)->stream;
+            int packedSize = (int)fhSwap32(stream->compressedSize);
+            *decompressedSize = (int)fhSwap32(stream->decompressedSize);
+            *compressedSize = packedSize;
         }
     }
 }
 
-void texPreGetMipmap(int texId, int unused, int* outA, int* outB, int count, int* frameTable, int queryMode) {
-    uintptr_t base = gResourceFileBuffers[0x4f];
-    if (base != 0) {
-        if (queryMode == 1 && frameTable != 0) {
-            uintptr_t e = base + (texId & 0xffffff) * 2 + frameTable[count] + 4;
-            int v = (int)fhSwap32(*(u32*)(e + 8));
-            *outA = (int)fhSwap32(*(u32*)(e + 4));
-            *outB = v;
-        } else if (queryMode == 2 && frameTable != 0) {
-            memcpy(frameTable, (void*)(base + (texId & 0xffffff) * 2), (count + 1) * 4);
-            fhSwapU32Array(frameTable, count + 1);
+void texPreGetFrame(int bankWord, int unused, int* decompressedSize, int* compressedSize, int frameIndexOrCount,
+                    int* frameOffsets, int queryMode) {
+    u8* archive = gResourceFileBuffers[MLDF_FILEID_TEXPRE_BIN];
+    if (archive != 0) {
+        if (queryMode == TEXTURE_FRAME_QUERY_INDEXED_HEADER && frameOffsets != 0) {
+            struct ZlbStreamInfo* stream =
+                &ZLB_HDR(archive + (bankWord & 0xffffff) * 2 + frameOffsets[frameIndexOrCount])->stream;
+            int packedSize = (int)fhSwap32(stream->compressedSize);
+            *decompressedSize = (int)fhSwap32(stream->decompressedSize);
+            *compressedSize = packedSize;
+        } else if (queryMode == TEXTURE_FRAME_QUERY_OFFSETS && frameOffsets != 0) {
+            memcpy(frameOffsets, (void*)(archive + (bankWord & 0xffffff) * 2), (frameIndexOrCount + 1) * 4);
+            fhSwapU32Array(frameOffsets, frameIndexOrCount + 1);
         } else {
-            uintptr_t e = base + (texId & 0xffffff) * 2;
-            int v = (int)fhSwap32(*(u32*)(e + 0xc));
-            *outA = (int)fhSwap32(*(u32*)(e + 8));
-            if (strncmp(sDirBlockTag, (char*)e, 3) == 0) {
-                *outB = 0xffffffff;
+            struct ZlbHeader* header = (struct ZlbHeader*)(archive + (bankWord & 0xffffff) * 2);
+            int packedSize = (int)fhSwap32(header->stream.compressedSize);
+            *decompressedSize = (int)fhSwap32(header->stream.decompressedSize);
+            if (strncmp(sDirBlockTag, header->tag, 3) == 0) {
+                *compressedSize = -1;
             } else {
-                *outB = v;
+                *compressedSize = packedSize;
             }
         }
     }
 }
 
-void loadModelsBin(int offsetFlags, int* p1c, int* p20, int* p18, int* p4, int wpad0) {
-    uintptr_t tab0 = 0;
-    uintptr_t tab1 = 0;
-    int idx = -1;
-    int flags;
-    int saved;
-    char* entry;
-    struct PackHeader header;
-    if (gResourceFileBuffers[0x2b] != 0 || gResourceFileBuffers[0x46] != 0) {
-        saved = OSDisableInterrupts();
-        flags = gAssetLoadInFlightFlags;
-        OSRestoreInterrupts(saved);
-        if ((flags & 4) == 0 && (flags & 1) == 0) {
-            tab0 = gResourceFileBuffers[0x2a];
+void loadModelsBin(int offsetFlags, int* animationCount, int* maxAnimationBytes, int* useCachedAnimations,
+                   int* modelBytes, int modelId) {
+    void* tableA = 0;
+    void* tableB = 0;
+    int archiveId = -1;
+    int loadFlags;
+    int interruptState;
+    ModelArchiveHeaderPrefix* entry;
+    if (gResourceFileBuffers[MLDF_FILEID_MODELS_BIN_A] != 0 || gResourceFileBuffers[MLDF_FILEID_MODELS_BIN_B] != 0) {
+        interruptState = OSDisableInterrupts();
+        loadFlags = gAssetLoadInFlightFlags;
+        OSRestoreInterrupts(interruptState);
+        if ((loadFlags & 4) == 0 && (loadFlags & 1) == 0) {
+            tableA = gResourceFileBuffers[MLDF_FILEID_MODELS_TAB_A];
         }
-        if ((flags & 8) == 0 && (flags & 2) == 0) {
-            tab1 = gResourceFileBuffers[0x45];
+        if ((loadFlags & 8) == 0 && (loadFlags & 2) == 0) {
+            tableB = gResourceFileBuffers[MLDF_FILEID_MODELS_TAB_B];
         }
-        if (tab1 != 0 && (offsetFlags & 0x20000000) != 0) {
-            idx = 0x46;
-        } else if (tab0 != 0 && (offsetFlags & 0x10000000) != 0) {
-            idx = 0x2b;
-        } else if (tab0 != 0) {
-            idx = 0x2b;
-        } else if (tab1 != 0) {
-            idx = 0x46;
+        if (tableB != 0 && (offsetFlags & 0x20000000) != 0) {
+            archiveId = MLDF_FILEID_MODELS_BIN_B;
+        } else if (tableA != 0 && (offsetFlags & 0x10000000) != 0) {
+            archiveId = MLDF_FILEID_MODELS_BIN_A;
+        } else if (tableA != 0) {
+            archiveId = MLDF_FILEID_MODELS_BIN_A;
+        } else if (tableB != 0) {
+            archiveId = MLDF_FILEID_MODELS_BIN_B;
         }
-        entry = (char*)gResourceFileBuffers[idx] + (offsetFlags & 0x0fffffff);
-        fhReadPackHeader(entry, &header);
-        *p18 = (int)fhReadBE32(entry + 0x18);
-        *p1c = (int)fhReadBE32(entry + 0x1c);
-        *p20 = (int)fhReadBE32(entry + 0x20);
-        *p4 = header.decompressedSize;
+        entry = (ModelArchiveHeaderPrefix*)((u8*)gResourceFileBuffers[archiveId] + (offsetFlags & 0x0fffffff));
+        *useCachedAnimations = (int)fhReadBE32(&entry->useCachedAnimations);
+        *animationCount = (int)fhReadBE32(&entry->animationCount);
+        *maxAnimationBytes = (int)fhReadBE32(&entry->maxAnimationBytes);
+        *modelBytes = (int)fhReadBE32(&entry->pack.decompressedSize);
     }
 }
 
-void mapsBinGetRomlistSize(int idx, int* out1, int* out2, int* out3, int p5) {
+void mapsBinGetRomlistSize(int headerOffset, int* objectCount, int* unknown1E, int* objectBytes, int tableWordIndex) {
     u8 sizeFields[4];
     u8 romListHeaderRaw[sizeof(struct PackHeader)];
-    s32 sectionOffsets[7];
+    MapRomListOffsets sectionOffsets;
     struct PackHeader romListHeader;
 
-    *out1 = 0;
-    *out2 = 0;
-    *out3 = 0;
+    *objectCount = 0;
+    *unknown1E = 0;
+    *objectBytes = 0;
 
-    fileLoadToBufferOffset(MLDF_FILEID_MAPS_BIN, sizeFields, idx + 0x1c, sizeof(sizeFields));
-    mapsLoadTabOffsets(p5, sectionOffsets, 7);
-    fileLoadToBufferOffset(MLDF_FILEID_MAPS_BIN, romListHeaderRaw, sectionOffsets[6], sizeof(romListHeaderRaw));
+    fileLoadToBufferOffset(MLDF_FILEID_MAPS_BIN, sizeFields, headerOffset + 0x1c, sizeof(sizeFields));
+    mapsLoadTabOffsets(tableWordIndex, (s32*)&sectionOffsets, sizeof(sectionOffsets) / sizeof(s32));
+    fileLoadToBufferOffset(MLDF_FILEID_MAPS_BIN, romListHeaderRaw, sectionOffsets.objectsOffset,
+                           sizeof(romListHeaderRaw));
     fhReadPackHeader(romListHeaderRaw, &romListHeader);
 
-    *out1 = fhReadBES16(&sizeFields[0]);
-    *out2 = fhReadBES16(&sizeFields[2]);
-    *out3 = romListHeader.decompressedSize;
+    *objectCount = fhReadBES16(&sizeFields[0]);
+    *unknown1E = fhReadBES16(&sizeFields[2]);
+    *objectBytes = romListHeader.decompressedSize;
 }
 
 void mapsLoadTabOffsets(int firstWord, s32* offsets, int count) {
@@ -3875,7 +4216,8 @@ void checkLoadBlock(int a, int* pc, int* p8) {
     int flags;
     int saved;
     char* blk;
-    uintptr_t t25, t47;
+    void* t25;
+    void* t47;
     if ((gResourceFileBuffers[0x26] != 0 && gResourceFileBuffers[0x25] != 0) ||
         (gResourceFileBuffers[0x48] != 0 && gResourceFileBuffers[0x47] != 0)) {
         saved = OSDisableInterrupts();
@@ -3898,8 +4240,8 @@ void checkLoadBlock(int a, int* pc, int* p8) {
             *pc = 0;
         } else {
             {
-                int vc = (int)fhSwap32((u32)ZLB_HDR(blk)->compressedSize);
-                *p8 = (int)fhSwap32(ZLB_HDR(blk)->decompressedSize);
+                int vc = (int)fhSwap32((u32)ZLB_HDR(blk)->stream.compressedSize);
+                *p8 = (int)fhSwap32(ZLB_HDR(blk)->stream.decompressedSize);
                 *pc = vc;
             }
         }
@@ -3914,7 +4256,8 @@ void loadVoxMaps(int a, int* pc, int* p8) {
     int flags;
     int saved;
     char* blk;
-    uintptr_t t1b, t54;
+    void* t1b;
+    void* t54;
     if ((gResourceFileBuffers[0x1a] != 0 && gResourceFileBuffers[0x1b] != 0) ||
         (gResourceFileBuffers[0x53] != 0 && gResourceFileBuffers[0x54] != 0)) {
         saved = OSDisableInterrupts();
@@ -3938,8 +4281,8 @@ void loadVoxMaps(int a, int* pc, int* p8) {
                 *pc = 0;
             } else {
                 {
-                    int vc = ZLB_HDR(blk)->compressedSize;
-                    *p8 = ZLB_HDR(blk)->decompressedSize;
+                    int vc = ZLB_HDR(blk)->stream.compressedSize;
+                    *p8 = ZLB_HDR(blk)->stream.decompressedSize;
                     *pc = vc;
                 }
             }
@@ -3969,14 +4312,14 @@ int fileLoadToBufferOffset(int id, void* buffer, int offset, int size) {
     }
     if (gResourceFileBuffers[id] != 0) {
         {
-            uintptr_t base = gResourceFileBuffers[id];
+            u8* base = gResourceFileBuffers[id];
             memcpy(buffer, (void*)(base + offset), size);
         }
         DCStoreRange(buffer, size);
         return size;
     }
     DVDOpen(sResourceFileNameTable[id], &fileInfo);
-    if (((uintptr_t)buffer & 0x1fu) != 0 || (size & 0x1f) != 0) {
+    if (((size_t)buffer & 0x1fu) != 0 || (size & 0x1f) != 0) {
         asize = (size + 0x1f) & ~0x1f;
         tmp = mmAlloc(asize, 0x7d7d7d7d, 0);
         DCInvalidateRange(tmp, asize);
@@ -3995,7 +4338,7 @@ int fileLoadToBufferOffset(int id, void* buffer, int offset, int size) {
 int fileLoadToBuffer(int id, void* buffer) {
     DVDFileInfo fileInfo;
     if (gResourceFileBuffers[id] != 0) {
-        memcpy(buffer, (void*)gResourceFileBuffers[id], gResourceFileSizes[id]);
+        memcpy(buffer, gResourceFileBuffers[id], gResourceFileSizes[id]);
         DCStoreRange(buffer, gResourceFileSizes[id]);
         return gResourceFileSizes[id];
     }
@@ -4009,33 +4352,40 @@ int fileLoadToBuffer(int id, void* buffer) {
 void* fileLoad(int id, int wpad0) {
     DVDFileInfo fileInfo;
     if (gResourceFileBuffers[id] != 0) {
-        return (void*)gResourceFileBuffers[id];
+        return gResourceFileBuffers[id];
     }
     DVDOpen(sResourceFileNameTable[id], &fileInfo);
     gResourceFileSizes[id] = fileInfo.length;
-    gResourceFileBuffers[id] = (uintptr_t)mmAlloc(gResourceFileSizes[id] + 0x20, 0x7d7d7d7d, 0);
-    DCInvalidateRange((void*)gResourceFileBuffers[id], gResourceFileSizes[id]);
-    DVDRead(&fileInfo, (void*)gResourceFileBuffers[id], gResourceFileSizes[id], 0);
+    gResourceFileBuffers[id] = mmAlloc(gResourceFileSizes[id] + 0x20, 0x7d7d7d7d, 0);
+    DCInvalidateRange(gResourceFileBuffers[id], gResourceFileSizes[id]);
+    DVDRead(&fileInfo, gResourceFileBuffers[id], gResourceFileSizes[id], 0);
     swapLoadedTabRead(&fileInfo);
     DVDClose(&fileInfo);
-    return (void*)gResourceFileBuffers[id];
+    return gResourceFileBuffers[id];
 }
 
 u8 initLoadFiles(void) {
     int i;
     DVDFileInfo* fileInfo;
+    void** rom;
+    struct MldfIterators it;
     if (gLoadFilesInitDone == 0) {
         gLoadFilesInitDone = 1;
         gPendingDvdReadCount = 0;
         gDvdFileInfoPool = stackCreate(0x5e, sizeof(DVDFileInfo));
-        for (i = 0; i < 0x75; i++) {
-            gMapRomListBuffers[i] = 0;
+        i = 0;
+        rom = gMapRomListBuffers;
+        for (; i < 0x75; rom++, i++) {
+            *rom = 0;
             if (i >= 0x50 || i == 0x49 || ((i == 0x43) | (i == 5))) {
                 piRomLoadSection(0, i, 0);
             }
         }
         lbl_803DCC98 = 0;
-        for (i = 0; i <= 0x57; i++) {
+        for (i = 0, it.ptrs = gResourceFileBuffers, it.owners = gObjMapBlockInfo, it.ids = gResourcePendingMapIds,
+            it.names = sResourceFileNameTable, it.sizes = (int*)gResourceFileSizes,
+            it.flags = gResourceTableWorkspace.loadedFlags;
+             i <= 0x57; it.ptrs++, it.owners++, it.ids++, it.names++, it.sizes++, it.flags++, i++) {
             switch (i) {
             case 0:
             case 1:
@@ -4083,40 +4433,39 @@ u8 initLoadFiles(void) {
             case 84:
             case 85:
             case 86:
-                gResourceFileBuffers[i] = 0;
-                gObjMapBlockInfo[i] = -1;
-                gResourcePendingMapIds[i] = -1;
+                *it.ptrs = 0;
+                *it.owners = -1;
+                *it.ids = -1;
                 break;
             default:
-                if (gResourceFileBuffers[i] == 0) {
+                if (*it.ptrs == 0) {
                     fileInfo = AtomicSList_Pop(gDvdFileInfoPool);
-                    DVDOpen(sResourceFileNameTable[i], fileInfo);
-                    gResourceFileSizes[i] = fileInfo->length;
-                    gResourceFileBuffers[i] = (uintptr_t)mmAlloc(gResourceFileSizes[i] + 0x20, 0x7d7d7d7d, 0);
-                    gPendingDvdReadCount = gPendingDvdReadCount + 1;
-                    DVDReadAsyncPrio(fileInfo, (void*)gResourceFileBuffers[i], gResourceFileSizes[i], 0,
-                                     initLoadFileReadCb, 2);
+                    DVDOpen(*it.names, fileInfo);
+                    *it.sizes = fileInfo->length;
+                    *it.ptrs = mmAlloc(*it.sizes + 0x20, 0x7d7d7d7d, 0);
+                    gPendingDvdReadCount += 1;
+                    DVDReadAsyncPrio(fileInfo, *it.ptrs, *it.sizes, 0, initLoadFileReadCb, 2);
                 }
-                gObjMapBlockInfo[i] = -1;
-                gResourcePendingMapIds[i] = -1;
+                *it.owners = -1;
+                *it.ids = -1;
                 break;
             }
-            sMldfLoadedFlags[i] = 0;
+            *it.flags = 0;
         }
     }
     if (gPendingDvdReadCount == 0) {
         if (((gAssetLoadInFlightFlags & 0x100) == 0 || (gAssetLoadInFlightFlags & 0x400) == 0) &&
             ((gAssetLoadCompletedFlags & 0x100) == 0 || (gAssetLoadCompletedFlags & 0x400) == 0)) {
-            int saved = testAndSet_onlyUseHeap3(0);
+            int saved = mmSetForceHeap3Only(0);
             mapLoadDataFile(5, MLDF_FILEID_TEX0_BIN_A);
             mapLoadDataFile(5, MLDF_FILEID_TEX0_TAB_A);
-            testAndSet_onlyUseHeap3(saved);
+            mmSetForceHeap3Only(saved);
         } else if ((gAssetLoadCompletedFlags & 0x100) != 0 && (gAssetLoadCompletedFlags & 0x400) != 0) {
-            mergeTableFiles(MLDF_MERGE_MODELS, 0x2a, 0x45, 0x800);
-            mergeTableFiles(MLDF_MERGE_ANIM, 0x2f, 0x49, 3000);
-            mergeTableFiles(MLDF_MERGE_TEX0, 0x24, 0x4e, 0x1000);
-            mergeTableFiles(MLDF_MERGE_TEX1, 0x21, 0x4c, 0x1000);
-            mergeTableFiles(MLDF_MERGE_BLOCKS, 0x26, 0x48, 0x800);
+            mergeTableFiles(gResourceTableWorkspace.mergeModels, 0x2a, 0x45, 0x800);
+            mergeTableFiles(gResourceTableWorkspace.mergeAnim, 0x2f, 0x49, 3000);
+            mergeTableFiles(gResourceTableWorkspace.mergeTex0, 0x24, 0x4e, 0x1000);
+            mergeTableFiles(gResourceTableWorkspace.mergeTex1, 0x21, 0x4c, 0x1000);
+            mergeTableFiles(gResourceTableWorkspace.mergeBlocks, 0x26, 0x48, 0x800);
             gAssetLoadCompletedFlags = 0;
             gAssetLoadInFlightFlags = 0;
             return 1;
@@ -4138,33 +4487,33 @@ void videoSwapFrameBuffers(u32 retraceCount);
 void videoBreakPointCallback(void);
 
 void gpuErrorHandler(u32 retraceCount) {
-    void* tok[3];
-    u32 botClks;
-    u32 botPerf0;
-    u32 botClks2;
-    u32 botPerf1;
-    u32 topClks;
-    u32 topPerf0;
-    u32 topClks2;
-    u32 topPerf1;
-    u8 cmdRdy;
-    u8 readIdle;
-    u8 fifoErr;
-    u32 xfStuck;
-    u32 cmdStuck;
-    u32 rdIdle;
-    u32 cmdIdle;
+    VideoFlipToken token;
+    u32 xfTopBefore;
+    u32 xfBottomBefore;
+    u32 setupReadyBefore;
+    u32 rasterReadyBefore;
+    u32 xfTopAfter;
+    u32 xfBottomAfter;
+    u32 setupReadyAfter;
+    u32 rasterReadyAfter;
+    GXBool fifoReadIdle;
+    GXBool commandIdle;
+    GXBool unusedStatus;
+    u32 xfTopUnchanged;
+    u32 xfBottomUnchanged;
+    u32 setupReadyAdvanced;
+    u32 rasterReadyAdvanced;
 
     if (gFlipTokenHeldForDisplayedFb != 0 && gFrameBufferFlipped != 0) {
-        Queue_Pop(&gVideoFlipQueue, tok);
+        Queue_Pop(&gVideoFlipQueue, &token);
         gGpuStallRetraceCount = 0;
-        OSWakeupThread((OSThreadQueue*)&gVideoFlipWaitQueue);
+        OSWakeupThread(&gVideoFlipWaitQueue);
         if (Queue_IsEmpty(&gVideoFlipQueue) != 0) {
             GXDisableBreakPt();
             gGxBreakPtEnabled = 0;
         } else {
-            Queue_Peek(&gVideoFlipQueue, tok);
-            GXEnableBreakPt(tok[0]);
+            Queue_Peek(&gVideoFlipQueue, &token);
+            GXEnableBreakPt(token.fifoWritePointer);
             gGxBreakPtEnabled = 1;
         }
         gFlipTokenHeldForDisplayedFb = 0;
@@ -4187,21 +4536,23 @@ void gpuErrorHandler(u32 retraceCount) {
     }
     if (enableDebugText != 0 && gVideoWaitThread != NULL && (u32)gGpuStallRetraceCount > 600) {
         debugPrintfxy(0x32, 100, lbl_8030C6A0);
-        GXReadXfRasMetric(&botPerf0, &botClks, &botPerf1, &botClks2);
-        GXReadXfRasMetric(&topPerf0, &topClks, &topPerf1, &topClks2);
-        xfStuck = (topClks - botClks) == 0;
-        cmdStuck = (topPerf0 - botPerf0) == 0;
-        rdIdle = (topClks2 - botClks2) != 0;
-        cmdIdle = (topPerf1 - botPerf1) != 0;
-        GXGetGPStatus(&fifoErr, &fifoErr, &cmdRdy, &readIdle, &fifoErr);
-        debugPrintfxy(0x32, 0x78, lbl_8030C6A0 + 0x2c, cmdRdy, readIdle, xfStuck, cmdStuck, rdIdle, cmdIdle);
-        if (cmdStuck == 0 && rdIdle != 0) {
+        GXReadXfRasMetric(&xfBottomBefore, &xfTopBefore, &rasterReadyBefore, &setupReadyBefore);
+        GXReadXfRasMetric(&xfBottomAfter, &xfTopAfter, &rasterReadyAfter, &setupReadyAfter);
+        xfTopUnchanged = (xfTopAfter - xfTopBefore) == 0;
+        xfBottomUnchanged = (xfBottomAfter - xfBottomBefore) == 0;
+        setupReadyAdvanced = (setupReadyAfter - setupReadyBefore) != 0;
+        rasterReadyAdvanced = (rasterReadyAfter - rasterReadyBefore) != 0;
+        GXGetGPStatus(&unusedStatus, &unusedStatus, &fifoReadIdle, &commandIdle, &unusedStatus);
+        debugPrintfxy(0x32, 0x78, lbl_8030C6A0 + 0x2c, fifoReadIdle, commandIdle, xfTopUnchanged, xfBottomUnchanged,
+                      setupReadyAdvanced, rasterReadyAdvanced);
+        if (xfBottomUnchanged == 0 && setupReadyAdvanced != 0) {
             debugPrintfxy(0x32, 0x8c, lbl_8030C6A0 + 0x48);
-        } else if (xfStuck == 0 && cmdStuck != 0 && rdIdle != 0) {
+        } else if (xfTopUnchanged == 0 && xfBottomUnchanged != 0 && setupReadyAdvanced != 0) {
             debugPrintfxy(0x32, 0x8c, lbl_8030C6A0 + 0x68);
-        } else if (readIdle == 0 && xfStuck != 0 && cmdStuck != 0 && rdIdle != 0) {
+        } else if (commandIdle == 0 && xfTopUnchanged != 0 && xfBottomUnchanged != 0 && setupReadyAdvanced != 0) {
             debugPrintfxy(0x32, 0x8c, lbl_8030C6A0 + 0x90);
-        } else if (cmdRdy != 0 && readIdle != 0 && xfStuck != 0 && cmdStuck != 0 && rdIdle != 0 && cmdIdle != 0) {
+        } else if (fifoReadIdle != 0 && commandIdle != 0 && xfTopUnchanged != 0 && xfBottomUnchanged != 0 &&
+                   setupReadyAdvanced != 0 && rasterReadyAdvanced != 0) {
             debugPrintfxy(0x32, 0x8c, lbl_8030C6A0 + 0xb4);
         } else {
             debugPrintfxy(0x32, 0x8c, lbl_8030C6A0 + 0xe4);
@@ -4209,14 +4560,13 @@ void gpuErrorHandler(u32 retraceCount) {
         debugPrintfxy(0x32, 0xa0, sProgramCounterFormat, 0);
     }
 }
-void logGpuHang(void);
 
 void videoSwapFrameBuffers(u32 retraceCount) {
     u16 sync;
-    void* tok[3];
+    VideoFlipToken token;
     GXFifoObj fifo;
 
-    gRetraceCountSinceFlip = gRetraceCountSinceFlip + 1;
+    gRetraceCountSinceFlip += 1;
     sync = GXReadDrawSync();
     if (sync == (u16)(gLastDrawSyncToken + 1)) {
         gLastDrawSyncToken = sync;
@@ -4231,7 +4581,7 @@ void videoSwapFrameBuffers(u32 retraceCount) {
         lbl_803DB5C8 = gRetraceCountSinceFlip;
         gRetraceCountSinceFlip = 0;
     }
-    gGpuStallRetraceCount = gGpuStallRetraceCount + 1;
+    gGpuStallRetraceCount += 1;
     if (gGpuHangRecoveryEnabled != 0 && (u32)gGpuStallRetraceCount > 18000) {
         logGpuHang();
         mapBlockGpuRecoveryHook();
@@ -4242,23 +4592,23 @@ void videoSwapFrameBuffers(u32 retraceCount) {
         GXSetGPFifo(&fifo);
         gGxFifoObj = GXInit(gGxFifoBase, gGxFifoSize);
         if (Queue_IsEmpty(&gVideoFlipQueue) == 0) {
-            Queue_Pop(&gVideoFlipQueue, tok);
+            Queue_Pop(&gVideoFlipQueue, &token);
         }
-        OSWakeupThread((OSThreadQueue*)&gVideoFlipWaitQueue);
+        OSWakeupThread(&gVideoFlipWaitQueue);
         if (Queue_IsEmpty(&gVideoFlipQueue) != 0) {
             GXDisableBreakPt();
             gGxBreakPtEnabled = 0;
         } else {
-            Queue_Peek(&gVideoFlipQueue, tok);
-            GXEnableBreakPt(tok[0]);
+            Queue_Peek(&gVideoFlipQueue, &token);
+            GXEnableBreakPt(token.fifoWritePointer);
         }
-        gxSetGPMetricsEnabled(1);
+        videoSetGpuHangMetricsEnabled(1);
     }
 }
 
 void videoBreakPointCallback(void) {
-    void* peek[3];
-    void* tok[3];
+    VideoFlipToken peek;
+    VideoFlipToken token;
     int i;
 
     if (gAttractMovieState == 2 || gAttractMovieState == 3) {
@@ -4273,31 +4623,31 @@ void videoBreakPointCallback(void) {
     }
     gDepthReadResultCount = gDepthReadPendingCount;
     gDepthReadPendingCount = 0;
-    if (peek[2] == displayFrameBuffer) {
+    if (peek.frameBuffer == displayFrameBuffer) {
         gFlipTokenHeldForDisplayedFb = 1;
         gFrameBufferFlipped = 0;
     } else {
-        Queue_Pop(&gVideoFlipQueue, tok);
+        Queue_Pop(&gVideoFlipQueue, &token);
         gGpuStallRetraceCount = 0;
-        OSWakeupThread((OSThreadQueue*)&gVideoFlipWaitQueue);
+        OSWakeupThread(&gVideoFlipWaitQueue);
         if (Queue_IsEmpty(&gVideoFlipQueue) != 0) {
             GXDisableBreakPt();
             gGxBreakPtEnabled = 0;
         } else {
-            Queue_Peek(&gVideoFlipQueue, tok);
-            GXEnableBreakPt(tok[0]);
+            Queue_Peek(&gVideoFlipQueue, &token);
+            GXEnableBreakPt(token.fifoWritePointer);
             gGxBreakPtEnabled = 1;
         }
     }
 }
 
 RingBufferQueue gVideoFlipQueue;
-char gVideoFlipQueueBuffer[10 * 3 * sizeof(void*)];
+VideoFlipToken gVideoFlipQueueBuffer[VIDEO_FLIP_QUEUE_CAPACITY];
 OSStopwatch gFrameStopwatch;
 s16 gObjMapBlockInfo[0x9C];
-uintptr_t gResourceFileBuffers[0x58];
-uintptr_t gMapRomListBuffers[0x78];
+void* gResourceFileBuffers[0x58];
+void* gMapRomListBuffers[0x78];
 u32 gResourceFileSizes[0x58];
 int gResourcePendingMapIds[0x58];
-u32 gObjBlockStatus[0x63F6];
+struct ResourceTableWorkspace gResourceTableWorkspace;
 u8 gResourceFileTable[0x160];

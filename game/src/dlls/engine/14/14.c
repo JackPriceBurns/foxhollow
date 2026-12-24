@@ -1,3 +1,4 @@
+#include "main/dll/dll_000E_partfx.h"
 #include "main/dll/partfxspawn_struct.h"
 #include "main/debug.h"
 #include "main/vecmath.h"
@@ -6,7 +7,6 @@
 #include "main/resource.h"
 #include "dolphin/math.h"
 #include "main/frame_timing.h"
-#include "main/dll/dll_000E_partfx.h"
 #include "main/dll/dll_001B_effect2.h"
 #include "stdlib.h"
 
@@ -45,9 +45,12 @@ u8 gPartfxCachedResourceCount;
 s16 gPartfxResourceTimeouts[20];
 PartFxSpawnParams gPartfxDefaultSpawnParams;
 
-int partfx_spawnObject(GameObject* sourceObj, int effectValue, PartFxSpawnParams* spawnParams, u32 spawnFlags,
-                       u8 modelId, f32* extraArgs) {
-    PartFxSpawnContext state;
+int partfx_spawnEffect(GameObject* sourceObj, int effectValue, PartFxSpawnParams* spawnParams, int spawnFlags,
+                       s8 sourceParam, void* extraArgs) {
+    struct {
+        int effectId;
+        f32* startPos;
+    } state;
     s16 i;
     int variant;
     MatrixTransform rot;
@@ -61,8 +64,8 @@ int partfx_spawnObject(GameObject* sourceObj, int effectValue, PartFxSpawnParams
             gPartfxCachedResourceCount += 1;
             gPartfxResourceModule00 = Resource_Acquire(0x1a, 2);
         }
-        return gPartfxResourceModule00->vtable->spawnObject(sourceObj, state.effectId, spawnParams, spawnFlags, modelId,
-                                                            extraArgs);
+        return gPartfxResourceModule00->vtable->spawnEffect(sourceObj, state.effectId, spawnParams, spawnFlags,
+                                                            sourceParam, extraArgs);
     }
     if (state.effectId > 0x257 && state.effectId < 0x2bc) {
         gPartfxResourceTimeouts[1] = 2000;
@@ -70,8 +73,8 @@ int partfx_spawnObject(GameObject* sourceObj, int effectValue, PartFxSpawnParams
             gPartfxCachedResourceCount += 1;
             gPartfxResourceModule01 = Resource_Acquire(0x1b, 2);
         }
-        return gPartfxResourceModule01->vtable->spawnObject(sourceObj, state.effectId, spawnParams, spawnFlags, modelId,
-                                                            extraArgs);
+        return gPartfxResourceModule01->vtable->spawnEffect(sourceObj, state.effectId, spawnParams, spawnFlags,
+                                                            sourceParam, extraArgs);
     }
     if (state.effectId > 0x1f3 && state.effectId < 0x258) {
         gPartfxResourceTimeouts[2] = 2000;
@@ -79,8 +82,8 @@ int partfx_spawnObject(GameObject* sourceObj, int effectValue, PartFxSpawnParams
             gPartfxCachedResourceCount += 1;
             gPartfxResourceModule02 = Resource_Acquire(0x1c, 2);
         }
-        return gPartfxResourceModule02->vtable->spawnObject(sourceObj, state.effectId, spawnParams, spawnFlags, modelId,
-                                                            extraArgs);
+        return gPartfxResourceModule02->vtable->spawnEffect(sourceObj, state.effectId, spawnParams, spawnFlags,
+                                                            sourceParam, extraArgs);
     }
     if (state.effectId > 0x18f && state.effectId < 0x1f4) {
         gPartfxResourceTimeouts[3] = 2000;
@@ -88,8 +91,8 @@ int partfx_spawnObject(GameObject* sourceObj, int effectValue, PartFxSpawnParams
             gPartfxCachedResourceCount += 1;
             gPartfxResourceModule03 = Resource_Acquire(0x1d, 2);
         }
-        return gPartfxResourceModule03->vtable->spawnObject(sourceObj, state.effectId, spawnParams, spawnFlags, modelId,
-                                                            extraArgs);
+        return gPartfxResourceModule03->vtable->spawnEffect(sourceObj, state.effectId, spawnParams, spawnFlags,
+                                                            sourceParam, extraArgs);
     }
     if (state.effectId > 0xc7 && state.effectId < 0x12c) {
         gPartfxResourceTimeouts[4] = 2000;
@@ -97,8 +100,8 @@ int partfx_spawnObject(GameObject* sourceObj, int effectValue, PartFxSpawnParams
             gPartfxCachedResourceCount += 1;
             gPartfxResourceModule04 = Resource_Acquire(0x1e, 2);
         }
-        return gPartfxResourceModule04->vtable->spawnObject(sourceObj, state.effectId, spawnParams, spawnFlags, modelId,
-                                                            extraArgs);
+        return gPartfxResourceModule04->vtable->spawnEffect(sourceObj, state.effectId, spawnParams, spawnFlags,
+                                                            sourceParam, extraArgs);
     }
     if (state.effectId > 0x419 && state.effectId < 0x44c) {
         gPartfxResourceTimeouts[5] = 2000;
@@ -106,8 +109,8 @@ int partfx_spawnObject(GameObject* sourceObj, int effectValue, PartFxSpawnParams
             gPartfxCachedResourceCount += 1;
             gPartfxResourceModule05 = Resource_Acquire(0x1f, 2);
         }
-        return gPartfxResourceModule05->vtable->spawnObject(sourceObj, state.effectId, spawnParams, spawnFlags, modelId,
-                                                            extraArgs);
+        return gPartfxResourceModule05->vtable->spawnEffect(sourceObj, state.effectId, spawnParams, spawnFlags,
+                                                            sourceParam, extraArgs);
     }
     if (state.effectId > 0x739 && state.effectId < 0x76c) {
         gPartfxResourceTimeouts[16] = 2000;
@@ -115,8 +118,8 @@ int partfx_spawnObject(GameObject* sourceObj, int effectValue, PartFxSpawnParams
             gPartfxCachedResourceCount += 1;
             gPartfxResourceModule16 = Resource_Acquire(0x2a, 2);
         }
-        return gPartfxResourceModule16->vtable->spawnObject(sourceObj, state.effectId, spawnParams, spawnFlags, modelId,
-                                                            extraArgs);
+        return gPartfxResourceModule16->vtable->spawnEffect(sourceObj, state.effectId, spawnParams, spawnFlags,
+                                                            sourceParam, extraArgs);
     }
     if (state.effectId - 0x84U <= 1 || state.effectId > 0x89 && state.effectId < 200) {
         gPartfxResourceTimeouts[6] = 2000;
@@ -124,8 +127,8 @@ int partfx_spawnObject(GameObject* sourceObj, int effectValue, PartFxSpawnParams
             gPartfxCachedResourceCount += 1;
             gPartfxResourceModule06 = Resource_Acquire(0x20, 2);
         }
-        return gPartfxResourceModule06->vtable->spawnObject(sourceObj, state.effectId, spawnParams, spawnFlags, modelId,
-                                                            extraArgs);
+        return gPartfxResourceModule06->vtable->spawnEffect(sourceObj, state.effectId, spawnParams, spawnFlags,
+                                                            sourceParam, extraArgs);
     }
     if (state.effectId > 0x3b5 && state.effectId < 0x3de) {
         gPartfxResourceTimeouts[8] = 2000;
@@ -133,8 +136,8 @@ int partfx_spawnObject(GameObject* sourceObj, int effectValue, PartFxSpawnParams
             gPartfxCachedResourceCount += 1;
             gPartfxResourceModule08 = Resource_Acquire(0x22, 2);
         }
-        return gPartfxResourceModule08->vtable->spawnObject(sourceObj, state.effectId, spawnParams, spawnFlags, modelId,
-                                                            extraArgs);
+        return gPartfxResourceModule08->vtable->spawnEffect(sourceObj, state.effectId, spawnParams, spawnFlags,
+                                                            sourceParam, extraArgs);
     }
     if (state.effectId > 0x351 && state.effectId < 0x384) {
         gPartfxResourceTimeouts[7] = 2000;
@@ -142,8 +145,8 @@ int partfx_spawnObject(GameObject* sourceObj, int effectValue, PartFxSpawnParams
             gPartfxCachedResourceCount += 1;
             gPartfxResourceModule07 = Resource_Acquire(0x21, 2);
         }
-        return gPartfxResourceModule07->vtable->spawnObject(sourceObj, state.effectId, spawnParams, spawnFlags, modelId,
-                                                            extraArgs);
+        return gPartfxResourceModule07->vtable->spawnEffect(sourceObj, state.effectId, spawnParams, spawnFlags,
+                                                            sourceParam, extraArgs);
     }
     if (state.effectId > 0x329 && state.effectId < 0x351) {
         gPartfxResourceTimeouts[9] = 2000;
@@ -151,8 +154,8 @@ int partfx_spawnObject(GameObject* sourceObj, int effectValue, PartFxSpawnParams
             gPartfxCachedResourceCount += 1;
             gPartfxResourceModule09 = Resource_Acquire(0x23, 2);
         }
-        return gPartfxResourceModule09->vtable->spawnObject(sourceObj, state.effectId, spawnParams, spawnFlags, modelId,
-                                                            extraArgs);
+        return gPartfxResourceModule09->vtable->spawnEffect(sourceObj, state.effectId, spawnParams, spawnFlags,
+                                                            sourceParam, extraArgs);
     }
     if (state.effectId > 0x12b && state.effectId < 0x190) {
         gPartfxResourceTimeouts[10] = 2000;
@@ -160,8 +163,8 @@ int partfx_spawnObject(GameObject* sourceObj, int effectValue, PartFxSpawnParams
             gPartfxCachedResourceCount += 1;
             gPartfxResourceModule10 = Resource_Acquire(0x24, 2);
         }
-        return gPartfxResourceModule10->vtable->spawnObject(sourceObj, state.effectId, spawnParams, spawnFlags, modelId,
-                                                            extraArgs);
+        return gPartfxResourceModule10->vtable->spawnEffect(sourceObj, state.effectId, spawnParams, spawnFlags,
+                                                            sourceParam, extraArgs);
     }
     if (state.effectId > 0x47d && state.effectId < 0x4b0) {
         gPartfxResourceTimeouts[11] = 2000;
@@ -169,8 +172,8 @@ int partfx_spawnObject(GameObject* sourceObj, int effectValue, PartFxSpawnParams
             gPartfxCachedResourceCount += 1;
             gPartfxResourceModule11 = Resource_Acquire(0x25, 2);
         }
-        return gPartfxResourceModule11->vtable->spawnObject(sourceObj, state.effectId, spawnParams, spawnFlags, modelId,
-                                                            extraArgs);
+        return gPartfxResourceModule11->vtable->spawnEffect(sourceObj, state.effectId, spawnParams, spawnFlags,
+                                                            sourceParam, extraArgs);
     }
     if (state.effectId > 0x4af && state.effectId < 0x4e2) {
         gPartfxResourceTimeouts[12] = 2000;
@@ -178,8 +181,8 @@ int partfx_spawnObject(GameObject* sourceObj, int effectValue, PartFxSpawnParams
             gPartfxCachedResourceCount += 1;
             gPartfxResourceModule12 = Resource_Acquire(0x27, 2);
         }
-        return gPartfxResourceModule12->vtable->spawnObject(sourceObj, state.effectId, spawnParams, spawnFlags, modelId,
-                                                            extraArgs);
+        return gPartfxResourceModule12->vtable->spawnEffect(sourceObj, state.effectId, spawnParams, spawnFlags,
+                                                            sourceParam, extraArgs);
     }
     if (state.effectId >= 0x3e8 && state.effectId <= 0x419) {
         gPartfxResourceTimeouts[13] = 2000;
@@ -187,8 +190,8 @@ int partfx_spawnObject(GameObject* sourceObj, int effectValue, PartFxSpawnParams
             gPartfxCachedResourceCount += 1;
             gPartfxResourceModule13 = Resource_Acquire(0x28, 2);
         }
-        return gPartfxResourceModule13->vtable->spawnObject(sourceObj, state.effectId, spawnParams, spawnFlags, modelId,
-                                                            extraArgs);
+        return gPartfxResourceModule13->vtable->spawnEffect(sourceObj, state.effectId, spawnParams, spawnFlags,
+                                                            sourceParam, extraArgs);
     }
     if (state.effectId > 0x44b && state.effectId < 0x47e) {
         gPartfxResourceTimeouts[14] = 2000;
@@ -196,8 +199,8 @@ int partfx_spawnObject(GameObject* sourceObj, int effectValue, PartFxSpawnParams
             gPartfxCachedResourceCount += 1;
             gPartfxResourceModule14 = Resource_Acquire(0x26, 2);
         }
-        return gPartfxResourceModule14->vtable->spawnObject(sourceObj, state.effectId, spawnParams, spawnFlags, modelId,
-                                                            extraArgs);
+        return gPartfxResourceModule14->vtable->spawnEffect(sourceObj, state.effectId, spawnParams, spawnFlags,
+                                                            sourceParam, extraArgs);
     }
     if (state.effectId >= 0x6d7 && state.effectId <= 0x707) {
         gPartfxResourceTimeouts[15] = 2000;
@@ -205,8 +208,8 @@ int partfx_spawnObject(GameObject* sourceObj, int effectValue, PartFxSpawnParams
             gPartfxCachedResourceCount += 1;
             gPartfxResourceModule15 = Resource_Acquire(0x29, 2);
         }
-        return gPartfxResourceModule15->vtable->spawnObject(sourceObj, state.effectId, spawnParams, spawnFlags, modelId,
-                                                            extraArgs);
+        return gPartfxResourceModule15->vtable->spawnEffect(sourceObj, state.effectId, spawnParams, spawnFlags,
+                                                            sourceParam, extraArgs);
     }
     if (state.effectId >= 0x708 && state.effectId <= 0x739) {
         gPartfxResourceTimeouts[17] = 2000;
@@ -214,8 +217,8 @@ int partfx_spawnObject(GameObject* sourceObj, int effectValue, PartFxSpawnParams
             gPartfxCachedResourceCount += 1;
             gPartfxResourceModule17 = Resource_Acquire(0x2b, 2);
         }
-        return gPartfxResourceModule17->vtable->spawnObject(sourceObj, state.effectId, spawnParams, spawnFlags, modelId,
-                                                            extraArgs);
+        return gPartfxResourceModule17->vtable->spawnEffect(sourceObj, state.effectId, spawnParams, spawnFlags,
+                                                            sourceParam, extraArgs);
     }
     if (state.effectId >= 0x76c && state.effectId <= 0x79d) {
         gPartfxResourceTimeouts[18] = 2000;
@@ -223,8 +226,8 @@ int partfx_spawnObject(GameObject* sourceObj, int effectValue, PartFxSpawnParams
             gPartfxCachedResourceCount += 1;
             gPartfxResourceModule18 = Resource_Acquire(0x2c, 2);
         }
-        return gPartfxResourceModule18->vtable->spawnObject(sourceObj, state.effectId, spawnParams, spawnFlags, modelId,
-                                                            extraArgs);
+        return gPartfxResourceModule18->vtable->spawnEffect(sourceObj, state.effectId, spawnParams, spawnFlags,
+                                                            sourceParam, extraArgs);
     }
     if (state.effectId >= 0x79e && state.effectId <= 0x833) {
         gPartfxResourceTimeouts[19] = 2000;
@@ -232,8 +235,8 @@ int partfx_spawnObject(GameObject* sourceObj, int effectValue, PartFxSpawnParams
             gPartfxCachedResourceCount += 1;
             gPartfxResourceModule19 = Resource_Acquire(0x2d, 2);
         }
-        return gPartfxResourceModule19->vtable->spawnObject(sourceObj, state.effectId, spawnParams, spawnFlags, modelId,
-                                                            extraArgs);
+        return gPartfxResourceModule19->vtable->spawnEffect(sourceObj, state.effectId, spawnParams, spawnFlags,
+                                                            sourceParam, extraArgs);
     }
     gPartfxSpawnAnimPhase0 += 0.001f;
     if (gPartfxSpawnAnimPhase0 > 1.0f) {
@@ -246,7 +249,7 @@ int partfx_spawnObject(GameObject* sourceObj, int effectValue, PartFxSpawnParams
     if (sourceObj == NULL) {
         return -1;
     }
-    if ((spawnFlags & 0x200000) != 0) {
+    if ((spawnFlags & 0x200000UL) != 0) {
         if (spawnParams == NULL) {
             return -1;
         }
@@ -257,14 +260,14 @@ int partfx_spawnObject(GameObject* sourceObj, int effectValue, PartFxSpawnParams
         cfg.sourceVecZ = spawnParams->rotZ;
         cfg.sourceVecY = spawnParams->rotY;
         cfg.sourceVecX = spawnParams->rotX;
-        cfg.modelIdByte = modelId;
+        cfg.sourceParam = sourceParam;
     }
     variant = '\0';
     cfg.behaviorFlags = 0x0;
     cfg.renderFlags = 0;
     cfg.effectIdByte = state.effectId;
     cfg.attachedSource = sourceObj;
-    *(state.startPos = &cfg.startPosX) = 0.0f;
+    *(state.startPos = cfg.startPos) = 0.0f;
     cfg.startPosY = 0.0f;
     cfg.startPosZ = 0.0f;
     cfg.velocityX = 0.0f;
@@ -272,7 +275,7 @@ int partfx_spawnObject(GameObject* sourceObj, int effectValue, PartFxSpawnParams
     cfg.velocityZ = 0.0f;
     cfg.scale = 0.0f;
     cfg.lifetimeFrames = 0;
-    cfg.quadVertex3Pad06 = 0xffffffff;
+    cfg.impactEffectId = 0xffffffff;
     cfg.initialAlpha = 0xff;
     cfg.linkGroup = 0;
     cfg.textureId = 0;
@@ -669,7 +672,7 @@ int partfx_spawnObject(GameObject* sourceObj, int effectValue, PartFxSpawnParams
         cfg.initialAlpha = 0xff;
         cfg.behaviorFlags = 0x80480110;
         if (extraArgs != NULL) {
-            cfg.behaviorFlags |= 0x40000000LL;
+            cfg.behaviorFlags |= 0x40000000;
         }
         cfg.textureId = 0x85;
         break;
@@ -682,7 +685,7 @@ int partfx_spawnObject(GameObject* sourceObj, int effectValue, PartFxSpawnParams
         cfg.initialAlpha = 0xff;
         cfg.behaviorFlags = 0x80480110;
         if (extraArgs != NULL) {
-            cfg.behaviorFlags |= 0x40000000LL;
+            cfg.behaviorFlags |= 0x40000000;
         }
         cfg.textureId = 0x84;
         break;
@@ -695,7 +698,7 @@ int partfx_spawnObject(GameObject* sourceObj, int effectValue, PartFxSpawnParams
         cfg.initialAlpha = 0xff;
         cfg.behaviorFlags = 0x80480110;
         if (extraArgs != NULL) {
-            cfg.behaviorFlags |= 0x40000000LL;
+            cfg.behaviorFlags |= 0x40000000;
         }
         cfg.textureId = 0xc0f;
         break;
@@ -709,7 +712,7 @@ int partfx_spawnObject(GameObject* sourceObj, int effectValue, PartFxSpawnParams
         cfg.initialAlpha = 0xff;
         cfg.behaviorFlags = 0x80480110;
         if (extraArgs != NULL) {
-            cfg.behaviorFlags |= 0x40000000LL;
+            cfg.behaviorFlags |= 0x40000000;
         }
         cfg.textureId = 0x157;
         break;
@@ -859,7 +862,7 @@ int partfx_spawnObject(GameObject* sourceObj, int effectValue, PartFxSpawnParams
         cfg.renderFlags = 0x2000000;
         cfg.textureId = 0xc0e;
         cfg.initialAlpha = 0xff;
-        cfg.quadVertex3Pad06 = 0x548;
+        cfg.impactEffectId = 0x548;
         cfg.sourceVecX = 200;
         cfg.sourceVecY = 0;
         cfg.sourceVecX = 0;
@@ -869,7 +872,7 @@ int partfx_spawnObject(GameObject* sourceObj, int effectValue, PartFxSpawnParams
         cfg.sourceScale = 1.0f;
         cfg.lifetimeFrames = randomGetRange(0, 0x14) + 0x28;
         cfg.linkGroup = 0x10;
-        cfg.behaviorFlags |= 0x20000LL;
+        cfg.behaviorFlags |= 0x20000;
         break;
     case 0x548:
         if (spawnParams == NULL) {
@@ -907,9 +910,9 @@ int partfx_spawnObject(GameObject* sourceObj, int effectValue, PartFxSpawnParams
             *state.startPos = spawnParams->posX;
             cfg.startPosY = spawnParams->posY;
             cfg.startPosZ = spawnParams->posZ;
-            *state.startPos -= ((GameObject*)cfg.attachedSource)->anim.worldPosX;
-            cfg.startPosY = cfg.startPosY - ((GameObject*)cfg.attachedSource)->anim.worldPosY;
-            cfg.startPosZ = cfg.startPosZ - ((GameObject*)cfg.attachedSource)->anim.worldPosZ;
+            *state.startPos -= cfg.attachedSource->anim.worldPosX;
+            cfg.startPosY = cfg.startPosY - cfg.attachedSource->anim.worldPosY;
+            cfg.startPosZ = cfg.startPosZ - cfg.attachedSource->anim.worldPosZ;
         }
         if (randomGetRange(0, 0x28) == 0) {
             cfg.scale = 0.0003f;
@@ -939,9 +942,9 @@ int partfx_spawnObject(GameObject* sourceObj, int effectValue, PartFxSpawnParams
             *state.startPos = spawnParams->posX;
             cfg.startPosY = spawnParams->posY;
             cfg.startPosZ = spawnParams->posZ;
-            *state.startPos = *state.startPos - ((GameObject*)cfg.attachedSource)->anim.worldPosX;
-            cfg.startPosY = cfg.startPosY - ((GameObject*)cfg.attachedSource)->anim.worldPosY;
-            cfg.startPosZ = cfg.startPosZ - ((GameObject*)cfg.attachedSource)->anim.worldPosZ;
+            *state.startPos = *state.startPos - cfg.attachedSource->anim.worldPosX;
+            cfg.startPosY = cfg.startPosY - cfg.attachedSource->anim.worldPosY;
+            cfg.startPosZ = cfg.startPosZ - cfg.attachedSource->anim.worldPosZ;
             cfg.velocityZ = 0.3f;
         }
         cfg.scale = 0.0015f;
@@ -950,7 +953,7 @@ int partfx_spawnObject(GameObject* sourceObj, int effectValue, PartFxSpawnParams
     case 0x53c:
 
         if (extraArgs != NULL) {
-            int alpha = cfg.initialAlpha = (int)(255.0f * (1.0f - *extraArgs));
+            int alpha = cfg.initialAlpha = (int)(255.0f * (1.0f - *(f32*)extraArgs));
             logPrintf(sModgfxAlphaDebugFormat, alpha);
         }
         cfg.scale = 4.0f;
@@ -1048,7 +1051,7 @@ int partfx_spawnObject(GameObject* sourceObj, int effectValue, PartFxSpawnParams
         rot.rotZ = sourceObj->anim.rotZ;
         rot.rotY = sourceObj->anim.rotY;
         rot.rotX = sourceObj->anim.rotX;
-        vecRotateZXY(&rot.rotX, &cfg.velocityX);
+        vecRotateZXY(&rot.rotX, cfg.velocity);
         cfg.initialAlpha = 0xcd;
         cfg.behaviorFlags = 0x100110;
         cfg.scale = 0.00003f * (f32)(s32)randomGetRange(0x96, 200);
@@ -1083,7 +1086,7 @@ int partfx_spawnObject(GameObject* sourceObj, int effectValue, PartFxSpawnParams
         rot.rotZ = sourceObj->anim.rotZ;
         rot.rotY = sourceObj->anim.rotY;
         rot.rotX = sourceObj->anim.rotX;
-        vecRotateZXY(&rot.rotX, &cfg.velocityX);
+        vecRotateZXY(&rot.rotX, cfg.velocity);
         cfg.scale = 0.0003f * (f32)(s32)randomGetRange(8, 0x14);
         cfg.lifetimeFrames = randomGetRange(0x3c, 0x78);
         cfg.behaviorFlags = 0x80180000;
@@ -1125,7 +1128,7 @@ int partfx_spawnObject(GameObject* sourceObj, int effectValue, PartFxSpawnParams
         rot.rotZ = sourceObj->anim.rotZ;
         rot.rotY = sourceObj->anim.rotY;
         rot.rotX = sourceObj->anim.rotX;
-        vecRotateZXY(&rot.rotX, &cfg.velocityX);
+        vecRotateZXY(&rot.rotX, cfg.velocity);
         cfg.initialAlpha = 0xff;
         cfg.scale = 0.000006f * (f32)(s32)randomGetRange(0x96, 200);
         cfg.behaviorFlags = 0x2000110;
@@ -1146,7 +1149,7 @@ int partfx_spawnObject(GameObject* sourceObj, int effectValue, PartFxSpawnParams
         rot.rotZ = sourceObj->anim.rotZ;
         rot.rotY = sourceObj->anim.rotY;
         rot.rotX = sourceObj->anim.rotX;
-        vecRotateZXY(&rot.rotX, &cfg.velocityX);
+        vecRotateZXY(&rot.rotX, cfg.velocity);
         cfg.initialAlpha = 0xff;
         cfg.scale = 0.00004f * (f32)(s32)randomGetRange(10, 0x14);
         cfg.behaviorFlags = 0x2000110;
@@ -1268,9 +1271,9 @@ int partfx_spawnObject(GameObject* sourceObj, int effectValue, PartFxSpawnParams
             *state.startPos = spawnParams->posX;
             cfg.startPosY = spawnParams->posY;
             cfg.startPosZ = spawnParams->posZ;
-            *state.startPos -= ((GameObject*)cfg.attachedSource)->anim.worldPosX;
-            cfg.startPosY = cfg.startPosY - ((GameObject*)cfg.attachedSource)->anim.worldPosY;
-            cfg.startPosZ = cfg.startPosZ - ((GameObject*)cfg.attachedSource)->anim.worldPosZ;
+            *state.startPos -= cfg.attachedSource->anim.worldPosX;
+            cfg.startPosY = cfg.startPosY - cfg.attachedSource->anim.worldPosY;
+            cfg.startPosZ = cfg.startPosZ - cfg.attachedSource->anim.worldPosZ;
         }
         cfg.scale = 0.0003148f;
         cfg.lifetimeFrames = 0x14;
@@ -1320,10 +1323,11 @@ int partfx_spawnObject(GameObject* sourceObj, int effectValue, PartFxSpawnParams
         } else {
             cfg.scale = 0.00135f * (f32)(s32)randomGetRange(0x28, 0x50);
             cfg.initialAlpha = 10;
-            cfg.behaviorFlags |= 0x100000LL;
+            cfg.behaviorFlags |= 0x100000;
         }
         if (randomGetRange(0, 10) == 0) {
-            spawnFlags ^= 4LL;
+            PartfxFlags toggle = PARTFXFLAG_4;
+            spawnFlags ^= toggle;
             spawnFlags |= 1;
         }
         cfg.lifetimeFrames = 0xdc;
@@ -1334,7 +1338,7 @@ int partfx_spawnObject(GameObject* sourceObj, int effectValue, PartFxSpawnParams
         cfg.overrideColor1 = 0x30f7;
         cfg.overrideColor2 = 10000;
         cfg.renderFlags = 0x20;
-        cfg.renderFlags |= 0x100000LL;
+        cfg.renderFlags |= 0x100000;
         cfg.textureId = 0x60;
         break;
     case 0x3b9:
@@ -1374,7 +1378,7 @@ int partfx_spawnObject(GameObject* sourceObj, int effectValue, PartFxSpawnParams
         cfg.behaviorFlags = 0x588008;
         cfg.renderFlags = 0x10000;
         cfg.textureId = 0x23b;
-        cfg.quadVertex3Pad06 = 4;
+        cfg.impactEffectId = 4;
         break;
     case 0x4:
         cfg.velocityY = 0.004f * (f32)(s32)randomGetRange(10, 0x14);
@@ -1639,7 +1643,7 @@ int partfx_spawnObject(GameObject* sourceObj, int effectValue, PartFxSpawnParams
         cfg.linkGroup = 0x20;
         cfg.scale = 0.016f;
         cfg.lifetimeFrames = 0x50;
-        cfg.quadVertex3Pad06 = 0x67;
+        cfg.impactEffectId = 0x67;
         cfg.behaviorFlags = 0x400000;
         cfg.textureId = 0x156;
         break;
@@ -1746,7 +1750,7 @@ int partfx_spawnObject(GameObject* sourceObj, int effectValue, PartFxSpawnParams
         cfg.scale = 0.04f;
         cfg.lifetimeFrames = 400;
         cfg.linkGroup = 0;
-        cfg.quadVertex3Pad06 = 0x4e;
+        cfg.impactEffectId = 0x4e;
         cfg.behaviorFlags = 0x20100;
         cfg.textureId = 0xdf;
         cfg.sourcePosX = 0.0f;
@@ -1772,7 +1776,7 @@ int partfx_spawnObject(GameObject* sourceObj, int effectValue, PartFxSpawnParams
         cfg.scale = 0.012f;
         cfg.lifetimeFrames = 0x78;
         cfg.linkGroup = 0;
-        cfg.quadVertex3Pad06 = 0x4b;
+        cfg.impactEffectId = 0x4b;
         cfg.behaviorFlags = 0x70000;
         cfg.textureId = randomGetRange(0, 3) + 0xdd;
         cfg.sourcePosX = 0.0f;
@@ -1841,13 +1845,13 @@ int partfx_spawnObject(GameObject* sourceObj, int effectValue, PartFxSpawnParams
             cfg.textureId = 0x5c;
             if ((cfg.behaviorFlags & 1) != 0) {
                 if (cfg.attachedSource != NULL) {
-                    cfg.startPosX = cfg.startPosX + ((GameObject*)cfg.attachedSource)->anim.localPosX;
-                    cfg.startPosY = cfg.startPosY + ((GameObject*)cfg.attachedSource)->anim.localPosY;
-                    cfg.startPosZ = cfg.startPosZ + ((GameObject*)cfg.attachedSource)->anim.localPosZ;
+                    cfg.startPosX = cfg.startPosX + cfg.attachedSource->anim.localPosX;
+                    cfg.startPosY = cfg.startPosY + cfg.attachedSource->anim.localPosY;
+                    cfg.startPosZ = cfg.startPosZ + cfg.attachedSource->anim.localPosZ;
                 } else {
-                    cfg.startPosX = cfg.startPosX + cfg.sourcePosX;
-                    cfg.startPosY = cfg.startPosY + cfg.sourcePosY;
-                    cfg.startPosZ = cfg.startPosZ + cfg.sourcePosZ;
+                    cfg.startPosX += cfg.sourcePosX;
+                    cfg.startPosY += cfg.sourcePosY;
+                    cfg.startPosZ += cfg.sourcePosZ;
                 }
             }
             (*gExpgfxInterface)->spawnEffect(&cfg, 0, state.effectId, 0);
@@ -1866,51 +1870,51 @@ int partfx_spawnObject(GameObject* sourceObj, int effectValue, PartFxSpawnParams
             cfg.startPosY = 35.0f;
             cfg.startPosZ = 10.0f - (f32)(s32)randomGetRange(0, 0x14);
             cfg.scale = 0.06f * (f32)(s32)randomGetRange(1, 3);
-            cfg.renderFlags |= 0x1000000LL;
+            cfg.renderFlags |= 0x1000000;
         } else if (state.effectId == 0x3e) {
             *state.startPos = 10.0f - (f32)(s32)randomGetRange(0, 0x14);
             cfg.startPosY = 220.0f;
             cfg.startPosZ = 10.0f - (f32)(s32)randomGetRange(0, 0x14);
             cfg.scale = 0.04f * (f32)(s32)randomGetRange(1, 3);
-            cfg.renderFlags |= 0x1000000LL;
+            cfg.renderFlags |= 0x1000000;
         } else if (state.effectId == 0x3f) {
             *state.startPos = 0.0f;
             cfg.startPosY = -18.0f;
             cfg.startPosZ = 0.0f;
             cfg.lifetimeFrames = 100;
             cfg.scale = 0.04f * (f32)(s32)randomGetRange(1, 3);
-            cfg.renderFlags |= 0x1000000LL;
+            cfg.renderFlags |= 0x1000000;
         } else if (state.effectId == 0x43) {
             *state.startPos = 110.0f;
             cfg.startPosY = 60.0f;
             cfg.startPosZ = -20.0f + (f32)(s32)randomGetRange(0, 0x78);
             cfg.scale = 0.01f * (f32)(s32)randomGetRange(1, 8);
-            cfg.behaviorFlags = cfg.behaviorFlags | 8;
-            cfg.renderFlags |= 0x1000000LL;
+            cfg.behaviorFlags |= 8;
+            cfg.renderFlags |= 0x1000000;
         } else if (state.effectId == 0x44) {
             *state.startPos = 110.0f;
             cfg.startPosY = 85.0f;
             cfg.startPosZ = (f32)(s32)randomGetRange(0, 0x78);
             cfg.velocityY = -0.26f;
             cfg.scale = 0.01f * (f32)(s32)randomGetRange(1, 8);
-            cfg.renderFlags |= 0x1000000LL;
+            cfg.renderFlags |= 0x1000000;
         }
         cfg.linkGroup = 0x20;
         cfg.textureId = 0x5f;
-        cfg.behaviorFlags = cfg.behaviorFlags | spawnFlags;
+        cfg.behaviorFlags |= spawnFlags;
         if ((cfg.behaviorFlags & 1) != 0) {
             if (cfg.attachedSource != NULL) {
-                *state.startPos = *state.startPos + ((GameObject*)cfg.attachedSource)->anim.worldPosX;
-                cfg.startPosY = cfg.startPosY + ((GameObject*)cfg.attachedSource)->anim.worldPosY;
-                cfg.startPosZ = cfg.startPosZ + ((GameObject*)cfg.attachedSource)->anim.worldPosZ;
+                *state.startPos = *state.startPos + cfg.attachedSource->anim.worldPosX;
+                cfg.startPosY = cfg.startPosY + cfg.attachedSource->anim.worldPosY;
+                cfg.startPosZ = cfg.startPosZ + cfg.attachedSource->anim.worldPosZ;
             } else {
                 *state.startPos = *state.startPos + cfg.sourcePosX;
-                cfg.startPosY = cfg.startPosY + cfg.sourcePosY;
-                cfg.startPosZ = cfg.startPosZ + cfg.sourcePosZ;
+                cfg.startPosY += cfg.sourcePosY;
+                cfg.startPosZ += cfg.sourcePosZ;
             }
         }
         if (state.effectId == 0x3e || state.effectId == 0x3f) {
-            cfg.behaviorFlags |= 0x8000000LL;
+            cfg.behaviorFlags |= 0x8000000;
         }
         break;
     case 0x48:
@@ -1934,7 +1938,7 @@ int partfx_spawnObject(GameObject* sourceObj, int effectValue, PartFxSpawnParams
         rot.rotZ = 2000 - randomGetRange(0, 4000);
         rot.rotY = 2000 - randomGetRange(0, 4000);
         rot.rotX = 2000 - randomGetRange(0, 4000);
-        vecRotateZXY(&rot.rotX, &cfg.velocityX);
+        vecRotateZXY(&rot.rotX, cfg.velocity);
         cfg.scale = 0.0036f;
         cfg.lifetimeFrames = 0x50;
         cfg.linkGroup = 8;
@@ -1954,9 +1958,9 @@ int partfx_spawnObject(GameObject* sourceObj, int effectValue, PartFxSpawnParams
             cfg.textureId = 0x30;
             if (cfg.behaviorFlags & 1) {
                 if (cfg.attachedSource != NULL) {
-                    *state.startPos += ((GameObject*)cfg.attachedSource)->anim.localPosX;
-                    cfg.startPosY += +((GameObject*)cfg.attachedSource)->anim.localPosY;
-                    cfg.startPosZ += ((GameObject*)cfg.attachedSource)->anim.localPosZ;
+                    *state.startPos += cfg.attachedSource->anim.localPosX;
+                    cfg.startPosY += +cfg.attachedSource->anim.localPosY;
+                    cfg.startPosZ += cfg.attachedSource->anim.localPosZ;
                 } else {
                     *state.startPos += cfg.sourcePosX;
                     cfg.startPosY += +cfg.sourcePosY;
@@ -2031,7 +2035,7 @@ int partfx_spawnObject(GameObject* sourceObj, int effectValue, PartFxSpawnParams
         cfg.velocityY = 0.07f * (f32)(s32)randomGetRange(4, 10);
         cfg.scale = 0.00005f * (f32)(s32)randomGetRange(0x28, 0x50);
         cfg.lifetimeFrames = 0x15e;
-        cfg.quadVertex3Pad06 = 0x85;
+        cfg.impactEffectId = 0x85;
         cfg.initialAlpha = 0xff;
         cfg.behaviorFlags = 0x80400201;
         cfg.textureId = 0xdf;
@@ -2210,7 +2214,7 @@ int partfx_spawnObject(GameObject* sourceObj, int effectValue, PartFxSpawnParams
         rot.rotZ = rotZ;
         rot.rotY = rotY;
         rot.rotX = rotX;
-        vecRotateZXY(&rot.rotX, &cfg.velocityX);
+        vecRotateZXY(&rot.rotX, cfg.velocity);
         cfg.scale = 0.0005f;
         cfg.lifetimeFrames = 0x32;
         cfg.textureSetupFlags = 0;
@@ -2292,14 +2296,14 @@ int partfx_spawnObject(GameObject* sourceObj, int effectValue, PartFxSpawnParams
     case 0x26:
         *state.startPos = (f32)(s32)randomGetRange(0xffffffff, 1);
         if (extraArgs != NULL) {
-            *state.startPos = *state.startPos + extraArgs[1];
+            *state.startPos = *state.startPos + ((f32*)extraArgs)[1];
         }
         cfg.startPosY = 0.0f;
         cfg.startPosZ = (f32)(s32)randomGetRange(0xffffffff, 1);
         cfg.velocityY = 0.05f;
         cfg.scale = 0.005f;
         if (extraArgs != NULL) {
-            cfg.lifetimeFrames = (s32)*extraArgs;
+            cfg.lifetimeFrames = (s32) * (f32*)extraArgs;
         } else {
             cfg.lifetimeFrames = 0x78;
         }
@@ -2445,7 +2449,7 @@ int partfx_spawnObject(GameObject* sourceObj, int effectValue, PartFxSpawnParams
         cfg.scale = 0.0011f;
         cfg.lifetimeFrames = 0x104;
         cfg.behaviorFlags = 0x1000202;
-        cfg.quadVertex3Pad06 = 0x1e;
+        cfg.impactEffectId = 0x1e;
         *state.startPos = 0.0f;
         cfg.startPosY = 100.0f;
         cfg.startPosZ = 0.0f;
@@ -2453,7 +2457,7 @@ int partfx_spawnObject(GameObject* sourceObj, int effectValue, PartFxSpawnParams
         cfg.scale = 0.0025f;
         cfg.lifetimeFrames = 0xa0;
         cfg.behaviorFlags = 0x1000204;
-        cfg.behaviorFlags |= 0x10000000LL;
+        cfg.behaviorFlags |= 0x10000000;
         cfg.textureId = 0x151;
         break;
     case 0x74:
@@ -2590,9 +2594,9 @@ int partfx_spawnObject(GameObject* sourceObj, int effectValue, PartFxSpawnParams
         *state.startPos = spawnParams->posX;
         cfg.startPosY = spawnParams->posY;
         cfg.startPosZ = spawnParams->posZ;
-        cfg.velocityX = *extraArgs;
-        cfg.velocityY = extraArgs[1];
-        cfg.velocityZ = extraArgs[2];
+        cfg.velocityX = *(f32*)extraArgs;
+        cfg.velocityY = ((f32*)extraArgs)[1];
+        cfg.velocityZ = ((f32*)extraArgs)[2];
         cfg.scale = 0.001f;
         cfg.lifetimeFrames = 0x28;
         cfg.initialAlpha = (u8)spawnParams->scale;
@@ -2848,7 +2852,7 @@ int partfx_spawnObject(GameObject* sourceObj, int effectValue, PartFxSpawnParams
                 cfg.colorWord0 = 0x6574;
                 cfg.colorWord1 = 0x9f9;
                 cfg.colorWord2 = 0xffff;
-                cfg.renderFlags = cfg.renderFlags | 0x20;
+                cfg.renderFlags |= 0x20;
             } else if (variantU == '\x02') {
                 cfg.overrideColor0 = 0xff65;
                 cfg.overrideColor1 = 0xd23c;
@@ -2856,7 +2860,7 @@ int partfx_spawnObject(GameObject* sourceObj, int effectValue, PartFxSpawnParams
                 cfg.colorWord0 = 0xffc4;
                 cfg.colorWord1 = 0xdc81;
                 cfg.colorWord2 = 0x2603;
-                cfg.renderFlags = cfg.renderFlags | 0x20;
+                cfg.renderFlags |= 0x20;
                 cfg.scale *= 1.2f;
             } else if (variantU == '\x03') {
                 cfg.overrideColor0 = 0xfebe;
@@ -2865,7 +2869,7 @@ int partfx_spawnObject(GameObject* sourceObj, int effectValue, PartFxSpawnParams
                 cfg.colorWord0 = 0xfd2c;
                 cfg.colorWord1 = 0x8e5;
                 cfg.colorWord2 = 0x1f5;
-                cfg.renderFlags = cfg.renderFlags | 0x20;
+                cfg.renderFlags |= 0x20;
                 cfg.scale *= 1.1f;
             }
         }
@@ -2897,7 +2901,7 @@ int partfx_spawnObject(GameObject* sourceObj, int effectValue, PartFxSpawnParams
                 cfg.colorWord0 = 0x6574;
                 cfg.colorWord1 = 0x9f9;
                 cfg.colorWord2 = 0xffff;
-                cfg.renderFlags = cfg.renderFlags | 0x20;
+                cfg.renderFlags |= 0x20;
                 cfg.scale *= 0.7f;
             } else if (variantU == '\x02') {
                 cfg.overrideColor0 = 0xff65;
@@ -2906,7 +2910,7 @@ int partfx_spawnObject(GameObject* sourceObj, int effectValue, PartFxSpawnParams
                 cfg.colorWord0 = 0xffc4;
                 cfg.colorWord1 = 0xdc81;
                 cfg.colorWord2 = 0x2603;
-                cfg.renderFlags = cfg.renderFlags | 0x20;
+                cfg.renderFlags |= 0x20;
             } else if (variantU == '\x03') {
                 cfg.overrideColor0 = 0xfebe;
                 cfg.overrideColor1 = 0x5cb2;
@@ -2914,7 +2918,7 @@ int partfx_spawnObject(GameObject* sourceObj, int effectValue, PartFxSpawnParams
                 cfg.colorWord0 = 0xfd2c;
                 cfg.colorWord1 = 0x8e5;
                 cfg.colorWord2 = 0x1f5;
-                cfg.renderFlags = cfg.renderFlags | 0x20;
+                cfg.renderFlags |= 0x20;
                 cfg.scale *= 1.4f;
             } else if (variantU == '\x04') {
                 cfg.overrideColor0 = 0xffff;
@@ -2923,7 +2927,7 @@ int partfx_spawnObject(GameObject* sourceObj, int effectValue, PartFxSpawnParams
                 cfg.colorWord0 = 0;
                 cfg.colorWord1 = 0xffff;
                 cfg.colorWord2 = 0;
-                cfg.renderFlags = cfg.renderFlags | 0x20;
+                cfg.renderFlags |= 0x20;
                 cfg.scale *= 1.7f;
             } else if (variantU == '\x05') {
                 cfg.overrideColor0 = 0xffff;
@@ -2932,7 +2936,7 @@ int partfx_spawnObject(GameObject* sourceObj, int effectValue, PartFxSpawnParams
                 cfg.colorWord0 = 0xffff;
                 cfg.colorWord1 = 0;
                 cfg.colorWord2 = 0;
-                cfg.renderFlags = cfg.renderFlags | 0x20;
+                cfg.renderFlags |= 0x20;
                 cfg.scale *= 1.7f;
             } else if (variantU == '\x06') {
                 cfg.overrideColor0 = 0xffff;
@@ -2941,7 +2945,7 @@ int partfx_spawnObject(GameObject* sourceObj, int effectValue, PartFxSpawnParams
                 cfg.colorWord0 = 0xffff;
                 cfg.colorWord1 = 0x7fff;
                 cfg.colorWord2 = 0;
-                cfg.renderFlags = cfg.renderFlags | 0x20;
+                cfg.renderFlags |= 0x20;
                 cfg.scale *= 1.7f;
             } else if (variantU == '\a') {
                 cfg.overrideColor0 = 0xffff;
@@ -2950,7 +2954,7 @@ int partfx_spawnObject(GameObject* sourceObj, int effectValue, PartFxSpawnParams
                 cfg.colorWord0 = 0xffff;
                 cfg.colorWord1 = 0xffff;
                 cfg.colorWord2 = 0;
-                cfg.renderFlags = cfg.renderFlags | 0x20;
+                cfg.renderFlags |= 0x20;
                 cfg.scale *= 1.7f;
             } else if (variantU == '\b') {
                 cfg.overrideColor0 = 0xffff;
@@ -2959,7 +2963,7 @@ int partfx_spawnObject(GameObject* sourceObj, int effectValue, PartFxSpawnParams
                 cfg.colorWord0 = 0;
                 cfg.colorWord1 = 0xffff;
                 cfg.colorWord2 = 0xffff;
-                cfg.renderFlags = cfg.renderFlags | 0x20;
+                cfg.renderFlags |= 0x20;
                 cfg.scale *= 1.7f;
             }
         }
@@ -3217,20 +3221,20 @@ int partfx_spawnObject(GameObject* sourceObj, int effectValue, PartFxSpawnParams
     default:
         return -1;
     }
-    cfg.behaviorFlags = cfg.behaviorFlags | spawnFlags;
+    cfg.behaviorFlags |= spawnFlags;
     if ((cfg.behaviorFlags & 1) != 0 && (cfg.behaviorFlags & 2) != 0) {
-        cfg.behaviorFlags ^= 2LL;
+        cfg.behaviorFlags ^= 2;
     }
     if ((cfg.behaviorFlags & 1) != 0) {
-        if ((spawnFlags & 0x200000) != 0) {
-            cfg.startPosX = cfg.startPosX + cfg.sourcePosX;
-            cfg.startPosY = cfg.startPosY + cfg.sourcePosY;
-            cfg.startPosZ = cfg.startPosZ + cfg.sourcePosZ;
+        if ((spawnFlags & 0x200000UL) != 0) {
+            cfg.startPosX += cfg.sourcePosX;
+            cfg.startPosY += cfg.sourcePosY;
+            cfg.startPosZ += cfg.sourcePosZ;
         } else {
             if (cfg.attachedSource != NULL) {
-                cfg.startPosX = cfg.startPosX + ((GameObject*)cfg.attachedSource)->anim.worldPosX;
-                cfg.startPosY = cfg.startPosY + ((GameObject*)cfg.attachedSource)->anim.worldPosY;
-                cfg.startPosZ = cfg.startPosZ + ((GameObject*)cfg.attachedSource)->anim.worldPosZ;
+                cfg.startPosX = cfg.startPosX + cfg.attachedSource->anim.worldPosX;
+                cfg.startPosY = cfg.startPosY + cfg.attachedSource->anim.worldPosY;
+                cfg.startPosZ = cfg.startPosZ + cfg.attachedSource->anim.worldPosZ;
             }
         }
     }
@@ -3239,7 +3243,7 @@ int partfx_spawnObject(GameObject* sourceObj, int effectValue, PartFxSpawnParams
 
 /* Tick global effect phases and expire the 20 cached particle resource
  * slots. */
-void partfx_updateFrameState(void) {
+void partfx_updateFrameState(int unused) {
     gPartfxFrameAnimPhase0 = gPartfxFrameAnimPhase0 + 0.001f * timeDelta;
     if (gPartfxFrameAnimPhase0 > 1.0f) {
         gPartfxFrameAnimPhase0 = 0.1f;
@@ -3431,8 +3435,8 @@ void partfx_release(void) {
     i = 0x14;
     p = gPartfxResourceTimeouts + 0x14;
     while ((s8)i != 0) {
-        p = p - 1;
-        i = i - 1;
+        p -= 1;
+        i -= 1;
         *p = 0;
     }
     if (gPartfxResourceModule00 != NULL) {
@@ -3524,8 +3528,8 @@ void partfx_initialise(void) {
     i = 0x14;
     p = gPartfxResourceTimeouts + 0x14;
     while ((s8)i != 0) {
-        p = p - 1;
-        i = i - 1;
+        p -= 1;
+        i -= 1;
         *p = 0;
     }
     gPartfxCachedResourceCount = 0;
@@ -3551,20 +3555,14 @@ EmitterCfg gEffect2VelocityRangeTable = {
     {0x00, 0x00},
 };
 
-EFFECT_RESOURCE_ADAPTERS(gPartfxResource, partfx_initialise, partfx_spawnObject, partfx_updateFrameState)
+RESOURCE_ACQUIRE_ADAPTER(gPartfxResourceAcquire, partfx_initialise)
 
-EffectResourceDescriptor partfx_funcs = {
-    {
-        {0, 0, 0, 0x00050000},
-        gPartfxResourceAcquire,
-        partfx_release,
-    },
-    {
-        NULL,
-        partfx_onMapSetup,
-        gPartfxResourceSpawn,
-        gPartfxResourceUpdate,
-    },
+PartFxDescriptor gPartfxDescriptor = {
+    {0, 0, 0},
+    0x00050000,
+    gPartfxResourceAcquire,
+    partfx_release,
+    {0, partfx_onMapSetup, partfx_spawnEffect, partfx_updateFrameState},
 };
 
 char sModgfxAlphaDebugFormat[10] = "alpha %d\n";

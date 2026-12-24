@@ -18,14 +18,17 @@
  * map-act 0x1d=3 and game bit 0x83c, and grants the defeat bit stored in the
  * placement (defeatedGameBit). Defeat anim events warp to map 0x79 and restore the HUD.
  */
+#include "dlls/objects/589_BossDrakor.h"
 #include "main/dll/partfx_interface.h"
 #include "main/objtype.h"
 #include "main/obj_link.h"
 #include "main/obj_path.h"
-#include "main/obj_query.h"
 #include "main/obj_trigger.h"
 #include "sys/objects.h"
 #include "main/frame_timing.h"
+#include "main/debug.h"
+#include "main/pi_dolphin.h"
+#include "dolphin/gx/GXFrameBuffer.h"
 #include "dolphin/math.h"
 #include "main/vecmath.h"
 #include "main/audio/sfx.h"
@@ -46,7 +49,7 @@
 #include "main/maketex_timer.h"
 #include "main/dll/dll_0282_barrelgener.h"
 #include "main/dll/dll_0262_drakormissile.h"
-#include "main/dll/dll_0271_drakorhoverpad.h"
+#include "dlls/objects/625_DrakorHoverpad.h"
 #include "main/dll/dll_0243_dbholecontrol1.h"
 #include "main/render_envfx.h"
 #include "sys/objects/lifecycle.h"
@@ -65,9 +68,10 @@
 #include "main/audio/sfx_trigger_ids.h"
 #include "main/audio/music_trigger_ids.h"
 #include "main/gamebit_ids.h"
-#include "main/dll/dll_024D_bossdrakor.h"
 #include "main/dll/dll_024E_drakordthornbush.h"
 #include "dlls/object_descriptor.h"
+
+s16 Obj_GetYawDeltaToObject(GameObject* obj, GameObject* target, f32* distanceOut);
 
 f32 gBossDrakorMissileTargetScatterFactor = 3.0f;
 f32 gBossDrakorMissileInitialSpeedFactor = 8.0f;
@@ -78,11 +82,9 @@ s16 gBossDrakorJawAnglePerTick = 0x2D8;
 int lbl_803DC19C[1] = {0};
 
 #define BOSSDRAKOR_MAP_ARENA          0x1d /* map-event id set to act 3 on boss defeat */
-#define BOSSDRAKOR_OBJGROUP           0x45
 #define BOSSDRAKOR_PARTFX             0x7ad
 #define BOSSDRAKOR_HIT_VOLUME_SLOT    5
 #define BOSSDRAKOR_AIRMETER_BGTEXTURE 0x63e /* HUD air-meter background texture id */
-#define DRAKORHOVERPAD_OBJGROUP       0x46  /* DLL 0x271 drakorhoverpad */
 #define BOSSDRAKOR_CHILD_OBJ_MISSILE  0x70f /* drakormissile (drakormissile_startActiveLaunch) */
 
 #define BOSSDRAKOR_SPELLSTONE_STATE_HELD 2
@@ -105,7 +107,7 @@ int bossdrakor_seqFn(GameObject* obj, int unused, ObjSeqState* animUpdate) {
     int i;
     GameObject* target;
     int eventId;
-    BossDrakorState* s = (BossDrakorState*)inner;
+    BossDrakorState* s = inner;
     inner->flags198.b10 = 1;
     if (s->textTimer > 0.0f) {
         gameTextShow(0x569);
@@ -119,7 +121,7 @@ int bossdrakor_seqFn(GameObject* obj, int unused, ObjSeqState* animUpdate) {
         switch (eventId) {
         case 6:
             target = objGetNearestTypeTo(DBHOLE_CONTROL1_OBJECT_GROUP, obj, 0);
-            if (target != NULL && (obj)->childCount != 0) {
+            if (target != NULL && obj->childCount != 0) {
                 (*(BossDrakorSpellStoneInterface**)target->anim.dll)
                     ->setState(target, BOSSDRAKOR_SPELLSTONE_STATE_HELD);
                 ObjLink_DetachChild(obj, target);
@@ -152,28 +154,28 @@ int bossdrakor_seqFn(GameObject* obj, int unused, ObjSeqState* animUpdate) {
     }
     return 0;
 }
+static inline int bossdrakor_clampStep(int frames, int delta) {
+    int r;
+    if (delta < -(frames << 8)) {
+        r = -(frames << 8);
+    } else {
+        int u = (delta > (frames << 8)) ? (frames << 8) : delta;
+        r = u;
+    }
+    return r;
+}
 void bossdrakor_updateHeadTracking(GameObject* obj, BossDrakorState* drakorState) {
     s16* neck;
     s16* upperJaw;
     s16* lowerJaw;
-    int neckDelta;
-    int neckStep;
-    int limitedNeckStep[1];
     int jawStep;
     s16 jawDelta;
     PartFxSpawnParams partfxParams;
 
     neck = objFindJointPoseVector(obj, 0xe);
     if (neck != NULL) {
-        neckDelta = (s16)-neck[0];
-        if (neckDelta < -(framesThisStep << 8)) {
-            neckStep = -(framesThisStep << 8);
-        } else {
-            limitedNeckStep[0] = (neckDelta > (framesThisStep << 8)) ? (framesThisStep << 8) : neckDelta;
-            neckStep = limitedNeckStep[0];
-        }
-        neck[0] += (s16)neckStep;
-        PSVECSubtract(&drakorState->homePos, (Vec*)&obj->anim.localPosX, &partfxParams.pos);
+        neck[0] += (s16)bossdrakor_clampStep(framesThisStep, (s16)-neck[0]);
+        PSVECSubtract(&drakorState->homePos, &obj->anim.localPos, &partfxParams.pos);
         partfxParams.scale = 1.0f;
         if (timerIsActive(&drakorState->jawAnimTimer) != 0) {
             upperJaw = objFindJointPoseVector(obj, 0xf);
@@ -200,7 +202,7 @@ void bossdrakor_updateHeadTracking(GameObject* obj, BossDrakorState* drakorState
                     }
                     if (drakorState->jawAnimTimer > 10.0f) {
                         partfxParams.arg3 = 45000;
-                        (*gPartfxInterface)->spawnObject((void*)obj, BOSSDRAKOR_PARTFX, &partfxParams, 1, -1, NULL);
+                        (*gPartfxInterface)->spawnEffect(obj, BOSSDRAKOR_PARTFX, &partfxParams, 1, -1, NULL);
                     }
                 }
             }
@@ -219,7 +221,7 @@ int bossdrakor_chooseNextMove(GameObject* obj, f32* speedOut) {
     Vec dir;
 
     drakorState = obj->extra;
-    PSVECNormalize((Vec*)&obj->anim.velocityX, &dir);
+    PSVECNormalize(&obj->anim.velocity, &dir);
     if (drakorState->moveState != 0) {
         *speedOut = 600.0f;
         return drakorState->moveState;
@@ -279,12 +281,12 @@ void bossdrakor_spawnAttackObjects(GameObject* obj, BossDrakorState* state, int 
             break;
         case 1:
             player = Obj_GetPlayerObject();
-            if ((state)->flags198.b40) {
-                if (Obj_IsLoadingLocked() != 0) {
+            if (state->flags198.b40) {
+                if ((u8)Obj_CanSetupObject() != 0) {
                     setup = Obj_AllocObjectSetup(0x20, BOSSDRAKOR_CHILD_OBJ_MISSILE);
-                    setup->posX = s->homePos.x;
-                    setup->posY = s->homePos.y;
-                    setup->posZ = s->homePos.z;
+                    setup->posX = s->homePosX;
+                    setup->posY = s->homePosY;
+                    setup->posZ = s->homePosZ;
                     setup->color[0] = 1;
                     setup->color[1] = 1;
                     setup->color[2] = 0xff;
@@ -293,25 +295,34 @@ void bossdrakor_spawnAttackObjects(GameObject* obj, BossDrakorState* state, int 
                         missile = loadObjectAtObject(obj, setup);
                         if (missile != NULL) {
                             prod = gBossDrakorMissileTargetScatterFactor *
-                                   Vec_distance(&(obj)->anim.worldPosX, &player->anim.worldPosX);
+                                   Vec_distance(&obj->anim.worldPosX, &player->anim.worldPosX);
                             target.x =
                                 player->anim.localPosX + (f32)(s32)randomGetRange(lo = (int)-prod, hi = (int)prod);
                             target.y = player->anim.localPosY + (f32)(s32)randomGetRange(lo, hi);
                             target.z = player->anim.localPosZ + (f32)(s32)randomGetRange(lo, hi);
-                            PSVECSubtract((Vec*)&player->anim.localPosX, &s->homePos, &vecA);
+                            PSVECSubtract(&player->anim.localPos, &s->homePos, &vecA);
                             PSVECSubtract(&target, &s->homePos, &vecB);
                             PSVECNormalize(&vecA, &vecA);
-                            spd = s->missileLeadFactor * PSVECDotProduct((Vec*)&player->anim.velocityX, &vecA) +
+                            spd = s->missileLeadFactor * PSVECDotProduct(&player->anim.velocity, &vecA) +
                                   s->missileBaseSpeed;
-                            PSVECScale(&vecA, (Vec*)&missile->anim.velocityX, spd);
+                            PSVECScale(&vecA, &missile->anim.velocity, spd);
                             mstate = (f32*)missile->extra;
                             PSVECScale(&vecA, &vecC, PSVECDotProduct(&vecA, &vecB));
                             PSVECSubtract(&vecB, &vecC, &vecC);
+#if !defined(VERSION_GSAE01) && !defined(VERSION_GSAJ01)
+                            prod = vecC.x;
+                            if (prod || vecC.y || vecC.z) {
+                                PSVECNormalize(&vecC, &vecC);
+                            }
+                            PSVECScale(&vecC, &missile->anim.velocity,
+                                       s->missileBaseSpeed * gBossDrakorMissileInitialSpeedFactor);
+#else
                             if (fhConfigRevision() == 0 || vecC.x != 0.0f || vecC.y != 0.0f || vecC.z != 0.0f) {
                                 PSVECNormalize(&vecC, &vecC);
-                                PSVECScale(&vecC, (Vec*)&missile->anim.velocityX,
+                                PSVECScale(&vecC, &missile->anim.velocity,
                                            s->missileBaseSpeed * gBossDrakorMissileInitialSpeedFactor);
                             }
+#endif
                             *mstate = spd;
                             drakormissile_startActiveLaunch((GameObject*)(missile));
                             storeZeroToFloatParam(&s->jawAnimTimer);
@@ -324,16 +335,16 @@ void bossdrakor_spawnAttackObjects(GameObject* obj, BossDrakorState* state, int 
             }
             break;
         case 2:
-            if (!(state)->flags198.b40) {
-                if (Obj_IsLoadingLocked() != 0) {
+            if (!state->flags198.b40) {
+                if ((u8)Obj_CanSetupObject() != 0) {
                     setup = Obj_AllocObjectSetup(0x24, BOSSDRAKOR_CHILD_OBJ_ATTACK);
                     setup->color[0] = 2;
                     setup->color[1] = 1;
                     setup->color[2] = 0xff;
                     setup->color[3] = 0xff;
-                    setup->posX = s->homePos.x;
-                    setup->posY = s->homePos.y;
-                    setup->posZ = s->homePos.z;
+                    setup->posX = s->homePosX;
+                    setup->posY = s->homePosY;
+                    setup->posZ = s->homePosZ;
                     ((DrakordThornbushPlacement*)setup)->regrowDelay = 0x3c;
                     ((DrakordThornbushPlacement*)setup)->baseRadius = gBossDrakorThornbushBaseRadius;
                     ((DrakordThornbushPlacement*)setup)->spawnHealth = gBossDrakorThornbushSpawnHealth;
@@ -364,13 +375,13 @@ void bossdrakor_handleActionEvent(GameObject* obj, BossDrakorState* state, int a
     }
     switch (action) {
     case 1:
-        if ((state)->flags198.b40) {
+        if (state->flags198.b40) {
             s->moveState = 0x12;
             if (s->lightObj != NULL) {
                 modelLightStruct_setEnabled(s->lightObj, 0, 1.0f);
             }
         } else {
-            (state)->flags198.b40 = 1;
+            state->flags198.b40 = 1;
             if (s->lightObj != NULL) {
                 modelLightStruct_setEnabled(s->lightObj, 1, 1.0f);
             }
@@ -415,7 +426,7 @@ void bossdrakor_handleActionEvent(GameObject* obj, BossDrakorState* state, int a
     case 7:
         s->moveState = 0x13;
         s->moveSpeed = 280.0f;
-        (state)->flags198.b08 = 0;
+        state->flags198.b08 = 0;
         break;
     case 25:
         s->moveState = 0x14;
@@ -430,7 +441,7 @@ void bossdrakor_handleActionEvent(GameObject* obj, BossDrakorState* state, int a
     case 10:
     case 11:
     case 12:
-        if (s->airMeterHandle < gBossDrakorTurnMoveStates.unk74[action - 10]) {
+        if (s->airMeterHandle < gBossDrakorTurnMoveStates.airMeterThresholds[action - 10]) {
             s->curveFollowState = 1;
         }
         break;
@@ -467,10 +478,10 @@ int bossdrakor_getExtraSize(void) {
 }
 
 void bossdrakor_free(GameObject* obj) {
-    BossDrakorState* inner = (BossDrakorState*)(obj)->extra;
+    BossDrakorState* inner = (BossDrakorState*)obj->extra;
     BossDrakorState* s = inner;
     objFreeObjectType(obj, BOSSDRAKOR_OBJGROUP);
-    if ((obj)->childObjs[0] != NULL) {
+    if (obj->childObjs[0] != NULL) {
         ObjLink_DetachChild(obj, obj->childObjs[0]);
     }
     if (s->lightObj != NULL) {
@@ -489,7 +500,7 @@ void bossdrakor_render(GameObject* obj, int p2, int p3, int p4, int p5, s8 vis) 
     int val;
     BossDrakorState* s = inner;
     objRenderModelAndHitVolumes(obj, p2, p3, p4, p5, 1.0f);
-    ObjPath_GetPointWorldPosition(obj, 0, &s->homePos.x, &s->homePos.y, &s->homePos.z, 0);
+    ObjPath_GetPointWorldPosition(obj, 0, &s->homePosX, &s->homePosY, &s->homePosZ, 0);
     if (s->lightObj != NULL) {
         ObjPath_GetPointWorldPosition(obj, 5, &pos0, &pos1, &pos2, 0);
         modelLightStruct_setPosition(s->lightObj, pos0, pos1, pos2);
@@ -517,19 +528,19 @@ void bossdrakor_render(GameObject* obj, int p2, int p3, int p4, int p5, s8 vis) 
 
 void bossdrakor_hitDetect(GameObject* obj) {
     BossDrakorState* inner = obj->extra;
-    BossdrakorPlacement* setup = (BossdrakorPlacement*)(obj)->anim.placementData;
+    BossdrakorPlacement* setup = (BossdrakorPlacement*)obj->anim.placementData;
     f32 hz;
     f32 hy;
     f32 hx;
     f32 shakeInit;
-    BossDrakorState* s = (BossDrakorState*)inner;
+    BossDrakorState* s = inner;
     int hit = ObjHits_GetPriorityHitWithPosition(obj, 0, 0, 0, &hx, &hy, &hz);
     if (hit == 0xf || hit == 0xe) {
         if (inner->flags198.b40) {
             s->airMeterHandle -= 1;
             inner->flags198.b08 = 1;
             if (s->airMeterHandle < 0) {
-                mainSetBits(ObjAnim_ReadPlacementS16(&obj->anim, &(setup->defeatedGameBit)), 1);
+                mainSetBits(ObjAnim_ReadPlacementS16(&obj->anim, &setup->defeatedGameBit), 1);
                 spawnExplosion((GameObject*)(int*)obj, 50.0f, 1, 1, 1, 1, 1, 1, 1);
                 Obj_RemoveFromUpdateList(obj);
                 (*gMapEventInterface)->setMapAct(BOSSDRAKOR_MAP_ARENA, 3);
@@ -559,35 +570,101 @@ void bossdrakor_hitDetect(GameObject* obj) {
     s->hitSfxCooldown -= timeDelta;
     s->hurtSfxCooldown -= timeDelta;
 }
-void bossdrakor_update(GameObject* obj) {
-    BossDrakorState* state;
-    s8* p;
-    int i;
+static inline void bossdrakor_initAirMeter(GameObject* obj) {
     BossDrakorState* meterState;
+    meterState = (BossDrakorState*)obj->extra;
+    meterState->flags198.b20 = 1;
+    (*gGameUIInterface)->initAirMeter(meterState->airMeterHandle, BOSSDRAKOR_AIRMETER_BGTEXTURE);
+    (*gGameUIInterface)->runAirMeter(meterState->airMeterHandle);
+}
+static inline void bossdrakor_updateEffects(GameObject* obj, BossDrakorState* drakorState,
+                                            ObjAnimEventList* animEvents) {
+    int* jointKeys;
+    s8* eventCursor;
+    int jointIndex;
+    s16 shakeX;
+    s16 shakeY;
+    s16* jointRotation;
+    int* jointKeyStart;
+    int i;
+    f32 t;
+    f32 shakeScaleZ;
+    f32 shake;
+
+    for (i = 0, eventCursor = (s8*)animEvents; i < animEvents->triggerCount; i++) {
+        switch (eventCursor[offsetof(ObjAnimEventList, triggeredIds)]) {
+        case 0:
+            Sfx_PlayFromObject(obj, SFXTRIG_mv_sliftloop11);
+            break;
+        case 7:
+            Sfx_PlayFromObject(obj, SFXTRIG_mv_sliftloop11);
+            break;
+        }
+        eventCursor++;
+    }
+    if (timerCountDown(&drakorState->attackTimer) != 0) {
+        bossdrakor_spawnAttackObjects(obj, drakorState, drakorState->attackType);
+        if (drakorState->attackTimerDuration) {
+            s16toFloat(&drakorState->attackTimer, drakorState->attackTimerDuration);
+        }
+    }
+    if ((obj->objectFlags & OBJECT_OBJFLAG_RENDERED) == 0) {
+        drakorState->homePosX = obj->anim.localPosX;
+        drakorState->homePosY = obj->anim.localPosY - 100.0f;
+        drakorState->homePosZ = obj->anim.localPosZ;
+    }
+    objMove(obj, obj->anim.velocityX, obj->anim.velocityY, obj->anim.velocityZ);
+    if (drakorState->flags198.b20) {
+        (*gGameUIInterface)->runAirMeter(drakorState->airMeterHandle);
+    }
+    t = 0.0f;
+    if (t != drakorState->shakeAmount) {
+        drakorState->shakeVel = -(0.07f * timeDelta - drakorState->shakeVel);
+        drakorState->shakeAmount += drakorState->shakeVel;
+        t = (drakorState->shakeAmount < t) ? t
+                                           : ((drakorState->shakeAmount > 50.0f) ? 50.0f : drakorState->shakeAmount);
+        drakorState->shakeAmount = t;
+        shakeScaleZ = drakorState->shakeScaleZ;
+        shake = drakorState->shakeAmount;
+        jointKeyStart = objGetLookAtJointKeys();
+        shakeX = (s16)(gBossDrakorDegToAngle[0] * shake);
+        shakeY = (s16)(gBossDrakorDegToAngle[0] * (shake * shakeScaleZ));
+        jointIndex = 0;
+        jointKeys = jointKeyStart;
+        do {
+            jointRotation = (s16*)objFindJointPoseVector(obj, jointKeys[0]);
+            if (jointRotation != NULL) {
+                jointRotation[1] = shakeY;
+                jointRotation[0] = shakeX;
+                jointRotation[2] = 0;
+            }
+            jointKeys++;
+            jointIndex++;
+        } while (jointIndex < 5);
+    }
+}
+void bossdrakor_update(GameObject* obj) {
+#if !defined(VERSION_GSAE01) && !defined(VERSION_GSAJ01)
+    f32 curveStep;
+    f32 advanceStep;
+#endif
+    BossDrakorState* state;
     int moveResult;
     int adv;
     GameObject* player;
     int moveId;
-    s16* uvec;
-    s16 shakeX;
-    s16 shakeY;
-    int* tbl;
-    int* tblRes;
-    f32 shake;
-    f32 shakeScaleZ;
     f32 t;
     s16 d;
     int step;
     s16* vec;
-    s8 buf[0x1c];
+    ObjAnimEventList animEvents;
     f32 hz;
     f32 hy;
     f32 hx;
     int curveArg;
-    BossDrakorState* drakorState;
+    RomCurveWalker* walker;
 
     state = obj->extra;
-    drakorState = state;
     curveArg = 0x29;
     if (state->flags198.b10) {
         getEnvfxActImmediately(obj, obj, BOSSDRAKOR_ENVFX_A, 0);
@@ -595,37 +672,49 @@ void bossdrakor_update(GameObject* obj) {
         getEnvfxActImmediately(obj, obj, BOSSDRAKOR_ENVFX_C, 0);
         skySetLightIndex(1, 0.0f);
         Rcp_EnableHeatEffect();
-        if ((*gRomCurveInterface)->initCurve(&drakorState->curveWalker, (void*)obj, 500.0f, &curveArg, 0xd) != 0) {
-            (*gRomCurveInterface)->initCurve(&drakorState->curveWalker, (void*)obj, 500.0f, &curveArg, 0);
+        walker = &state->curveWalker;
+        if ((*gRomCurveInterface)->initCurve(walker, (void*)obj, 500.0f, &curveArg, 0xd) != 0) {
+            walker = &state->curveWalker;
+            (*gRomCurveInterface)->initCurve(walker, (void*)obj, 500.0f, &curveArg, 0);
         }
-        obj->anim.localPosX = drakorState->curveWalker.curve.sample[0];
-        obj->anim.localPosZ = drakorState->curveWalker.curve.sample[2];
-        obj->anim.localPosY = drakorState->curveWalker.curve.sample[1];
+        obj->anim.localPosX = state->curveWalker.curve.sample[0];
+        obj->anim.localPosZ = state->curveWalker.curve.sample[2];
+        obj->anim.localPosY = state->curveWalker.curve.sample[1];
         state->flags198.b20 = 1;
-        drakorState->repeatCount = 0;
-        meterState = (BossDrakorState*)obj->extra;
-        meterState->flags198.b20 = 1;
-        (*gGameUIInterface)->initAirMeter(meterState->airMeterHandle, BOSSDRAKOR_AIRMETER_BGTEXTURE);
-        (*gGameUIInterface)->runAirMeter(meterState->airMeterHandle);
+        state->repeatCount = 0;
+        bossdrakor_initAirMeter(obj);
         state->flags198.b10 = 0;
-        drakorState->lightObj = objCreateLight(NULL, 1);
-        if (drakorState->lightObj != NULL) {
-            modelLightStruct_setLightKind(drakorState->lightObj, MODEL_LIGHT_KIND_POINT);
-            modelLightStruct_setDiffuseColor(drakorState->lightObj, 0x40, 0, 0xff, 0xff);
-            modelLightStruct_setSpecularColor(drakorState->lightObj, 0x40, 0, 0xff, 0xff);
-            modelLightStruct_setupGlow(drakorState->lightObj, 0, 0x40, 0, 0x80, 0x5a, 20.0f);
-            modelLightStruct_setDistanceAttenuation(drakorState->lightObj, 60.0f, 90.0f);
-            lightSetField4D((ModelLightStruct*)drakorState->lightObj, 0);
-            modelLightStruct_setEnabled(drakorState->lightObj, 1, 10.0f);
-            modelLightStruct_setDiffuseTargetColor(drakorState->lightObj, 0x40, 0, 0x80, 0x40);
-            modelLightStruct_setSpecularTargetColor((ModelLightStruct*)drakorState->lightObj, 0x40, 0, 0x80, 0x40);
-            modelLightStruct_startColorFade(drakorState->lightObj, 2, 0x28);
-            modelLightStruct_setAffectsAabbLightSelection((ModelLightStruct*)drakorState->lightObj, 1);
-            modelLightStruct_setGlowProjectionRadius((ModelLightStruct*)drakorState->lightObj, 50.0f);
+        state->lightObj = objCreateLight(NULL, 1);
+        if (state->lightObj != NULL) {
+            modelLightStruct_setLightKind(state->lightObj, MODEL_LIGHT_KIND_POINT);
+            modelLightStruct_setDiffuseColor(state->lightObj, 0x40, 0, 0xff, 0xff);
+            modelLightStruct_setSpecularColor(state->lightObj, 0x40, 0, 0xff, 0xff);
+            modelLightStruct_setupGlow(state->lightObj, 0, 0x40, 0, 0x80, 0x5a, 20.0f);
+            modelLightStruct_setDistanceAttenuation(state->lightObj, 60.0f, 90.0f);
+            lightSetField4D((ModelLightStruct*)state->lightObj, 0);
+            modelLightStruct_setEnabled(state->lightObj, 1, 10.0f);
+            modelLightStruct_setDiffuseTargetColor(state->lightObj, 0x40, 0, 0x80, 0x40);
+            modelLightStruct_setSpecularTargetColor((ModelLightStruct*)state->lightObj, 0x40, 0, 0x80, 0x40);
+            modelLightStruct_startColorFade(state->lightObj, 2, 0x28);
+            modelLightStruct_setAffectsAabbLightSelection((ModelLightStruct*)state->lightObj, 1);
+            modelLightStruct_setGlowProjectionRadius((ModelLightStruct*)state->lightObj, 50.0f);
         }
     }
-    moveResult = Obj_UpdateRomCurveFollowVelocityIndexed(obj, &drakorState->curveWalker, drakorState->curveAdvanceStep,
-                                                         200.0f, 10.0f, 1, &drakorState->curveFollowState);
+#if !defined(VERSION_GSAE01) && !defined(VERSION_GSAJ01)
+    advanceStep = state->curveAdvanceStep;
+    curveStep = advanceStep;
+#if defined(VERSION_GSAP01) || defined(VERSION_GSAP01_rev1)
+    if (gRenderModeObj != &GXEurgb60Hz480IntDf) {
+        curveStep = advanceStep * (0.764f * timeDelta);
+    }
+#endif
+    logPrintf(" DRAKOR SPEED %f ", advanceStep);
+    moveResult = Obj_UpdateRomCurveFollowVelocityIndexed(obj, &state->curveWalker, curveStep, 200.0f, 10.0f, 1,
+                                                         &state->curveFollowState);
+#else
+    moveResult = Obj_UpdateRomCurveFollowVelocityIndexed(obj, &state->curveWalker, state->curveAdvanceStep, 200.0f,
+                                                         10.0f, 1, &state->curveFollowState);
+#endif
     if (state->flags198.b40) {
         player = Obj_GetPlayerObject();
         if (player != NULL) {
@@ -654,113 +743,63 @@ void bossdrakor_update(GameObject* obj) {
         Obj_SmoothTurnAnglesTowardVelocity(obj, (const Vec3f*)&obj->anim.velocityX, 0x2d, 30.0f, 0.2f);
     }
     if (moveResult != 0) {
-        bossdrakor_handleActionEvent(obj, drakorState, moveResult);
+        bossdrakor_handleActionEvent(obj, state, moveResult);
     }
-    t = PSVECMag((Vec*)&obj->anim.velocityX) / drakorState->moveSpeed;
+    t = PSVECMag(&obj->anim.velocity) / state->moveSpeed;
     t += 0.001f;
-    adv = ObjAnim_AdvanceCurrentMove(obj, t, timeDelta, (ObjAnimEventList*)buf);
+    adv = ObjAnim_AdvanceCurrentMove(obj, t, timeDelta, &animEvents);
     if (adv != 0) {
-        if (drakorState->moveState == 0) {
+        if (state->moveState == 0) {
             ObjHits_ClearHitVolumes((ObjAnimComponent*)obj);
             state->flags198.b04 = 0;
             state->flags198.b08 = 0;
             if (!state->flags198.b40) {
-                drakorState->moveSpeed = 600.0f;
-                ObjAnim_SetCurrentEventStepFrames((ObjAnimComponent*)obj, 0x28);
+                state->moveSpeed = 600.0f;
+                ObjAnim_SetCurrentEventStepFrames(obj, 0x28);
                 moveId = 0x10;
             } else {
-                moveId = bossdrakor_chooseNextMove(obj, &drakorState->moveSpeed);
+                moveId = bossdrakor_chooseNextMove(obj, &state->moveSpeed);
             }
             ObjAnim_SetCurrentMove(obj, moveId, 0.0f, 0);
         } else {
-            ObjAnim_SetCurrentMove(obj, drakorState->moveState, 0.0f, 0);
+            ObjAnim_SetCurrentMove(obj, state->moveState, 0.0f, 0);
         }
-        if (arrayIndexOf(gBossDrakorTurnMoveStates.turnMoveStates, 5, drakorState->moveState) != -1) {
-            switch (drakorState->moveState) {
+        if (arrayIndexOf(gBossDrakorTurnMoveStates.turnMoveStates, 5, state->moveState) != -1) {
+            switch (state->moveState) {
             case 0x12:
                 state->flags198.b40 = 0;
-                drakorState->moveState = 0;
+                state->moveState = 0;
                 break;
             case 0x13:
-                drakorState->moveState = 0x16;
-                drakorState->moveSpeed = 600.0f;
+                state->moveState = 0x16;
+                state->moveSpeed = 600.0f;
                 break;
             case 0x16:
-                drakorState->moveState = 0x16;
-                drakorState->moveSpeed = 120.00001f;
+                state->moveState = 0x16;
+                state->moveSpeed = 120.00001f;
                 break;
             case 0x14:
                 if (state->flags198.b08) {
-                    drakorState->moveState = 0;
+                    state->moveState = 0;
                 } else {
                     ObjHits_SetHitVolumeSlot((ObjAnimComponent*)obj, BOSSDRAKOR_HIT_VOLUME_SLOT, 1, 0);
-                    drakorState->moveState = 0x15;
-                    drakorState->moveSpeed = 120.00001f;
+                    state->moveState = 0x15;
+                    state->moveSpeed = 120.00001f;
                 }
                 break;
             case 0x15:
-                drakorState->moveState = 0;
-                drakorState->moveSpeed = 400.0f;
+                state->moveState = 0;
+                state->moveSpeed = 400.0f;
                 state->flags198.b04 = 1;
                 break;
             }
         }
     }
-    for (i = 0, p = buf; i < buf[0x1b]; i++) {
-        switch (p[0x13]) {
-        case 0:
-            Sfx_PlayFromObject(obj, SFXTRIG_mv_sliftloop11);
-            break;
-        case 7:
-            Sfx_PlayFromObject(obj, SFXTRIG_mv_sliftloop11);
-            break;
-        }
-        p++;
-    }
-    if (timerCountDown(&drakorState->attackTimer) != 0) {
-        bossdrakor_spawnAttackObjects(obj, drakorState, drakorState->attackType);
-        if (drakorState->attackTimerDuration) {
-            s16toFloat(&drakorState->attackTimer, drakorState->attackTimerDuration);
-        }
-    }
-    if ((obj->objectFlags & OBJECT_OBJFLAG_RENDERED) == 0) {
-        drakorState->homePos.x = obj->anim.localPosX;
-        drakorState->homePos.y = obj->anim.localPosY - 100.0f;
-        drakorState->homePos.z = obj->anim.localPosZ;
-    }
-    objMove(obj, obj->anim.velocityX, obj->anim.velocityY, obj->anim.velocityZ);
-    if (state->flags198.b20) {
-        (*gGameUIInterface)->runAirMeter(drakorState->airMeterHandle);
-    }
-    t = 0.0f;
-    if (t != drakorState->shakeAmount) {
-        drakorState->shakeVel = -(0.07f * timeDelta - drakorState->shakeVel);
-        drakorState->shakeAmount = drakorState->shakeAmount + drakorState->shakeVel;
-        t = (drakorState->shakeAmount < t) ? t
-                                           : ((drakorState->shakeAmount > 50.0f) ? 50.0f : drakorState->shakeAmount);
-        drakorState->shakeAmount = t;
-        shakeScaleZ = drakorState->shakeScaleZ;
-        shake = drakorState->shakeAmount;
-        tblRes = objGetLookAtJointKeys();
-        shakeX = (s16)(gBossDrakorDegToAngle[0] * shake);
-        shakeY = (s16)(gBossDrakorDegToAngle[0] * (shake * shakeScaleZ));
-        i = 0;
-        tbl = tblRes;
-        do {
-            uvec = (s16*)objFindJointPoseVector(obj, tbl[0]);
-            if (uvec != NULL) {
-                uvec[1] = shakeY;
-                uvec[0] = shakeX;
-                uvec[2] = 0;
-            }
-            tbl++;
-            i++;
-        } while (i < 5);
-    }
+    bossdrakor_updateEffects(obj, state, &animEvents);
     if (randomChanceOneIn(200) != 0 && state->flags198.b40) {
-        objSoundStart(obj, &drakorState->soundState, 0x2ff);
+        objSoundStart(obj, &state->soundState, 0x2ff);
     }
-    objSoundUpdateMouth(obj, &drakorState->soundState);
+    objSoundUpdateMouth(obj, &state->soundState);
     if (state->flags198.b04) {
         player = Obj_GetPlayerObject();
         vec = objFindJointPoseVector(obj, 0xe);
@@ -768,7 +807,7 @@ void bossdrakor_update(GameObject* obj) {
             f32 hxsq;
             f32 hzsq;
             ObjPath_GetPointWorldPosition(obj, 4, &hx, &hy, &hz, 0);
-            PSVECSubtract((Vec*)&player->anim.localPosX, (Vec*)&hx, (Vec*)&hx);
+            PSVECSubtract(&player->anim.localPos, (Vec*)&hx, (Vec*)&hx);
             hxsq = hx * hx;
             hzsq = hz * hz;
             d = (s16)getAngle(hy, sqrtf(hxsq + hzsq)) - (u16)vec[0];
@@ -778,23 +817,18 @@ void bossdrakor_update(GameObject* obj) {
             if (d < -0x8000) {
                 d += 0xffff;
             }
-            if (d < -(framesThisStep << 8)) {
-                step = -(framesThisStep << 8);
-            } else {
-                int innerStep = (d > (framesThisStep << 8)) ? (framesThisStep << 8) : d;
-                step = innerStep;
-            }
-            vec[0] += (s16)step;
+            step = d;
+            vec[0] += (s16)bossdrakor_clampStep(framesThisStep, step);
         }
     } else {
-        bossdrakor_updateHeadTracking(obj, drakorState);
+        bossdrakor_updateHeadTracking(obj, state);
     }
 }
 void bossdrakor_init(GameObject* obj, BossdrakorPlacement* init) {
     BossDrakorState* inner = obj->extra;
     f32 fz;
     s16 airMeterMax;
-    BossDrakorState* s = (BossDrakorState*)inner;
+    BossDrakorState* s = inner;
     if (init->curveAdvanceStep == 0) {
         init->curveAdvanceStep = 0xa;
     }
@@ -821,7 +855,7 @@ void bossdrakor_init(GameObject* obj, BossdrakorPlacement* init) {
     storeZeroToFloatParam(&s->attackTimer);
     objAddObjectType(obj, BOSSDRAKOR_OBJGROUP);
     storeZeroToFloatParam(&s->jawAnimTimer);
-    (obj)->animEventCallback = bossdrakor_seqFn;
+    obj->animEventCallback = bossdrakor_seqFn;
     Music_Trigger(MUSICTRIG_LVF_Tracking, 1);
     Music_Trigger(MUSICTRIG_citytombs, 1);
     s->lightObj = 0;

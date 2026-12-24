@@ -64,7 +64,6 @@ void cannonclaw_update(GameObject* obj) {
     if (obj->anim.currentMove != CANNON_CLAW_ARM_MOVE_ID) {
         ObjAnim_SetCurrentMove(obj, CANNON_CLAW_ARM_MOVE_ID, 0.0f, 0);
     }
-
     ObjAnim_AdvanceCurrentMove(obj, CANNON_CLAW_ANIM_SPEED, timeDelta, NULL);
     if (trickyObj == NULL) {
         return;

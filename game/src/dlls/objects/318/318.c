@@ -4,7 +4,7 @@
 #include "dolphin/math.h"
 #include "main/dll/expgfx_interface.h"
 #include "main/dll/partfx_interface.h"
-#include "main/dll/path_control_interface.h"
+#include "main/dll/obj_collision.h"
 #include "main/frame_timing.h"
 #include "main/gamebits.h"
 #include "main/object_render.h"
@@ -16,11 +16,18 @@
 #define DIM_BOSS_ICE_SMASH_PARTFX_TRAIL           1000
 #define DIM_BOSS_ICE_SMASH_PATH_INIT_FLAGS        0x40002
 
-u8 gDIMBossIceSmashPathParams[8] = {0x40, 0x80, 0, 0, 0, 0, 0, 0};
+typedef struct DIMBossIceSmashCollisionSetup {
+    f32 radius;
+    u8 unknown04[4];
+} DIMBossIceSmashCollisionSetup;
+
+STATIC_ASSERT(sizeof(DIMBossIceSmashCollisionSetup) == 8);
+
+DIMBossIceSmashCollisionSetup gDIMBossIceSmashCollisionSetup = {4.0f, {0}};
 
 u8 gDIMBossIceSmashActivationStarted;
 
-u8 gDIMBossIceSmashPathPoint[0xC] = {0};
+f32 gDIMBossIceSmashTerrainPoint[3] = {0.0f, 0.0f, 0.0f};
 
 void DIMBossIceSmash_initLaunchState(GameObject* obj, DimBossIceSmashState* state,
                                      DimBossIceSmashPlacement* placement) {
@@ -40,9 +47,9 @@ void DIMBossIceSmash_initLaunchState(GameObject* obj, DimBossIceSmashState* stat
         vz = obj->anim.localPosZ - (f32)ObjAnim_ReadPlacementS16(&obj->anim, &(placement->homingTargetZ));
         len = sqrtf(vz * vz + (vx * vx + vy * vy));
         if (len != 0.0f) {
-            vx = vx / len;
-            vy = vy / len;
-            vz = vz / len;
+            vx /= len;
+            vy /= len;
+            vz /= len;
         }
         obj->anim.velocityX = spd * vx;
         obj->anim.velocityY = spd * vy;
@@ -90,7 +97,7 @@ u32 DIMBossIceSmash_getObjectTypeId(GameObject* obj) {
 }
 
 void DIMBossIceSmash_free(GameObject* obj) {
-    (*gExpgfxInterface)->freeSource((uintptr_t)obj);
+    (*gExpgfxInterface)->freeSource(obj);
 }
 
 void DIMBossIceSmash_render(GameObject* obj, int renderArg2, int renderArg3, int renderArg4, int renderArg5,
@@ -205,9 +212,9 @@ void DIMBossIceSmash_update(GameObject* obj) {
             obj->anim.rotY = state->angVelY * timeDelta + (f32)obj->anim.rotY;
             obj->anim.rotZ = state->angVelZ * timeDelta + (f32)obj->anim.rotZ;
             if ((placement->flags & DIM_BOSS_ICE_SMASH_PLACEMENT_PATH_CONTROL) != 0) {
-                (*gPathControlInterface)->update(obj, &state->path, timeDelta);
-                (*gPathControlInterface)->apply(obj, &state->path);
-                (*gPathControlInterface)->advance(obj, &state->path, timeDelta);
+                (*gObjCollisionInterface)->updateQueryBounds(obj, &state->path, timeDelta);
+                (*gObjCollisionInterface)->gatherTrackTriangles(obj, &state->path);
+                (*gObjCollisionInterface)->resolve(obj, &state->path, timeDelta);
                 if (state->path.surfaceCounter != 0) {
                     nx = -obj->anim.velocityX;
                     ny = -obj->anim.velocityY;
@@ -215,9 +222,9 @@ void DIMBossIceSmash_update(GameObject* obj) {
                     len = sqrtf(nz * nz + (nx * nx + ny * ny));
                     if (len != 0.0f) {
                         inv = 1.0f / len;
-                        nx = nx * inv;
-                        ny = ny * inv;
-                        nz = nz * inv;
+                        nx *= inv;
+                        ny *= inv;
+                        nz *= inv;
                     }
                     fx = state->path.segmentHits.planes[0][0];
                     fy = state->path.segmentHits.planes[0][1];
@@ -226,13 +233,13 @@ void DIMBossIceSmash_update(GameObject* obj) {
                     obj->anim.velocityX = fx * dot;
                     obj->anim.velocityY = fy * dot;
                     obj->anim.velocityZ = fz * dot;
-                    obj->anim.velocityX = obj->anim.velocityX - nx;
-                    obj->anim.velocityY = obj->anim.velocityY - ny;
-                    obj->anim.velocityZ = obj->anim.velocityZ - nz;
-                    obj->anim.velocityY = obj->anim.velocityY * len;
+                    obj->anim.velocityX -= nx;
+                    obj->anim.velocityY -= ny;
+                    obj->anim.velocityZ -= nz;
+                    obj->anim.velocityY *= len;
                     obj->anim.velocityY *= 0.75f;
-                    obj->anim.velocityX = obj->anim.velocityX * len;
-                    obj->anim.velocityZ = obj->anim.velocityZ * len;
+                    obj->anim.velocityX *= len;
+                    obj->anim.velocityZ *= len;
                     obj->anim.velocityX *= (ff = 0.9f);
                     obj->anim.velocityZ *= ff;
                 }
@@ -248,7 +255,7 @@ void DIMBossIceSmash_update(GameObject* obj) {
                     spawnParams.posY = dy * k + obj->anim.previousLocalPosY;
                     spawnParams.posZ = dz * k + obj->anim.previousLocalPosZ;
                     (*gPartfxInterface)
-                        ->spawnObject(obj, DIM_BOSS_ICE_SMASH_PARTFX_TRAIL, &spawnParams,
+                        ->spawnEffect(obj, DIM_BOSS_ICE_SMASH_PARTFX_TRAIL, &spawnParams,
                                       DIM_BOSS_ICE_SMASH_PARTFX_SPAWN_FLAGS, -1, NULL);
                     i++;
                 } while (i < 2);
@@ -261,7 +268,7 @@ void DIMBossIceSmash_init(GameObject* obj, DimBossIceSmashPlacement* placement) 
     DimBossIceSmashState* state;
     f32 fz;
     u8 initState;
-    u8 pathParams[8];
+    s8 pathParams[8];
 
     pathParams[0] = 5;
     ((ObjAnimComponent*)obj)->bankIndex = placement->bankIndex;
@@ -275,10 +282,11 @@ void DIMBossIceSmash_init(GameObject* obj, DimBossIceSmashPlacement* placement) 
     state->stateFlags = initState;
     gDIMBossIceSmashActivationStarted = 0;
     if ((placement->flags & DIM_BOSS_ICE_SMASH_PLACEMENT_PATH_CONTROL) != 0) {
-        (*gPathControlInterface)->init(&state->path, 0, DIM_BOSS_ICE_SMASH_PATH_INIT_FLAGS, 1);
-        (*gPathControlInterface)
-            ->setup(&state->path, 1, gDIMBossIceSmashPathPoint, gDIMBossIceSmashPathParams, pathParams);
-        (*gPathControlInterface)->attachObject(obj, &state->path);
+        (*gObjCollisionInterface)->init(&state->path, 0, DIM_BOSS_ICE_SMASH_PATH_INIT_FLAGS, 1);
+        (*gObjCollisionInterface)
+            ->setSegments(&state->path, 1, gDIMBossIceSmashTerrainPoint, &gDIMBossIceSmashCollisionSetup.radius,
+                          pathParams);
+        (*gObjCollisionInterface)->reset(obj, &state->path);
     }
 }
 

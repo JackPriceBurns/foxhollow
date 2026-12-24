@@ -8,7 +8,7 @@
 
 #include "main/audio/sfx.h"
 #include "main/audio/sfx_trigger_ids.h"
-#include "main/dll/dll_00C9_enemy.h"
+#include "dlls/objects/201_Baddie.h"
 #include "main/dll/player.h"
 #include "main/dll/player_target.h"
 #include "main/dll/waterfx_interface.h"
@@ -120,7 +120,7 @@ int ccLightfoot_animationEventCallback(GameObject* obj, int unusedArg, ObjSeqSta
                 break;
             case CC_LIGHTFOOT_ANIM_EVENT_WATER_SPLASH:
                 (*gWaterfxInterface)
-                    ->spawnSplashBurst((void*)obj, obj->anim.worldPosX, obj->anim.worldPosY, obj->anim.worldPosZ,
+                    ->spawnSplashBurst(obj, obj->anim.worldPosX, obj->anim.worldPosY, obj->anim.worldPosZ,
                                        CC_LIGHTFOOT_WATER_SPLASH_SCALE);
                 break;
             }
@@ -215,7 +215,7 @@ void ccLightfoot_update(GameObject* obj) {
     targetActorAHandle = state->targetActors[0];
     if (targetActorAHandle != 0) {
         do {
-            if (!(enemy_getHealthFraction((GameObject*)targetActorAHandle) > 0.0f)) {
+            if (!(enemy_getHealthFraction(targetActorAHandle) > 0.0f)) {
                 targetValid = 0;
             } else {
                 targetValid = mainGetBit(ObjAnim_ReadPlacementS16(
@@ -226,7 +226,7 @@ void ccLightfoot_update(GameObject* obj) {
             }
             if (targetValid != 0) {
                 candidateTarget = state->targetActors[1];
-                if (!(enemy_getHealthFraction((GameObject*)candidateTarget) > 0.0f)) {
+                if (!(enemy_getHealthFraction(candidateTarget) > 0.0f)) {
                     targetValid = 0;
                 } else {
                     targetValid = mainGetBit(ObjAnim_ReadPlacementS16(
@@ -283,7 +283,7 @@ void ccLightfoot_update(GameObject* obj) {
                 }
             }
             candidateTarget = state->targetActors[0];
-            if (!(enemy_getHealthFraction((GameObject*)candidateTarget) > 0.0f)) {
+            if (!(enemy_getHealthFraction(candidateTarget) > 0.0f)) {
                 targetValid = 0;
             } else {
                 targetValid = mainGetBit(ObjAnim_ReadPlacementS16(
@@ -296,7 +296,7 @@ void ccLightfoot_update(GameObject* obj) {
                 singleTarget = state->targetActors[0];
             }
             candidateTarget = state->targetActors[1];
-            if (!(enemy_getHealthFraction((GameObject*)candidateTarget) > 0.0f)) {
+            if (!(enemy_getHealthFraction(candidateTarget) > 0.0f)) {
                 targetValid = 0;
             } else {
                 targetValid = mainGetBit(ObjAnim_ReadPlacementS16(
@@ -347,7 +347,7 @@ void ccLightfoot_update(GameObject* obj) {
         state->idleSfxTimer -= timeDelta;
         if (state->idleSfxTimer < 0.0f) {
             state->idleSfxTimer =
-                (f32)randomGetRange(CC_LIGHTFOOT_IDLE_SFX_DELAY_MIN, CC_LIGHTFOOT_IDLE_SFX_DELAY_MAX);
+                randomGetRange(CC_LIGHTFOOT_IDLE_SFX_DELAY_MIN, CC_LIGHTFOOT_IDLE_SFX_DELAY_MAX);
             Sfx_PlayFromObject(obj, SFXTRIG_trwhin4);
         }
     }
@@ -356,7 +356,7 @@ void ccLightfoot_update(GameObject* obj) {
         if (mainGetBit(CC_LIGHTFOOT_ENCOUNTER_TRIGGERED_GAMEBIT) != 0) {
             state->phase = CC_LIGHTFOOT_PHASE_DESPAWN;
         } else {
-            if (Obj_IsLoadingLocked() != 0) {
+            if ((u8)Obj_CanSetupObject() != 0) {
                 state->attachedWeapon = objSetupObject(
                     Obj_AllocObjectSetup(CC_LIGHTFOOT_WEAPON_SETUP_SIZE, CC_LIGHTFOOT_WEAPON_OBJECT_DEF), 5, -1, -1,
                     obj->anim.parent);
@@ -367,7 +367,7 @@ void ccLightfoot_update(GameObject* obj) {
             state->targetActors[1] = ObjList_FindObjectById(CC_LIGHTFOOT_TARGET_ACTOR_B_ID);
             state->phase = CC_LIGHTFOOT_PHASE_INTRO;
             state->idleSfxTimer =
-                (f32)randomGetRange(CC_LIGHTFOOT_IDLE_SFX_DELAY_MIN, CC_LIGHTFOOT_IDLE_SFX_DELAY_MAX);
+                randomGetRange(CC_LIGHTFOOT_IDLE_SFX_DELAY_MIN, CC_LIGHTFOOT_IDLE_SFX_DELAY_MAX);
         }
         break;
     case CC_LIGHTFOOT_PHASE_INTRO:
@@ -507,7 +507,8 @@ void ccLightfoot_update(GameObject* obj) {
                               &state->playerObject->anim.worldPosX) <
                 CC_LIGHTFOOT_HIT_EFFECT_DISTANCE_SQUARED) {
                 objfx_spawnHitEmitterAtPos(hitPos, 8, 0xff, 0xff, 0x78);
-                objDoHitParticleFx((void*)obj, CC_LIGHTFOOT_HIT_LIGHT_SCALE, hitPos, 4, 0);
+                /* Retail passes the same 12-byte hit position to the 24-byte SRT API. */
+                objDoHitParticleFx(obj, CC_LIGHTFOOT_HIT_LIGHT_SCALE, (PartFxSpawnParams*)hitPos, 4, 0);
             }
             Sfx_PlayFromObject(obj, SFXTRIG_swdtest222);
         }

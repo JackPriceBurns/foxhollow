@@ -1,3 +1,12 @@
+/*
+ * DR_CageCont (DLL 616) - drives a cage that opens in response to
+ * game bits. The placement supplies the game bit that arms the cage
+ * and the bit watched by the trigger callback to play the pickup sfx
+ * and report completion.
+ *
+ * The runtime record holds the active sequence id and status flags for
+ * the watched bit, sequence startup, and the initially-armed path.
+ */
 #include "main/audio/sfx.h"
 #include "main/gamebits.h"
 #include "main/object_render.h"
@@ -22,7 +31,7 @@ typedef struct DRCageControlState {
 } DRCageControlState;
 
 int DR_CageControl_SeqFn(GameObject* obj) {
-    const CageControlPlacement* placement = obj->anim.placementData;
+    const CageControlPlacement* placement = (const CageControlPlacement*)obj->anim.placementData;
     DRCageControlState* state = obj->extra;
 
     if (state->sequenceId == DR_CAGE_CONTROL_SEQUENCE_CLOSED) {
@@ -77,7 +86,7 @@ void DR_CageControl_hitDetect(void) {
 }
 
 void DR_CageControl_update(GameObject* obj) {
-    const CageControlPlacement* placement = obj->anim.placementData;
+    const CageControlPlacement* placement = (const CageControlPlacement*)obj->anim.placementData;
     DRCageControlState* state = obj->extra;
     if (state->flags & DR_CAGE_CONTROL_SEQUENCE_STARTED) {
         return;
@@ -95,7 +104,7 @@ void DR_CageControl_update(GameObject* obj) {
     }
 
     state->flags |= DR_CAGE_CONTROL_SEQUENCE_STARTED;
-    (*gObjectTriggerInterface)->preempt((uintptr_t)obj, 0x76c);
+    (*gObjectTriggerInterface)->preempt(obj, 0x76c);
     if (mainGetBit(GAMEBIT_DR_EnteredDrakorTower) != 0) {
         (*gObjectTriggerInterface)->runSequence(state->sequenceId, obj, 0x60);
     } else {

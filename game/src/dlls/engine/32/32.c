@@ -6,6 +6,7 @@
 #include "main/maketex_random.h"
 #include "main/dll/dll_0020_effect7.h"
 #include "main/vecmath.h"
+#include "main/expgfx_internal.h"
 
 f32 gEffect7SinValueA;
 f32 gEffect7SinValueB;
@@ -19,7 +20,7 @@ f32 gEffect7TexScrollPhaseB = 0.3f;
 
 PartFxSpawnParams gEffect7DefaultSpawnParams;
 
-EFFECT_RESOURCE_ADAPTERS(gEffect7Resource, Effect7_initialise, Effect7_spawnObject, Effect7_updateFrameState)
+EFFECT_RESOURCE_ADAPTERS(gEffect7Resource, Effect7_initialise, Effect7_spawnEffect, Effect7_updateFrameState)
 
 EffectResourceDescriptor Effect7_funcs = {
     {
@@ -47,8 +48,8 @@ EffectResourceDescriptor Effect7_funcs = {
         spawnParams = &gEffect7DefaultSpawnParams;                                                                     \
     } while (0)
 
-int Effect7_spawnObject(void* sourceObj, int effectId, PartFxSpawnParams* spawnParams, u32 spawnFlags, u8 modelId,
-                        s16* extraArgs) {
+int Effect7_spawnEffect(GameObject* sourceObj, int effectId, PartFxSpawnParams* spawnParams, u32 spawnFlags,
+                        s8 sourceParam, s16* extraArgs) {
     int spawnResult;
     GameObject* player;
     PartFxSpawn cfg;
@@ -76,7 +77,7 @@ int Effect7_spawnObject(void* sourceObj, int effectId, PartFxSpawnParams* spawnP
         cfg.sourceVecZ = spawnParams->rotZ;
         cfg.sourceVecY = spawnParams->rotY;
         cfg.sourceVecX = spawnParams->rotX;
-        cfg.modelIdByte = modelId;
+        cfg.sourceParam = sourceParam;
     }
     cfg.behaviorFlags = 0;
     cfg.renderFlags = 0;
@@ -90,7 +91,7 @@ int Effect7_spawnObject(void* sourceObj, int effectId, PartFxSpawnParams* spawnP
     cfg.velocityZ = 0.0f;
     cfg.scale = 0.0f;
     cfg.lifetimeFrames = 0;
-    cfg.quadVertex3Pad06 = -1;
+    cfg.impactEffectId = -1;
     cfg.initialAlpha = 0xff;
     cfg.linkGroup = 0;
     cfg.textureId = 0;
@@ -209,7 +210,7 @@ int Effect7_spawnObject(void* sourceObj, int effectId, PartFxSpawnParams* spawnP
         cfg.scale = 0.00055f * (f32)(s32)randomGetRange(0x28, 0x50);
         cfg.lifetimeFrames = 0x46;
         cfg.initialAlpha = 0xff;
-        cfg.quadVertex3Pad06 = 0x378;
+        cfg.impactEffectId = 0x378;
         cfg.behaviorFlags = 0x80000119;
         cfg.textureId = 0x125;
         break;
@@ -292,9 +293,9 @@ int Effect7_spawnObject(void* sourceObj, int effectId, PartFxSpawnParams* spawnP
         cfg.startPosZ = 0.1f * (f32)(s32)randomGetRange(-0xa, 0);
         cfg.initialAlpha = 0xff;
         if (spawnParams != 0) {
-            cfg.startPosX = cfg.startPosX + spawnParams->posX;
-            cfg.startPosY = cfg.startPosY + spawnParams->posY;
-            cfg.startPosZ = cfg.startPosZ + spawnParams->posZ;
+            cfg.startPosX += spawnParams->posX;
+            cfg.startPosY += spawnParams->posY;
+            cfg.startPosZ += spawnParams->posZ;
             if (spawnParams->scale == 1.0f) {
                 cfg.initialAlpha = 0xff;
             } else {
@@ -315,7 +316,8 @@ int Effect7_spawnObject(void* sourceObj, int effectId, PartFxSpawnParams* spawnP
         cfg.scale = 0.0016f * (f32)(s32)randomGetRange(0x32, 0xc8);
         cfg.lifetimeFrames = 0x96;
         cfg.textureId = 0xc10;
-        cfg.behaviorFlags = (u32)randomChanceOneIn;
+        cfg.behaviorFlags =
+            EXPGFX_BEHAVIOR_RANDOM_XZ_JITTER | EXPGFX_BEHAVIOR_BILLBOARD_USE_PITCH | EXPGFX_BEHAVIOR_ALPHA_PULSE;
         cfg.renderFlags = 0x4020020;
         cfg.initialAlpha = randomGetRange(0x7f, 0xff);
         cfg.colorWord0 = cfg.overrideColor0 = 0xa70f;
@@ -395,20 +397,20 @@ int Effect7_spawnObject(void* sourceObj, int effectId, PartFxSpawnParams* spawnP
     default:
         return -1;
     }
-    cfg.behaviorFlags = cfg.behaviorFlags | spawnFlags;
+    cfg.behaviorFlags |= spawnFlags;
     if (((cfg.behaviorFlags & 1) != 0) && ((cfg.behaviorFlags & 2) != 0)) {
-        cfg.behaviorFlags ^= 2LL;
+        cfg.behaviorFlags ^= 2;
     }
     if ((cfg.behaviorFlags & 1) != 0) {
         if ((spawnFlags & 0x200000) != 0) {
-            cfg.startPosX = cfg.startPosX + cfg.sourcePosX;
-            cfg.startPosY = cfg.startPosY + cfg.sourcePosY;
-            cfg.startPosZ = cfg.startPosZ + cfg.sourcePosZ;
+            cfg.startPosX += cfg.sourcePosX;
+            cfg.startPosY += cfg.sourcePosY;
+            cfg.startPosZ += cfg.sourcePosZ;
         } else {
             if (cfg.attachedSource != 0) {
-                cfg.startPosX = cfg.startPosX + ((GameObject*)cfg.attachedSource)->anim.worldPosX;
-                cfg.startPosY = cfg.startPosY + ((GameObject*)cfg.attachedSource)->anim.worldPosY;
-                cfg.startPosZ = cfg.startPosZ + ((GameObject*)cfg.attachedSource)->anim.worldPosZ;
+                cfg.startPosX = cfg.startPosX + cfg.attachedSource->anim.worldPosX;
+                cfg.startPosY = cfg.startPosY + cfg.attachedSource->anim.worldPosY;
+                cfg.startPosZ = cfg.startPosZ + cfg.attachedSource->anim.worldPosZ;
             }
         }
     }

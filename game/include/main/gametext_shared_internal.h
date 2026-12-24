@@ -18,9 +18,7 @@ extern u8 gGameTextColorR;
 extern int gGameTextRenderingById;
 extern u16 gGameTextCursorX;
 extern u16 gGameTextCursorY;
-extern void* gGameTextStringStore;
-extern f32 lbl_803DE704;
-extern f32 lbl_803DE708;
+extern int gGameTextStringStoreHandle;
 extern int gGameTextShadowEnabled;
 extern f32 gGameTextScale;
 extern u8 gGameTextShadowColorB;
@@ -32,12 +30,9 @@ extern int gGameTextRevealActive;
 extern f32 gGameTextRevealSpeed;
 
 int utf8GetNextChar(u8* str, int* outLen);
-void* gameTextGetCurBox(void);
 void gameTextMeasureStringBounds(char* str, int boxIdx, int* outMinX, int* outMaxX, int* outMinY, int* outMaxY);
 void gameTextRenderStrs(char* str, int boxIdx);
 void gameTextTickReveal(int textId, struct TextDisplayState* state);
 void gameTextRenderById(int textId, int x, int y);
-
-extern f32* gGameTextFallbackBuf;
 
 #endif /* MAIN_GAMETEXT_SHARED_INTERNAL_H_ */

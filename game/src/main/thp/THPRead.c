@@ -1,141 +1,120 @@
 /*
  * THPRead - attract-movie DVD reader thread and message queues.
  */
-#include "global.h"
-#include "main/dll/FRONT/attract_movie.h"
+#include "main/thp_read.h"
+#include "main/thp_player.h"
 #include "dolphin/os/OSThread.h"
-#include "dolphin/thp/THPPlayer.h"
+#include "dolphin/os/OSMessage.h"
 
-void PushReadedBuffer2(OSMessage msg);
-OSMessage PopReadedBuffer2(void);
-void PushFreeReadBuffer(OSMessage msg);
-OSMessage PopReadedBuffer(void);
-void ReadThreadCancel(void);
-void ReadThreadStart(void);
-BOOL CreateReadThread(OSPriority priority);
+#define THP_READ_STACK_SIZE 0x1000
 
-char gPicMenuReadThreadArea[0x1000];
-OSThread gPicMenuReadThread;
+OSMessageQueue gAttractMovieReadFreeQueue;
+OSMessageQueue gAttractMovieReadDvdQueue;
+OSMessageQueue gAttractMovieReadAudioDecodedQueue;
+OSMessage gAttractMovieReadFreeMessages[ATTRACT_MOVIE_READ_BUFFER_COUNT];
+OSMessage gAttractMovieReadDvdMessages[ATTRACT_MOVIE_READ_BUFFER_COUNT];
+OSMessage gAttractMovieReadAudioDecodedMessages[ATTRACT_MOVIE_READ_BUFFER_COUNT];
+OSThread gAttractMovieReadThread;
+char gAttractMovieReadThreadStack[THP_READ_STACK_SIZE];
 
-extern OSMessageQueue gPicMenuReadedBuffer2Queue;
-extern OSMessageQueue gPicMenuReadedBufferQueue;
-extern OSMessageQueue gPicMenuFreeReadBufferQueue;
-extern OSMessage gPicMenuFreeReadBufferMessages[10];
-extern OSMessage gPicMenuReadedBufferMessages[10];
-extern OSMessage gPicMenuReadedBuffer2Messages[10];
+s32 gAttractMovieReadThreadCreated;
 
-s32 gPicMenuReadThreadCreated;
+static void* THPRead_Reader(void* unused);
 
-void PushReadedBuffer2(OSMessage msg)
-{
-    OSSendMessage(&gPicMenuReadedBuffer2Queue, msg, OS_MESSAGE_BLOCK);
-}
+BOOL CreateReadThread(OSPriority priority) {
+    char* stackTop = gAttractMovieReadThreadStack + sizeof(gAttractMovieReadThreadStack);
 
-OSMessage PopReadedBuffer2(void)
-{
-    OSMessage msg;
-    OSReceiveMessage(&gPicMenuReadedBuffer2Queue, &msg, OS_MESSAGE_BLOCK);
-    return msg;
-}
-
-void PushFreeReadBuffer(OSMessage msg)
-{
-    OSSendMessage(&gPicMenuFreeReadBufferQueue, msg, OS_MESSAGE_BLOCK);
-}
-
-OSMessage PopReadedBuffer(void)
-{
-    OSMessage msg;
-    OSReceiveMessage(&gPicMenuReadedBufferQueue, &msg, OS_MESSAGE_BLOCK);
-    return msg;
-}
-
-static void* THPRead_Reader(void* unused) {
-    AttractMovieReadBuffer* req;
-    u32 readOff;
-    u32 readSize;
-    int i;
-
-    i = 0;
-    readOff = gAttractMoviePlayer.initOffset;
-    readSize = gAttractMoviePlayer.initReadSize;
-
-    while (1) {
-        OSMessage msgVal;
-        s32 res;
-
-        OSReceiveMessage(&gPicMenuFreeReadBufferQueue, &msgVal, OS_MESSAGE_BLOCK);
-        req = (AttractMovieReadBuffer*)msgVal;
-
-        res = DVDReadPrio(&gAttractMoviePlayer.fileInfo, req->ptr, readSize, readOff, 2);
-        if (res != (s32)readSize) {
-            if (res == -1) {
-                gAttractMoviePlayer.dvdError = -1;
-            }
-            if (i == 0) {
-                PrepareReady(0);
-            }
-            OSSuspendThread(&gPicMenuReadThread);
-        }
-
-        req->frameNumber = i;
-        OSSendMessage(&gPicMenuReadedBufferQueue, (OSMessage)req, OS_MESSAGE_BLOCK);
-
-        readOff += readSize;
-        readSize = fhSwap32(*(u32*)req->ptr);
-
-        {
-            u32 cols = gAttractMoviePlayer.header.mNumFrames;
-            u32 bOff = gAttractMoviePlayer.initReadFrame;
-            u32 pos = (i + bOff) % cols;
-            if (pos == cols - 1) {
-                if (gAttractMoviePlayer.playFlags & 1) {
-                    readOff = gAttractMoviePlayer.header.mMovieDataOffsets;
-                } else {
-                    OSSuspendThread(&gPicMenuReadThread);
-                }
-            }
-        }
-        i++;
-    }
-}
-
-void ReadThreadCancel(void)
-{
-    if (gPicMenuReadThreadCreated != 0)
-    {
-        OSCancelThread(&gPicMenuReadThread);
-        gPicMenuReadThreadCreated = 0;
-    }
-}
-
-void ReadThreadStart(void)
-{
-    if (gPicMenuReadThreadCreated != 0)
-    {
-        OSResumeThread(&gPicMenuReadThread);
-    }
-}
-
-BOOL CreateReadThread(OSPriority priority)
-{
-    char* stack = gPicMenuReadThreadArea + sizeof(gPicMenuReadThreadArea);
-
-    if (!OSCreateThread(&gPicMenuReadThread, THPRead_Reader, NULL, stack, 0x1000, priority, 1))
-    {
+    if (!OSCreateThread(&gAttractMovieReadThread, THPRead_Reader, NULL, stackTop, THP_READ_STACK_SIZE, priority, 1)) {
         return 0;
     }
 
-    OSInitMessageQueue(&gPicMenuFreeReadBufferQueue, gPicMenuFreeReadBufferMessages, 10);
-    OSInitMessageQueue(&gPicMenuReadedBufferQueue, gPicMenuReadedBufferMessages, 10);
-    OSInitMessageQueue(&gPicMenuReadedBuffer2Queue, gPicMenuReadedBuffer2Messages, 10);
-    gPicMenuReadThreadCreated = 1;
+    OSInitMessageQueue(&gAttractMovieReadFreeQueue, gAttractMovieReadFreeMessages, ATTRACT_MOVIE_READ_BUFFER_COUNT);
+    OSInitMessageQueue(&gAttractMovieReadDvdQueue, gAttractMovieReadDvdMessages, ATTRACT_MOVIE_READ_BUFFER_COUNT);
+    OSInitMessageQueue(&gAttractMovieReadAudioDecodedQueue, gAttractMovieReadAudioDecodedMessages,
+                       ATTRACT_MOVIE_READ_BUFFER_COUNT);
+    gAttractMovieReadThreadCreated = 1;
     return 1;
 }
 
-OSMessageQueue gPicMenuFreeReadBufferQueue;
-OSMessageQueue gPicMenuReadedBufferQueue;
-OSMessageQueue gPicMenuReadedBuffer2Queue;
-OSMessage gPicMenuFreeReadBufferMessages[10];
-OSMessage gPicMenuReadedBufferMessages[10];
-OSMessage gPicMenuReadedBuffer2Messages[10];
+void ReadThreadStart(void) {
+    if (gAttractMovieReadThreadCreated != 0) {
+        OSResumeThread(&gAttractMovieReadThread);
+    }
+}
+
+void ReadThreadCancel(void) {
+    if (gAttractMovieReadThreadCreated != 0) {
+        OSCancelThread(&gAttractMovieReadThread);
+        gAttractMovieReadThreadCreated = 0;
+    }
+}
+
+static void* THPRead_Reader(void* unused) {
+    AttractMovieReadBuffer* readBuffer;
+    u32 readOffset;
+    u32 frameSize;
+    int frameNumber;
+
+    frameNumber = 0;
+    readOffset = gAttractMoviePlayer.initOffset;
+    frameSize = gAttractMoviePlayer.initReadSize;
+
+    while (1) {
+        OSMessage received;
+        s32 readResult;
+
+        OSReceiveMessage(&gAttractMovieReadFreeQueue, &received, OS_MESSAGE_BLOCK);
+        readBuffer = (AttractMovieReadBuffer*)received;
+
+        readResult = DVDReadPrio(&gAttractMoviePlayer.fileInfo, readBuffer->ptr, frameSize, readOffset, 2);
+        if (readResult != (s32)frameSize) {
+            if (readResult == -1) {
+                gAttractMoviePlayer.dvdError = -1;
+            }
+            if (frameNumber == 0) {
+                PrepareReady(0);
+            }
+            OSSuspendThread(&gAttractMovieReadThread);
+        }
+
+        readBuffer->frameNumber = frameNumber;
+        OSSendMessage(&gAttractMovieReadDvdQueue, (OSMessage)readBuffer, OS_MESSAGE_BLOCK);
+
+        readOffset += frameSize;
+        frameSize = fhSwap32(*(u32*)readBuffer->ptr);
+
+        {
+            u32 frameCount = gAttractMoviePlayer.header.mNumFrames;
+            u32 initialFrame = gAttractMoviePlayer.initReadFrame;
+            u32 movieFrame = (frameNumber + initialFrame) % frameCount;
+            if (movieFrame == frameCount - 1) {
+                if (gAttractMoviePlayer.playFlags & 1) {
+                    readOffset = gAttractMoviePlayer.header.mMovieDataOffsets;
+                } else {
+                    OSSuspendThread(&gAttractMovieReadThread);
+                }
+            }
+        }
+        frameNumber++;
+    }
+}
+
+AttractMovieReadBuffer* PopReadedBuffer(void) {
+    AttractMovieReadBuffer* buffer;
+    OSReceiveMessage(&gAttractMovieReadDvdQueue, (OSMessage*)&buffer, OS_MESSAGE_BLOCK);
+    return buffer;
+}
+
+void PushFreeReadBuffer(AttractMovieReadBuffer* buffer) {
+    OSSendMessage(&gAttractMovieReadFreeQueue, buffer, OS_MESSAGE_BLOCK);
+}
+
+AttractMovieReadBuffer* PopReadedBuffer2(void) {
+    AttractMovieReadBuffer* buffer;
+    OSReceiveMessage(&gAttractMovieReadAudioDecodedQueue, (OSMessage*)&buffer, OS_MESSAGE_BLOCK);
+    return buffer;
+}
+
+void PushReadedBuffer2(AttractMovieReadBuffer* buffer) {
+    OSSendMessage(&gAttractMovieReadAudioDecodedQueue, buffer, OS_MESSAGE_BLOCK);
+}

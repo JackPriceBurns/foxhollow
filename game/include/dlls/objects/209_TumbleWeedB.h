@@ -8,6 +8,7 @@
 struct TumbleweedState;
 
 #define TUMBLEWEED_BUSH_PIECE_CAPACITY 3
+#define TUMBLEWEED_BUSH_SIBLING_B      0x3FB
 
 typedef struct TumbleweedBushState {
     f32 scale;                                                /* 0x00 */
@@ -64,6 +65,9 @@ STATIC_ASSERT(offsetof(TumbleweedBushPlacement, radiusByte) == 0x1B);
 STATIC_ASSERT(offsetof(TumbleweedBushPlacement, scale) == 0x1C);
 STATIC_ASSERT(offsetof(TumbleweedBushPlacement, variant) == 0x23);
 STATIC_ASSERT(sizeof(TumbleweedBushPlacement) == 0x24);
+
+STATIC_ASSERT(offsetof(TumbleweedBushInterface, removePieceReference) == 0x20);
+STATIC_ASSERT(sizeof(TumbleweedBushInterface) == 0x24);
 
 s8 tumbleweedbush_spawnSibling(GameObject* obj);
 void tumbleweedbush_removePieceReference(GameObject* obj, GameObject* piece);

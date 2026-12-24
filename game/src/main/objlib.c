@@ -1,10 +1,11 @@
+#include "main/obj_message.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "main/frame_timing.h"
 #include "main/shader.h"
 #include "main/debug.h"
-#include "dolphin/math.h"
+#include "MSL_C/PPCEABI/bare/H/math_api.h"
 #include "game/objects/object.h"
 #include "main/model.h"
 #include "main/obj_contact.h"
@@ -33,8 +34,6 @@
 #include "main/objtype.h"
 #include "main/obj_hit_region.h"
 #include "main/obj_link.h"
-#include "main/objlib.h"
-#include "main/obj_message.h"
 #include "main/obj_path.h"
 #include "main/obj_query.h"
 #include "main/obj_trigger.h"
@@ -53,28 +52,15 @@
 #include "main/dll/modgfx.h"
 #include "dolphin/gx/GXLighting.h"
 #include "dolphin/gx/GXPixel.h"
-#include "main/acosf.h"
+#include "MSL_C/PPCEABI/bare/H/inverse_trig.h"
 #include "dolphin/gx/GXGeometry.h"
 #include "dolphin/gx/GXTev.h"
 #include "dolphin/gx/GXTransform.h"
 #include "track/intersect.h"
 #include "main/objprint_internal.h"
 
-#define OBJTYPE_COUNT                 0x54
-#define OBJTYPE_INDEX_COUNT           (OBJTYPE_COUNT + 1)
-#define OBJTYPE_LIST_MAX              0x100
 #define OBJLIB_PRIMARY_ROM_PAGE_COUNT 0x50
 #define OBJHITREGION_ROM_ENTRY_TYPE   0x130
-
-typedef struct ObjectTypeIndexTable {
-    u8 offsets[OBJTYPE_INDEX_COUNT];
-    u8 reserved[3];
-} ObjectTypeIndexTable;
-
-STATIC_ASSERT(sizeof(ObjectTypeIndexTable) == 0x58);
-
-uintptr_t gObjectTypeList[OBJTYPE_LIST_MAX];
-extern ObjectTypeIndexTable gObjectTypeIndices;
 
 typedef struct ObjContactCallbackEntry {
     GameObject* objA;
@@ -96,12 +82,10 @@ STATIC_ASSERT(offsetof(ObjHitRegionPlacement, id) == 0x18);
 STATIC_ASSERT(offsetof(ObjHitRegionPlacement, yaw) == 0x20);
 
 extern ObjContactCallbackEntry gObjContactCallbacks[0xC0 / sizeof(ObjContactCallbackEntry)];
-extern u8 gObjectTypeListCount;
-extern int gObjContactCallbackCount;
-#define OBJMSG_QUEUE_OFFSET        0xdc
-#define OBJMSG_SEND_INCLUDE_SENDER 0x1
-#define OBJMSG_SEND_MATCH_ANY      0x2
-#define OBJMSG_SEND_MATCH_OBJTYPE  0x4
+int gObjContactCallbackCount;
+#define OBJMSG_SEND_IGNORE_SENDER 0x1
+#define OBJMSG_SEND_MATCH_ANY     0x2
+#define OBJMSG_SEND_MATCH_OBJTYPE 0x4
 
 #define OBJCONTACT_CALLBACK_CAPACITY    0x10
 #define OBJCONTACT_CALLBACK_LAST_INDEX  (OBJCONTACT_CALLBACK_CAPACITY - 1)
@@ -115,189 +99,39 @@ extern int gObjContactCallbackCount;
 #define OBJTRIGGER_PLAYER_STATE_NONE    -1
 #define OBJTRIGGER_PLAYER_STATE_CLEAR   0x40
 
-#define OBJLINK_PARENT_OFFSET      0xc4
-#define OBJLINK_CHILD_LIST_OFFSET  0xc8
-#define OBJLINK_CHILD_COUNT_OFFSET 0xeb
-#define OBJLINK_FLAGS_OFFSET       0xb0
-#define OBJLINK_FLAGS_MODE_MASK    0x0007
-#define OBJLINK_FLAGS_DEAD         0x0040
-
-#define OBJ_MODEL_INSTANCE_OFFSET     0x50
-#define OBJ_ACTIVE_MODEL_INDEX_OFFSET 0xad
-#define OBJ_POSITION_X_OFFSET         0x0c
-#define OBJ_POSITION_Y_OFFSET         0x10
-#define OBJ_POSITION_Z_OFFSET         0x14
-
-#define OBJ_MODEL_JOINT_COUNT_OFFSET 0xf3
+#define OBJLINK_CHILD_LIST_OFFSET 0xc8
+#define OBJLINK_FLAGS_MODE_MASK   0x0007
+#define OBJLINK_FLAGS_DEAD        0x0040
 
 /* hit-object romDefNo that triggers the staff-impact sfx (retail OBJECTS.bin). */
-#define OBJLIB_HITOBJ_SEQID_STAFF  0x69 /* "staff" (DLL 0xE2) */
-#define OBJPATH_POINTS_OFFSET      0x2c
-#define OBJPATH_POINT_COUNT_OFFSET 0x58
-#define OBJPATH_ROOT_JOINT_INDEX   -1
-typedef struct ObjMsgEntry {
-    u32 message;
-    uintptr_t sender;
-    uintptr_t param;
-} ObjMsgEntry;
+#define OBJLIB_HITOBJ_SEQID_STAFF 0x69 /* "staff" (DLL 0xE2) */
+#define OBJPATH_ROOT_JOINT_INDEX  -1
+/* A two-word header is followed by three-word messages (id, sender, argument).
+ * Keep the retail word indexing, with pointer members for the two pointer slots.
+ * This also gives each slot the correct width in native builds. */
+typedef union ObjMsgWord {
+    u32 value;
+    GameObject* sender;
+    void* param;
+} ObjMsgWord;
 
-typedef struct ObjMsgQueue {
-    u32 count;
-    u32 capacity;
-    ObjMsgEntry entries[1];
-} ObjMsgQueue;
+struct ObjMsgQueue {
+    ObjMsgWord words[1];
+};
 
-STATIC_ASSERT(sizeof(ObjMsgEntry) == 0xC);
-STATIC_ASSERT(offsetof(ObjMsgQueue, entries) == 0x8);
+enum {
+    OBJMSG_COUNT = 0,
+    OBJMSG_CAPACITY = 1,
+    OBJMSG_HEADER_WORDS = 2,
+    OBJMSG_MESSAGE = OBJMSG_HEADER_WORDS,
+    OBJMSG_SENDER = 3,
+    OBJMSG_PARAM = 4,
+    OBJMSG_WORDS_PER_MESSAGE = 3
+};
 
-typedef struct ObjPathPoint {
-    f32 x;
-    f32 y;
-    f32 z;
-    s16 rotX;
-    s16 rotY;
-    s16 rotZ;
-    s8 modelIndex[6];
-} ObjPathPoint;
+STATIC_ASSERT(sizeof(ObjMsgWord) == 4);
 
-int objIsObjectType(GameObject* obj, int group) {
-    uintptr_t h = (uintptr_t)obj;
-    uintptr_t* entry;
-    u32 index;
-    u32 limit;
-    u32 limitXorIndex;
-    int halfDiff;
-
-    if ((group < 0) || (group >= OBJTYPE_COUNT)) {
-        return 0;
-    }
-    index = gObjectTypeIndices.offsets[group];
-    limit = gObjectTypeIndices.offsets[group + 1];
-    for (entry = gObjectTypeList + index; ((int)index < (int)limit && (h != *entry));
-         entry = entry + 1, index = index + 1) {
-    }
-    limitXorIndex = limit ^ index;
-    halfDiff = (int)limitXorIndex >> 1;
-    limitXorIndex = limitXorIndex & limit;
-    return (u32)(halfDiff - limitXorIndex) >> 0x1f;
-}
-
-GameObject* objGetNearestType(int group, float* point, float* maxDistance) {
-    uintptr_t* entry;
-    uintptr_t nearest;
-    int index;
-    int limit;
-    float distanceSq;
-    float bestDistanceSq;
-
-    nearest = 0;
-    bestDistanceSq = *maxDistance * *maxDistance;
-    if ((group < 0) || (group >= OBJTYPE_COUNT)) {
-        return 0;
-    }
-    index = gObjectTypeIndices.offsets[group];
-    limit = gObjectTypeIndices.offsets[group + 1];
-    entry = gObjectTypeList + index;
-    while (index < limit) {
-        if (*entry != 0) {
-            distanceSq = PSVECSquareDistance((Vec*)point, (Vec*)&((GameObject*)*entry)->anim.worldPosX);
-            if (distanceSq < bestDistanceSq) {
-                bestDistanceSq = distanceSq;
-                nearest = *entry;
-            }
-            entry++;
-            index++;
-        }
-    }
-    if (nearest != 0) {
-        *maxDistance = sqrtf(bestDistanceSq);
-    }
-    return (GameObject*)nearest;
-}
-
-GameObject* objGetNearestTypeToExcludingSelf(int group, GameObject* obj, float* maxDistance) {
-    uintptr_t* entry;
-    GameObject* nearest;
-    int index;
-    int limit;
-    float distanceSq;
-    float bestDistanceSq;
-
-    nearest = 0;
-    if ((group < 0) || (group >= OBJTYPE_COUNT)) {
-        return 0;
-    }
-    if (maxDistance != (float*)0x0) {
-        bestDistanceSq = *maxDistance * *maxDistance;
-    } else {
-        bestDistanceSq = 3.4028235e38f;
-    }
-    index = gObjectTypeIndices.offsets[group];
-    limit = gObjectTypeIndices.offsets[group + 1];
-    entry = gObjectTypeList + index;
-    while (index < limit) {
-        if ((GameObject*)*entry != obj) {
-            distanceSq = vec3f_distanceSquared(&obj->anim.worldPosX, &((GameObject*)*entry)->anim.worldPosX);
-            if (distanceSq < bestDistanceSq) {
-                bestDistanceSq = distanceSq;
-                nearest = (GameObject*)*entry;
-            }
-        }
-        entry++;
-        index++;
-    }
-    if (nearest != 0 && maxDistance != (float*)0x0) {
-        *maxDistance = sqrtf(bestDistanceSq);
-    }
-    return nearest;
-}
-
-GameObject* objGetNearestTypeTo(int group, GameObject* obj, float* maxDistance) {
-    int index;
-    int limit;
-    float distanceSq;
-    float bestDistanceSq;
-
-    GameObject* nearest = 0;
-    if (group < 0 || group >= OBJTYPE_COUNT) {
-        return 0;
-    }
-    if (maxDistance != (float*)0x0) {
-        bestDistanceSq = *maxDistance * *maxDistance;
-    } else {
-        bestDistanceSq = 3.4028235e38f;
-    }
-    GameObject* o = obj;
-    index = gObjectTypeIndices.offsets[group];
-    limit = gObjectTypeIndices.offsets[group + 1];
-    uintptr_t* entry = gObjectTypeList + index;
-    while (index < limit) {
-        if ((GameObject*)*entry != o) {
-            distanceSq = vec3f_distanceSquared(&o->anim.worldPosX, &((GameObject*)*entry)->anim.worldPosX);
-            if (distanceSq < bestDistanceSq) {
-                bestDistanceSq = distanceSq;
-                nearest = (GameObject*)*entry;
-            }
-        }
-        entry++;
-        index++;
-    }
-    if (nearest != 0 && maxDistance != (float*)0x0) {
-        *maxDistance = sqrtf(bestDistanceSq);
-    }
-    return nearest;
-}
-
-const f32 gObjLibZero = 0.0f;
-
-GameObject** objGetAllOfType(int group, int* countOut) {
-    if (group < 0 || group >= OBJTYPE_COUNT) {
-        *countOut = 0;
-        return 0x0;
-    }
-    *countOut = gObjectTypeIndices.offsets[group + 1] - gObjectTypeIndices.offsets[group];
-    return (GameObject**)(gObjectTypeList + gObjectTypeIndices.offsets[group]);
-}
+#define OBJTYPE_COUNT 0x54
 
 void fhDumpNearbyObjects(void) {
     static int init, enabled, tick;
@@ -343,133 +177,53 @@ void fhDumpNearbyObjects(void) {
     }
 }
 
-void objFreeObjectType(GameObject* obj, int group) {
-    uintptr_t h = (uintptr_t)obj;
-    u8* offset;
-    u8 count;
-    int index;
-    int limit;
-    uintptr_t* entries;
-
-    if ((group < 0) || (group >= OBJTYPE_COUNT)) {
-        return;
-    }
-    offset = gObjectTypeIndices.offsets;
-    index = offset[group];
-    offset += group;
-    limit = offset[1];
-    entries = gObjectTypeList + index;
-    while ((index < limit) && (*entries != h)) {
-        entries++;
-        index++;
-    }
-    if (index >= limit) {
-        return;
-    }
-    count = (gObjectTypeListCount -= 1);
-    entries = gObjectTypeList + index;
-    while (index < count) {
-        *entries = entries[1];
-        entries++;
-        index++;
-    }
-    group++;
-    offset = gObjectTypeIndices.offsets + group;
-    while (group <= OBJTYPE_COUNT) {
-        (*offset)--;
-        offset++;
-        group++;
-    }
-}
-
-int objGetObjectType(GameObject* obj) {
-    uintptr_t h = (uintptr_t)obj;
-    int group;
-    int objectIndex;
-
-    for (objectIndex = 0; objectIndex < (int)(u32)gObjectTypeListCount; objectIndex++) {
-        uintptr_t entryObj = gObjectTypeList[objectIndex];
-        if (entryObj == h) {
-            group = 0;
-            while (((int)(u32)gObjectTypeIndices.offsets[group] <= objectIndex) && (group < OBJTYPE_INDEX_COUNT)) {
-                group++;
-            }
-            return group;
-        }
-    }
-    return 0;
-}
-
-char sObjAddObjectTypeReachedMaxTypes[38] = "objAddObjectType: Reached MAXTYPES!!\n\000";
-
-void objAddObjectType(GameObject* obj, int group) {
-    uintptr_t h = (uintptr_t)obj;
-    u8* offset;
-    int count;
-    int index;
-    int limit;
-    int insertIndex;
-    uintptr_t* entries;
-
-    if ((group < 0) || (group >= OBJTYPE_COUNT)) {
-        return;
-    }
-    if ((int)(u32)gObjectTypeListCount >= OBJTYPE_LIST_MAX) {
-        OSReport(sObjAddObjectTypeReachedMaxTypes);
-        return;
-    }
-    offset = gObjectTypeIndices.offsets;
-    insertIndex = offset[group];
-    offset += group;
-    limit = offset[1];
-    entries = gObjectTypeList + insertIndex;
-    for (index = insertIndex; index < limit; index++) {
-        if (*entries == h) {
-            return;
-        }
-        entries++;
-    }
-    insertIndex = (limit - insertIndex == 0) ? insertIndex : (limit - 1);
-    gObjectTypeListCount++;
-    count = (int)(u32)gObjectTypeListCount;
-    count--;
-    entries = gObjectTypeList + count;
-    for (index = count; insertIndex < index; index--) {
-        *entries = entries[-1];
-        entries--;
-    }
-    gObjectTypeList[insertIndex] = h;
-    group++;
-    offset = gObjectTypeIndices.offsets + group;
-    while (group <= OBJTYPE_COUNT) {
-        (*offset)++;
-        offset++;
-        group++;
-    }
-}
-
-void objTypeInit(void) {
-    memset(gObjectTypeIndices.offsets, 0, sizeof(gObjectTypeIndices.offsets));
-    gObjectTypeListCount = 0;
-    return;
-}
-
-int ObjMsg_Peek(GameObject* obj, u32* outMessage, uintptr_t* outSender, u32* outParam) {
+int ObjMsg_Peek(GameObject* obj, u32* outMessage, GameObject** outSender, void** outParam) {
     ObjMsgQueue* queue;
 
     if (obj == 0x0) {
         return 0;
     }
     queue = obj->msgQueue;
-    if ((queue != (ObjMsgQueue*)0x0) && (queue->count != 0)) {
+    if ((queue != (ObjMsgQueue*)0x0) && (queue->words[OBJMSG_COUNT].value != 0)) {
         if (outMessage != 0x0) {
-            *outMessage = queue->entries[0].message;
+            *outMessage = queue->words[OBJMSG_MESSAGE].value;
         }
         if (outSender != 0x0) {
-            *outSender = queue->entries[0].sender;
+            *outSender = queue->words[OBJMSG_SENDER].sender;
         }
         if (outParam != 0x0) {
-            *outParam = queue->entries[0].param;
+            *outParam = queue->words[OBJMSG_PARAM].param;
+        }
+        return 1;
+    }
+    return 0;
+}
+
+int ObjMsg_Pop(GameObject* obj, u32* outMessage, GameObject** outSender, void** outParam) {
+    ObjMsgQueue* queue;
+    ObjMsgWord* slot;
+    u32 i;
+
+    if (obj == 0x0) {
+        return 0;
+    }
+    queue = obj->msgQueue;
+    if ((queue != (ObjMsgQueue*)0x0) && (queue->words[OBJMSG_COUNT].value != 0)) {
+        queue->words[OBJMSG_COUNT].value -= 1;
+        if (outMessage != 0x0) {
+            *outMessage = queue->words[OBJMSG_MESSAGE].value;
+        }
+        if (outSender != 0x0) {
+            *outSender = queue->words[OBJMSG_SENDER].sender;
+        }
+        if (outParam != 0x0) {
+            *outParam = queue->words[OBJMSG_PARAM].param;
+        }
+        for (i = 0; i < queue->words[OBJMSG_COUNT].value; i = i + 1) {
+            slot = queue->words + (i + i + i);
+            slot[OBJMSG_MESSAGE].value = slot[OBJMSG_MESSAGE + OBJMSG_WORDS_PER_MESSAGE].value;
+            slot[OBJMSG_SENDER].sender = slot[OBJMSG_SENDER + OBJMSG_WORDS_PER_MESSAGE].sender;
+            slot[OBJMSG_PARAM].param = slot[OBJMSG_PARAM + OBJMSG_WORDS_PER_MESSAGE].param;
         }
         return 1;
     }
@@ -477,136 +231,122 @@ int ObjMsg_Peek(GameObject* obj, u32* outMessage, uintptr_t* outSender, u32* out
 }
 
 int ObjMsg_PopNative(GameObject* obj, u32* outMessage, uintptr_t* outSender, uintptr_t* outParam) {
-    if (obj == NULL) {
-        return 0;
-    }
-
-    ObjMsgQueue* queue = obj->msgQueue;
-    if (queue == NULL || queue->count == 0) {
-        return 0;
-    }
-
-    queue->count = queue->count - 1;
-    if (outMessage != 0x0) {
-        *outMessage = queue->entries[0].message;
-    }
-    if (outSender != 0x0) {
-        *outSender = queue->entries[0].sender;
-    }
-    if (outParam != 0x0) {
-        *outParam = queue->entries[0].param;
-    }
-    for (u32 i = 0; i < queue->count; i = i + 1) {
-        queue->entries[i] = queue->entries[i + 1];
-    }
-    return 1;
-}
-
-int ObjMsg_Pop(GameObject* obj, u32* outMessage, uintptr_t* outSender, u32* outParam) {
-    uintptr_t param;
+    GameObject* sender;
+    void* param;
     int result;
 
-    result = ObjMsg_PopNative(obj, outMessage, outSender, outParam != NULL ? &param : NULL);
-    if (result != 0 && outParam != NULL) {
-        *outParam = (u32)param;
+    result = ObjMsg_Pop(obj, outMessage, outSender != NULL ? &sender : NULL, outParam != NULL ? &param : NULL);
+    if (result != 0) {
+        if (outSender != NULL) {
+            *outSender = (uintptr_t)sender;
+        }
+        if (outParam != NULL) {
+            *outParam = (uintptr_t)param;
+        }
     }
     return result;
 }
 
 char sObjMsgOverflowInObjectWarning[64] = "objmsg (%x): overflow in object %d defno=%d FROM: defno %d\n";
 
-void ObjMsg_SendToNearbyObjects(int targetId, float radius, u32 flags, GameObject* sender, u32 message,
-                                uintptr_t param) {
+void ObjMsg_SendToNearbyObjects(int targetId, float radius, u32 flags, GameObject* sender, u32 message, void* param) {
     GameObject** objects;
     u32 count;
     int maskedFlags;
     ObjMsgQueue* queue;
+    ObjMsgWord* slot;
     int objectIndex;
     int objectCount;
     GameObject* obj;
-    int includeSender;
+    int ignoreSender;
     int matchAny;
     GameObject* senderObj;
 
     objects = ObjList_GetObjects(&objectIndex, &objectCount);
     maskedFlags = flags & 0xffff;
-    includeSender = maskedFlags & OBJMSG_SEND_INCLUDE_SENDER;
+    ignoreSender = maskedFlags & OBJMSG_SEND_IGNORE_SENDER;
     matchAny = maskedFlags & OBJMSG_SEND_MATCH_ANY;
-    senderObj = sender;
+    senderObj = (GameObject*)sender;
     for (; objectIndex < objectCount; objectIndex = objectIndex + 1) {
         obj = objects[objectIndex];
-        if ((obj != sender || includeSender == 0) && (obj->anim.romDefNo == (s16)targetId || matchAny != 0) &&
-            Vec_distance(&senderObj->anim.worldPosX, &obj->anim.worldPosX) < radius && obj != 0x0 &&
-            (queue = obj->msgQueue, queue != (ObjMsgQueue*)0x0)) {
-            count = queue->count;
-            if (count < queue->capacity) {
-                queue->entries[count] = (ObjMsgEntry){
-                    .message = message,
-                    .sender = (uintptr_t)sender,
-                    .param = param,
-                };
-                queue->count = queue->count + 1;
+        if (((obj != sender) || (ignoreSender == 0)) && ((obj->anim.romDefNo == (s16)targetId || (matchAny != 0))) &&
+            ((Vec_distance(&senderObj->anim.worldPosX, &obj->anim.worldPosX) < radius && (obj != 0x0)) &&
+             (queue = obj->msgQueue, queue != (ObjMsgQueue*)0x0))) {
+            count = queue->words[OBJMSG_COUNT].value;
+            if (count < queue->words[OBJMSG_CAPACITY].value) {
+                slot = queue->words + (count + count + count);
+                slot[OBJMSG_MESSAGE].value = message;
+                slot[OBJMSG_SENDER].sender = sender;
+                slot[OBJMSG_PARAM].param = param;
+                queue->words[OBJMSG_COUNT].value += 1;
             } else {
                 debugPrintf(sObjMsgOverflowInObjectWarning, message, (int)obj->anim.classId, (int)obj->anim.romDefNo,
                             (int)senderObj->anim.romDefNo);
             }
         }
     }
+    return;
 }
 
-void ObjMsg_SendToObjects(int targetId, u32 flags, GameObject* sender, u32 message, uintptr_t param) {
+void ObjMsg_SendToObjects(int targetId, u32 flags, GameObject* sender, u32 message, void* param) {
+    GameObject** objects;
+    u32 count;
+    int maskedFlags;
+    ObjMsgQueue* queue;
+    ObjMsgWord* slot;
     int objectIndex;
     int objectCount;
-    GameObject** objects = ObjList_GetObjects(&objectIndex, &objectCount);
+    GameObject* obj;
 
-    int maskedFlags = flags & 0xffff;
+    objects = ObjList_GetObjects(&objectIndex, &objectCount);
+    maskedFlags = flags & 0xffff;
     if ((maskedFlags & OBJMSG_SEND_MATCH_OBJTYPE) != 0) {
         for (; objectIndex < objectCount; objectIndex = objectIndex + 1) {
-            GameObject* obj = objects[objectIndex];
-            ObjMsgQueue* queue = obj->msgQueue;
-            if ((obj != sender || (maskedFlags & OBJMSG_SEND_INCLUDE_SENDER) == 0) &&
-                ((maskedFlags & OBJMSG_SEND_MATCH_ANY) != 0 || targetId == obj->anim.romDefNo) && obj != 0x0 &&
-                queue != NULL) {
-                if (queue->count < queue->capacity) {
-                    queue->entries[queue->count] = (ObjMsgEntry){
-                        .message = message,
-                        .sender = (uintptr_t)sender,
-                        .param = param,
-                    };
-                    queue->count++;
+            obj = objects[objectIndex];
+            if (((obj != sender) || ((maskedFlags & OBJMSG_SEND_IGNORE_SENDER) == 0)) &&
+                (((maskedFlags & OBJMSG_SEND_MATCH_ANY) != 0 || (targetId == obj->anim.romDefNo))) &&
+                ((obj != 0x0 && (queue = obj->msgQueue, queue != (ObjMsgQueue*)0x0)))) {
+                count = queue->words[OBJMSG_COUNT].value;
+                if (count < queue->words[OBJMSG_CAPACITY].value) {
+                    slot = queue->words + (count + count + count);
+                    slot[OBJMSG_MESSAGE].value = message;
+                    slot[OBJMSG_SENDER].sender = sender;
+                    slot[OBJMSG_PARAM].param = param;
+                    queue->words[OBJMSG_COUNT].value += 1;
                 } else {
                     debugPrintf(sObjMsgOverflowInObjectWarning, message, (int)obj->anim.classId,
-                                (int)obj->anim.romDefNo, (int)sender->anim.romDefNo);
+                                (int)obj->anim.romDefNo, (int)((GameObject*)sender)->anim.romDefNo);
                 }
             }
         }
     } else {
         for (; objectIndex < objectCount; objectIndex = objectIndex + 1) {
-            GameObject* obj = objects[objectIndex];
-            ObjMsgQueue* queue = obj->msgQueue;
-            if ((obj != sender || (maskedFlags & OBJMSG_SEND_INCLUDE_SENDER) == 0) &&
-                ((maskedFlags & OBJMSG_SEND_MATCH_ANY) != 0 || targetId == obj->anim.classId) && obj != 0x0 &&
-                queue != NULL) {
-                if (queue->count < queue->capacity) {
-                    queue->entries[queue->count] = (ObjMsgEntry){
-                        .message = message,
-                        .sender = (uintptr_t)sender,
-                        .param = param,
-                    };
-                    queue->count++;
+            obj = objects[objectIndex];
+            if (((obj != sender) || ((maskedFlags & OBJMSG_SEND_IGNORE_SENDER) == 0)) &&
+                (((maskedFlags & OBJMSG_SEND_MATCH_ANY) != 0 || (targetId == obj->anim.classId))) &&
+                ((obj != 0x0 && (queue = obj->msgQueue, queue != (ObjMsgQueue*)0x0)))) {
+                count = queue->words[OBJMSG_COUNT].value;
+                if (count < queue->words[OBJMSG_CAPACITY].value) {
+                    slot = queue->words + (count + count + count);
+                    slot[OBJMSG_MESSAGE].value = message;
+                    slot[OBJMSG_SENDER].sender = sender;
+                    slot[OBJMSG_PARAM].param = param;
+                    queue->words[OBJMSG_COUNT].value += 1;
                 } else {
                     debugPrintf(sObjMsgOverflowInObjectWarning, message, (int)obj->anim.classId,
-                                (int)obj->anim.romDefNo, (int)sender->anim.romDefNo);
+                                (int)obj->anim.romDefNo, (int)((GameObject*)sender)->anim.romDefNo);
                 }
             }
         }
     }
+    return;
 }
 
-u32 ObjMsg_SendToObject(GameObject* obj, u32 message, GameObject* sender, uintptr_t param) {
+u32 ObjMsg_SendToObject(GameObject* obj, u32 message, GameObject* sender, void* param) {
     u32 count;
     GameObject* senderObj;
     ObjMsgQueue* queue;
+    ObjMsgWord* slot;
 
     senderObj = sender;
     if (obj == NULL) {
@@ -614,15 +354,14 @@ u32 ObjMsg_SendToObject(GameObject* obj, u32 message, GameObject* sender, uintpt
     }
     queue = obj->msgQueue;
     if (queue != (ObjMsgQueue*)0x0) {
-        count = queue->count;
-        if (count < queue->capacity) {
-            queue->entries[count] = (ObjMsgEntry){
-                .message = message,
-                .sender = (uintptr_t)senderObj,
-                .param = param,
-            };
-            queue->count = queue->count + 1;
-            return queue->count;
+        count = queue->words[OBJMSG_COUNT].value;
+        if (count < queue->words[OBJMSG_CAPACITY].value) {
+            slot = queue->words + (count + count + count);
+            slot[OBJMSG_MESSAGE].value = message;
+            slot[OBJMSG_SENDER].sender = senderObj;
+            slot[OBJMSG_PARAM].param = param;
+            queue->words[OBJMSG_COUNT].value += 1;
+            return queue->words[OBJMSG_COUNT].value;
         }
         debugPrintf(sObjMsgOverflowInObjectWarning, message, (int)obj->anim.classId, (int)obj->anim.romDefNo,
                     (int)senderObj->anim.romDefNo);
@@ -631,13 +370,17 @@ u32 ObjMsg_SendToObject(GameObject* obj, u32 message, GameObject* sender, uintpt
 }
 
 void ObjMsg_AllocQueue(GameObject* obj, int capacity) {
-    if (capacity != 0 && obj != 0x0 && obj->msgQueue == (ObjMsgQueue*)0x0) {
-        int queueBytes = offsetof(ObjMsgQueue, entries) + capacity * sizeof(ObjMsgEntry);
-        ObjMsgQueue* queue = (ObjMsgQueue*)mmAlloc(queueBytes, 0xe, 0);
-        queue->count = 0;
-        queue->capacity = capacity;
+    int queueBytes;
+    ObjMsgQueue* queue;
+
+    if (((capacity != 0) && (obj != 0x0)) && (obj->msgQueue == (ObjMsgQueue*)0x0)) {
+        queueBytes = (capacity * OBJMSG_WORDS_PER_MESSAGE + OBJMSG_HEADER_WORDS) * sizeof(ObjMsgWord);
+        queue = (ObjMsgQueue*)mmAlloc(queueBytes, 0xe, 0);
+        queue->words[OBJMSG_COUNT].value = 0;
+        queue->words[OBJMSG_CAPACITY].value = capacity;
         obj->msgQueue = queue;
     }
+    return;
 }
 
 int Obj_IsObjectAlive(GameObject* objArg) {
@@ -702,8 +445,8 @@ int ObjHits_PollPriorityHitEffectWithCooldown(GameObject* obj, u32 hitFxMode, u3
     if ((*cooldown <= 0.0f) && (collisionType != 0)) {
         *cooldown = 45.0f;
         if ((collisionType != 0x1a) && (collisionType != 5)) {
-            effectParams.posX = effectParams.posX + playerMapOffsetX;
-            effectParams.posZ = effectParams.posZ + playerMapOffsetZ;
+            effectParams.posX += playerMapOffsetX;
+            effectParams.posZ += playerMapOffsetZ;
             effectParams.scale = 1.0f;
             effectParams.rotZ = 0;
             effectParams.rotY = 0;
@@ -777,11 +520,11 @@ void ObjContact_DispatchCallbacks(GameObject* objA, GameObject* objB) {
     count = gObjContactCallbackCount;
     while ((objARefCount != 0) && (objBRefCount != 0) && (count-- != 0)) {
         if ((entry->objA == objA) && (entry->objB == objB)) {
-            objARefCount = objARefCount - 1;
+            objARefCount -= 1;
             entry->callback(objA, objB);
         }
         if ((entry->objA == objB) && (entry->objB == objA)) {
-            objBRefCount = objBRefCount - 1;
+            objBRefCount -= 1;
             entry->callback(objB, objA);
         }
         entry++;
@@ -835,7 +578,7 @@ int ObjContact_AddCallback(GameObject* obj, GameObject* otherObj, ObjContactCall
     entry->callback = callback;
     obj->contactRefCount += 1;
     otherObj->contactRefCount += 1;
-    gObjContactCallbackCount = gObjContactCallbackCount + 1;
+    gObjContactCallbackCount += 1;
     return 1;
 }
 
@@ -897,41 +640,35 @@ GameObject* ObjList_FindNearestObjectByDefNo(GameObject* obj, int defNo, float* 
     GameObject* otherObj;
     int objectIndex;
     GameObject** objects;
-    GameObject** walker;
     GameObject* foundObj;
 
     objects = ObjList_GetObjects(&startIndex, &objectCount);
     foundObj = 0;
     *maxDistanceSq = *maxDistanceSq * *maxDistanceSq;
-    walker = objects + startIndex;
 
     if (defNo != -1) {
         objectIndex = startIndex;
-        walker = objects + startIndex;
 
         while (objectIndex < objectCount) {
-            otherObj = (GameObject*)*walker;
+            otherObj = objects[objectIndex];
             if (((defNo == otherObj->anim.romDefNo) && (obj != otherObj)) &&
-                (distanceSq = vec3f_distanceSquared(&(obj)->anim.worldPosX, &otherObj->anim.worldPosX),
+                (distanceSq = vec3f_distanceSquared(&obj->anim.worldPosX, &otherObj->anim.worldPosX),
                  distanceSq < *maxDistanceSq)) {
                 *maxDistanceSq = distanceSq;
-                foundObj = (GameObject*)*walker;
+                foundObj = objects[objectIndex];
             }
-            walker++;
             objectIndex++;
         }
     } else {
         objectIndex = startIndex;
-        walker = objects + startIndex;
         invalidDistance = 0.0f;
 
         while (objectIndex < objectCount) {
-            distanceSq = vec3f_distanceSquared(&(obj)->anim.worldPosX, &((GameObject*)*walker)->anim.worldPosX);
+            distanceSq = vec3f_distanceSquared(&obj->anim.worldPosX, &objects[objectIndex]->anim.worldPosX);
             if ((distanceSq != invalidDistance) && (distanceSq < *maxDistanceSq)) {
                 *maxDistanceSq = distanceSq;
-                foundObj = (GameObject*)*walker;
+                foundObj = objects[objectIndex];
             }
-            walker++;
             objectIndex++;
         }
     }
@@ -947,11 +684,10 @@ int ObjList_ContainsObject(GameObject* obj) {
     entry = ObjList_GetObjects(&i, &count);
     i = 0;
     while (i < count) {
-        if (*entry == obj) {
+        if (entry[i] == obj) {
             return 1;
         }
-        entry = entry + 1;
-        i = i + 1;
+        i += 1;
     }
     return 0;
 }
@@ -964,33 +700,30 @@ void ObjPath_GetPointWorldPositionArray(GameObject* obj, int pointIndex, int cou
     position = positions;
     while (i < count) {
         ObjPath_GetPointWorldPosition(obj, pointIndex + i, position, position + 1, position + 2, 0);
-        position = position + 3;
+        position += 3;
         i++;
     }
 }
 
 void ObjPath_GetPointLocalPosition(GameObject* obj, int pointIndex, float* xOut, float* yOut, float* zOut) {
-    ObjPathPoint* points;
-
-    points = (ObjPathPoint*)obj->anim.modelInstance->attachPoints;
-    *xOut = points[pointIndex].x;
-    *yOut = points[pointIndex].y;
-    *zOut = points[pointIndex].z;
+    *xOut = obj->anim.modelInstance->attachPoints[pointIndex].pos[0];
+    *yOut = obj->anim.modelInstance->attachPoints[pointIndex].pos[1];
+    *zOut = obj->anim.modelInstance->attachPoints[pointIndex].pos[2];
     return;
 }
 
 void ObjPath_GetPointLocalMtx(GameObject* obj, int pointIndex, float* mtxOut) {
-    ObjPathPoint* pathPoint;
+    ObjAttachPoint* pathPoint;
     ObjPathTransform transform;
 
-    pathPoint = (ObjPathPoint*)obj->anim.modelInstance->attachPoints;
-    transform.x = pathPoint[pointIndex].x;
+    pathPoint = obj->anim.modelInstance->attachPoints;
+    transform.x = pathPoint[pointIndex].pos[0];
     pathPoint += pointIndex;
-    transform.y = pathPoint->y;
-    transform.z = pathPoint->z;
-    transform.rotX = pathPoint->rotX;
-    transform.rotY = pathPoint->rotY;
-    transform.rotZ = pathPoint->rotZ;
+    transform.y = pathPoint->pos[1];
+    transform.z = pathPoint->pos[2];
+    transform.rotX = pathPoint->rot[0];
+    transform.rotY = pathPoint->rot[1];
+    transform.rotZ = pathPoint->rot[2];
     transform.scale = 1.0f;
     setMatrixFromObjectTransposed(&transform, mtxOut);
     return;
@@ -998,13 +731,13 @@ void ObjPath_GetPointLocalMtx(GameObject* obj, int pointIndex, float* mtxOut) {
 
 ObjModelJointMatrix* ObjPath_GetPointModelMtx(GameObject* obj, int pointIndex) {
     ObjModel* model;
-    ObjPathPoint* pathPoint;
+    ObjAttachPoint* pathPoint;
     int jointIndex;
 
     model = Obj_GetActiveModel(obj);
-    pathPoint = (ObjPathPoint*)obj->anim.modelInstance->attachPoints;
+    pathPoint = obj->anim.modelInstance->attachPoints;
     pathPoint += pointIndex;
-    jointIndex = pathPoint->modelIndex[obj->anim.bankIndex];
+    jointIndex = pathPoint->joints[obj->anim.bankIndex];
     if ((jointIndex >= 0) && (jointIndex < (int)(u32)model->file->jointCount)) {
         return ObjModel_GetJointMatrix((u8*)model, jointIndex);
     } else {
@@ -1014,7 +747,7 @@ ObjModelJointMatrix* ObjPath_GetPointModelMtx(GameObject* obj, int pointIndex) {
 
 void ObjPath_GetPointWorldPosition(GameObject* obj, int pointIndex, float* outX, float* outY, float* outZ,
                                    int useInputPosition) {
-    ObjPathPoint* pathPoint;
+    ObjAttachPoint* pathPoint;
     ObjModel* model;
     float* jointMtx;
     int jointIndex;
@@ -1024,16 +757,15 @@ void ObjPath_GetPointWorldPosition(GameObject* obj, int pointIndex, float* outX,
     float concatMtx[12];
     float rotMtx[16];
 
-    if ((pointIndex < 0) || (pointIndex >= (int)(u32)obj->anim.modelInstance->attachPointCount)) {
+    if ((pointIndex < 0) || (pointIndex >= (int)obj->anim.modelInstance->attachPointCount)) {
         *outX = obj->anim.localPosX;
         *outY = obj->anim.localPosY;
         *outZ = obj->anim.localPosZ;
     } else {
         model = Obj_GetActiveModel(obj);
-        pathPoint = (ObjPathPoint*)obj->anim.modelInstance->attachPoints;
-        pathPoint = pathPoint + pointIndex;
-        jointIndex = pathPoint->modelIndex[obj->anim.bankIndex];
-        if ((jointIndex < OBJPATH_ROOT_JOINT_INDEX) || (jointIndex >= (int)(u32)model->file->jointCount)) {
+        pathPoint = &obj->anim.modelInstance->attachPoints[pointIndex];
+        jointIndex = pathPoint->joints[obj->anim.bankIndex];
+        if ((jointIndex < OBJPATH_ROOT_JOINT_INDEX) || (jointIndex >= (int)model->file->jointCount)) {
             *outX = obj->anim.localPosX;
             *outY = obj->anim.localPosY;
             *outZ = obj->anim.localPosZ;
@@ -1052,13 +784,13 @@ void ObjPath_GetPointWorldPosition(GameObject* obj, int pointIndex, float* outX,
                 transform.rotY = 0;
                 transform.rotZ = 0;
             } else {
-                pathPoint = (ObjPathPoint*)obj->anim.modelInstance->attachPoints + pointIndex;
-                transform.x = pathPoint->x;
-                transform.y = pathPoint->y;
-                transform.z = pathPoint->z;
-                transform.rotX = pathPoint->rotX;
-                transform.rotY = pathPoint->rotY;
-                transform.rotZ = pathPoint->rotZ;
+                transform.x = obj->anim.modelInstance->attachPoints[pointIndex].pos[0];
+                pathPoint = &obj->anim.modelInstance->attachPoints[pointIndex];
+                transform.y = pathPoint->pos[1];
+                transform.z = pathPoint->pos[2];
+                transform.rotX = pathPoint->rot[0];
+                transform.rotY = pathPoint->rot[1];
+                transform.rotZ = pathPoint->rot[2];
             }
             mtxRotateByVec3s(rotMtx, &transform);
             mtx44Transpose(rotMtx, transposedMtx);
@@ -1070,7 +802,7 @@ void ObjPath_GetPointWorldPosition(GameObject* obj, int pointIndex, float* outX,
     }
 }
 
-int Obj_GetYawDeltaToObject(GameObject* obj, GameObject* target, float* distOut) {
+s16 Obj_GetYawDeltaToObject(GameObject* obj, GameObject* target, float* distOut) {
     int yawDelta;
     float dx;
     float dz;
@@ -1083,10 +815,10 @@ int Obj_GetYawDeltaToObject(GameObject* obj, GameObject* target, float* distOut)
     }
     yawDelta = (int)(short)yawDelta - (u32)(u16) * (s16*)obj;
     if (yawDelta > 0x8000) {
-        yawDelta = yawDelta + -0xffff;
+        yawDelta += -0xffff;
     }
     if (yawDelta < -0x8000) {
-        yawDelta = yawDelta + 0xffff;
+        yawDelta += 0xffff;
     }
     return (int)(short)yawDelta;
 }
@@ -1150,4 +882,3 @@ u32 ObjHitRegion_FindContainingId(f32 x, f32 y, f32 z) {
 }
 
 ObjContactCallbackEntry gObjContactCallbacks[0xC0 / sizeof(ObjContactCallbackEntry)];
-ObjectTypeIndexTable gObjectTypeIndices;

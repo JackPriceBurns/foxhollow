@@ -25,10 +25,9 @@
 #include "sys/objects.h"
 #include "sys/objects/lifecycle.h"
 #include "main/dll/baddie_state.h"
-#include "main/dll/dll_00C9_enemy.h"
+#include "dlls/objects/201_Baddie.h"
 #include "main/dll/wispbaddie_baddie.h"
 #include "main/audio/sfx_ids.h"
-#include "main/dll/baddie_setmove.h"
 #include "main/pad.h"
 #include "main/dll/seqobj11d_ext.h"
 #include "main/dll/wispbaddieseq_ext.h"
@@ -45,7 +44,7 @@
 #include "main/dll/player_target.h"
 #include "main/dll/player.h"
 #include "dlls/objects/225_WispBaddie.h"
-#include "main/trig_float_helpers.h"
+#include "MSL_C/PPCEABI/bare/H/angle_vectors.h"
 #include "main/obj_link.h"
 #include "main/objfx.h"
 #include "main/objtexture.h"
@@ -58,7 +57,7 @@
 #include "main/dll/magicPlant.h"
 #include "main/dll/kooshy.h"
 #include "main/dll/weevil.h"
-#include "main/trig.h"
+#include "MSL_C/PPCEABI/bare/H/trig16.h"
 #include "main/dll/waterfx_interface.h"
 #include "main/dll/fall_ladders.h"
 #include "main/dll/fireflyLantern.h"
@@ -88,9 +87,9 @@
 
 #define MAGICPLANT_FIREBAT_SEQID 0x7c6
 
-static const f32 gVambatZero[1] = {0.0f};
+static const f32 gVambatZero[] = {0.0f};
 
-static const f32 gVambatHeartbeatPeriod[1] = {60.0f};
+static const f32 gVambatHeartbeatPeriod[] = {60.0f};
 
 int gVambatCurveInitData[2] = {2, 3};
 
@@ -100,16 +99,16 @@ void vambat_updateWhileFrozen(GameObject* obj, u8* state, GameObject* attacker, 
 
     if (bs->userData2 != 0) {
         if (msgFlag == 16) {
-            bs->flags2E8 = bs->flags2E8 | 0x28;
-            Sfx_PlayFromObject((GameObject*)obj, SFXTRIG_baddie_mika_wingflap);
+            bs->flags2E8 |= 0x28;
+            Sfx_PlayFromObject(obj, SFXTRIG_baddie_mika_wingflap);
             bs->current = 0;
         }
     } else if (msgFlag != 17) {
         if (msgFlag == 16) {
-            bs->flags2E8 = bs->flags2E8 | 0x20;
+            bs->flags2E8 |= 0x20;
         } else {
-            bs->flags2E8 = bs->flags2E8 | 0x8;
-            Sfx_PlayFromObject((GameObject*)obj, SFXTRIG_baddie_mika_wingflap);
+            bs->flags2E8 |= 0x8;
+            Sfx_PlayFromObject(obj, SFXTRIG_baddie_mika_wingflap);
             bs->current = 0;
         }
     }
@@ -122,45 +121,45 @@ void vambat_updateIdle(GameObject* obj, void* state) {
     EnemyState* bs = (EnemyState*)state;
 
     curve = *(RomCurveWalker**)state;
-    if ((obj)->anim.hitReactState != NULL) {
-        hitState = (ObjHitsPriorityState*)(obj)->anim.hitReactState;
+    if (obj->anim.hitReactState != NULL) {
+        hitState = (ObjHitsPriorityState*)obj->anim.hitReactState;
         hitState->suppressOutgoingHits = 0;
     }
     if (bs->userData2 != 0) {
-        bs->flags2E8 = bs->flags2E8 | 0x80;
+        bs->flags2E8 |= 0x80;
     }
     if ((bs->controlFlags & BADDIE_CONTROL_PATH_FOLLOW) != 0) {
         if (Curve_AdvanceAlongPath(&curve->curve, bs->pathStep) != 0 || curve->curve.idx != 0) {
             if ((*gRomCurveInterface)->goNextPoint(curve) != 0) {
-                if ((*gRomCurveInterface)
-                        ->initCurve(*(RomCurveWalker**)state, (void*)obj, 7e+02f, gVambatCurveInitData, -1) != 0) {
-                    bs->controlFlags = bs->controlFlags & ~(u64)BADDIE_CONTROL_PATH_FOLLOW;
+                if ((*gRomCurveInterface)->initCurve(*(RomCurveWalker**)state, obj, 7e+02f, gVambatCurveInitData, -1) !=
+                    0) {
+                    bs->controlFlags &= ~BADDIE_CONTROL_PATH_FOLLOW;
                 }
             }
         }
 
         baddieTurnTowardPoint(obj, state, curve->curve.sample[0], curve->curve.sample[2], 0xf, 0);
 
-        vec[0] = curve->curve.sample[0] - (obj)->anim.localPosX;
-        vec[1] = curve->curve.sample[1] - (obj)->anim.localPosY;
-        vec[2] = curve->curve.sample[2] - (obj)->anim.localPosZ;
-        enemy_steerVelocityToward(obj, (void*)state, vec, 1.5f, 0.75f, 0.15f, 1);
+        vec[0] = curve->curve.sample[0] - obj->anim.localPosX;
+        vec[1] = curve->curve.sample[1] - obj->anim.localPosY;
+        vec[2] = curve->curve.sample[2] - obj->anim.localPosZ;
+        enemy_steerVelocityToward(obj, state, vec, 1.5f, 0.75f, 0.15f, 1);
 
-        ((EnemyState*)state)->vambat.idleTimer = ((EnemyState*)state)->vambat.idleTimer + timeDelta;
-        if (((EnemyState*)state)->vambat.idleTimer > 3.6e+02f) {
-            bs->flags2E4 = bs->flags2E4 & ~(u64)0x10000;
-            ((EnemyState*)state)->vambat.idleTimer = gVambatZero[0];
+        bs->vambat.idleTimer += timeDelta;
+        if (bs->vambat.idleTimer > 3.6e+02f) {
+            bs->flags2E4 &= ~0x10000;
+            bs->vambat.idleTimer = gVambatZero[0];
         }
     }
 
-    baddieTurnTowardLookDir(obj, (void*)state, 0xf, 1e+01f, 1.0f, 0);
+    baddieTurnTowardLookDir(obj, state, 0xf, 1e+01f, 1.0f, 0);
 
-    ((EnemyState*)state)->vambat.heartbeatSfxTimer = ((EnemyState*)state)->vambat.heartbeatSfxTimer - timeDelta;
-    if (((EnemyState*)state)->vambat.heartbeatSfxTimer <= gVambatZero[0]) {
-        ((EnemyState*)state)->vambat.heartbeatSfxTimer = gVambatHeartbeatPeriod[0];
+    bs->vambat.heartbeatSfxTimer -= timeDelta;
+    if (bs->vambat.heartbeatSfxTimer <= gVambatZero[0]) {
+        bs->vambat.heartbeatSfxTimer = gVambatHeartbeatPeriod[0];
         Sfx_PlayFromObject(obj, SFXTRIG_mn_heart1_c);
     }
-    ((EnemyState*)state)->vambat.engagedTimer = gVambatZero[0];
+    bs->vambat.engagedTimer = gVambatZero[0];
 }
 
 void vambat_updateEngaged(GameObject* obj, void* state) {
@@ -175,7 +174,7 @@ void vambat_updateEngaged(GameObject* obj, void* state) {
 
     curve = *(RomCurveWalker**)state;
     if (bs->userData2 != 0) {
-        bs->flags2E8 = bs->flags2E8 | 0x80;
+        bs->flags2E8 |= 0x80;
     }
     if ((bs->controlFlags & BADDIE_CONTROL_JUST_TRIGGERED) != 0) {
         Sfx_PlayFromObject(obj, SFXTRIG_baddie_mika_bombwhistle);
@@ -183,28 +182,28 @@ void vambat_updateEngaged(GameObject* obj, void* state) {
     if ((bs->controlFlags & BADDIE_CONTROL_PATH_FOLLOW) != 0) {
         if (Curve_AdvanceAlongPath(&curve->curve, 2.0f * bs->pathStep) != 0 || curve->curve.idx != 0) {
             if ((*gRomCurveInterface)->goNextPoint(curve) != 0) {
-                if ((*gRomCurveInterface)
-                        ->initCurve(*(RomCurveWalker**)state, (void*)obj, 7e+02f, gVambatCurveInitData, -1) != 0) {
-                    bs->controlFlags = bs->controlFlags & ~(u64)BADDIE_CONTROL_PATH_FOLLOW;
+                if ((*gRomCurveInterface)->initCurve(*(RomCurveWalker**)state, obj, 7e+02f, gVambatCurveInitData, -1) !=
+                    0) {
+                    bs->controlFlags &= ~BADDIE_CONTROL_PATH_FOLLOW;
                 }
             }
         }
     }
     ObjHits_SetHitVolumeSlot(&obj->anim, MAGICPLANT_HIT_VOLUME_SLOT, 1, 0);
     trackedObj = bs->trackedObj;
-    vec[0] = trackedObj->anim.localPosX - (obj)->anim.localPosX;
-    vec[1] = (25.0f + trackedObj->anim.localPosY) - (obj)->anim.localPosY;
-    vec[2] = trackedObj->anim.localPosZ - (obj)->anim.localPosZ;
+    vec[0] = trackedObj->anim.localPosX - obj->anim.localPosX;
+    vec[1] = (25.0f + trackedObj->anim.localPosY) - obj->anim.localPosY;
+    vec[2] = trackedObj->anim.localPosZ - obj->anim.localPosZ;
     PSVECMag((Vec*)vec);
-    ((EnemyState*)state)->vambat.engagedTimer = ((EnemyState*)state)->vambat.engagedTimer + timeDelta;
-    if ((void*)((EnemyState*)state)->lastHitObject != NULL || ((EnemyState*)state)->vambat.engagedTimer > 3.6e+02f) {
-        bs->flags2E4 = bs->flags2E4 | 0x10000LL;
-        ((EnemyState*)state)->vambat.idleTimer = gVambatZero[0];
-        ((EnemyState*)state)->vambat.engagedTimer = gVambatZero[0];
+    bs->vambat.engagedTimer += timeDelta;
+    if (bs->lastHitObject != NULL || bs->vambat.engagedTimer > 3.6e+02f) {
+        bs->flags2E4 |= 0x10000;
+        bs->vambat.idleTimer = gVambatZero[0];
+        bs->vambat.engagedTimer = gVambatZero[0];
     } else {
-        worldPos[0] = (obj)->anim.localPosX;
-        worldPos[1] = (obj)->anim.localPosY;
-        worldPos[2] = (obj)->anim.localPosZ;
+        worldPos[0] = obj->anim.localPosX;
+        worldPos[1] = obj->anim.localPosY;
+        worldPos[2] = obj->anim.localPosZ;
         voxmaps_worldToGrid(worldPos, (s16*)gridA);
         worldPos[0] = curve->curve.sample[0];
         worldPos[1] = curve->curve.sample[1];
@@ -215,14 +214,14 @@ void vambat_updateEngaged(GameObject* obj, void* state) {
          * almost certainly meant !(controlFlags & 0x01000000). */
         if (!bs->controlFlags & 0x01000000) {
             if (voxmaps_traceLine((VoxPos*)gridB, (VoxPos*)gridA, NULL, &hitOut, 0) == 0) {
-                bs->flags2E4 = bs->flags2E4 | 0x10000LL;
-                ((EnemyState*)state)->vambat.idleTimer = gVambatZero[0];
-                ((EnemyState*)state)->vambat.engagedTimer = gVambatZero[0];
+                bs->flags2E4 |= 0x10000;
+                bs->vambat.idleTimer = gVambatZero[0];
+                bs->vambat.engagedTimer = gVambatZero[0];
             }
         }
     }
-    enemy_steerVelocityToward(obj, (void*)state, vec, 1.5f, 0.75f, 0.15f, 1);
-    baddieTurnTowardLookDir(obj, (void*)state, 0xf, 1e+01f, 1.0f, 0);
+    enemy_steerVelocityToward(obj, state, vec, 1.5f, 0.75f, 0.15f, 1);
+    baddieTurnTowardLookDir(obj, state, 0xf, 1e+01f, 1.0f, 0);
 }
 
 void vambat_init(GameObject* obj, void* state) {
@@ -243,9 +242,9 @@ void vambat_init(GameObject* obj, void* state) {
     bs->moveSpeedScale1 = pathStepInit;
     bs->moveId2 = 0;
     bs->moveSpeedScale2 = initSpeed;
-    ((EnemyState*)state)->vambat.idleTimer = gVambatZero[0];
-    ((EnemyState*)state)->vambat.heartbeatSfxTimer = gVambatZero[0];
-    ((EnemyState*)state)->vambat.engagedTimer = gVambatZero[0];
+    bs->vambat.idleTimer = gVambatZero[0];
+    bs->vambat.heartbeatSfxTimer = gVambatZero[0];
+    bs->vambat.engagedTimer = gVambatZero[0];
     bs->pathStep = pathStepInit;
     switch (obj->anim.romDefNo) {
     case MAGICPLANT_FIREBAT_SEQID:
@@ -281,7 +280,7 @@ void magicplantSpawnMovePuffs(GameObject* obj, void* state) {
     if (count != 0 && (bs->controlFlags & BADDIE_CONTROL_SEQUENCE_DRIVEN) == 0) {
         u8 spawn = count;
         while (spawn != 0) {
-            (*gPartfxInterface)->spawnObject((void*)obj, MAGICPLANT_PARTFX, NULL, 2, -1, NULL);
+            (*gPartfxInterface)->spawnEffect(obj, MAGICPLANT_PARTFX, NULL, 2, -1, NULL);
             spawn--;
         }
     }

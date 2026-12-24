@@ -14,11 +14,11 @@
  * game bits are managed across init/free/hitDetect.
  *
  * CloudRunnerState (its 'extra' block, 0xbc8 bytes) lives in
- * cloudrunner_state.h; the two structs below are this DLL's private
- * overlays for the placement record and for the few extra fields the
- * shared struct does not yet name.
+ * cloudrunner_state.h; the placement record and movement parameters are
+ * declared in dll_0258_drcloudrunner.h.
  */
 #include "main/audio/sfx.h"
+#include "dlls/objects/common/vehicle.h"
 #include "main/camera.h"
 #include "main/dll/partfx_interface.h"
 #include "main/debug.h"
@@ -27,12 +27,13 @@
 #include "sys/objects/lifecycle.h"
 #include "main/frame_timing.h"
 #include "dolphin/math.h"
+#include "main/gamebit_ids.h"
 #include "main/gamebits.h"
 #include "main/game_ui_interface.h"
 #include "main/mapEventTypes.h"
 #include "main/objseq.h"
 #include "main/resource.h"
-#include "main/dll/path_control_interface.h"
+#include "main/dll/obj_collision.h"
 #include "main/dll/rom_curve_interface.h"
 #include "main/objtype.h"
 #include "main/obj_path.h"
@@ -63,7 +64,8 @@ const Vec3f gDRCloudRunnerVecTable[5] = {
     {0.0f, 0.0f, 15.0f}, {0.0f, 0.0f, 30.0f}, {0.0f, 0.35f, 0.0f}, {0.0f, 1.0f, 0.0f}, {0.0f, 0.0f, 1.0f},
 };
 
-const s16 gDRCloudRunnerGameBitIds[4] = {0xBF0, 0xBF1, 0xBF2, 0xBF3};
+const s16 gDRCloudRunnerGameBitIds[4] = {GAMEBIT_DR_CloudRunnerRoute0Active, GAMEBIT_DR_CloudRunnerRoute1Active,
+                                         GAMEBIT_DR_CloudRunnerRoute2Active, GAMEBIT_DR_CloudRunnerRoute3Active};
 
 const int gDRCloudRunnerCurveIds[4] = {20, 21, 22, 23};
 
@@ -73,25 +75,32 @@ STATIC_ASSERT(sizeof(CloudRunnerState) == 0xbc8);
 
 void DR_CloudRunner_setupPath(GameObject* obj, CloudRunnerState* state, int mode) {
     DRCloudRunnerMoveParams* base = &gDRCloudRunnerMoveParamTable;
-    u8 stk[4] = {0, 1, 1, 1};
-    CurvesCollisionState* pathState = &state->baddie.curvesCollision;
+    s8 stk[4] = {0, 1, 1, 1};
+    ObjCollisionState* pathState = &state->baddie.objectCollision;
     u8 moveMode;
     pathState->subtype = 1;
     moveMode = mode;
     if (moveMode == 1) {
-        (*gPathControlInterface)->init(pathState, 0, 0x42087, 0);
-        (*gPathControlInterface)->setLocalPointCollision(pathState, 1, &base->pathCollisionA, &lbl_803DC774, 8);
-        (*gPathControlInterface)->setup(pathState, 1, &base->pathPointsA, &lbl_803DC770, &stk);
+        (*gObjCollisionInterface)->init(pathState, 0, 0x42087, 0);
+        (*gObjCollisionInterface)
+            ->setLocalPoints(pathState, 1, &base->pathCollisionA.x, &gDRCloudRunnerMode1LocalRadius, 8);
+        (*gObjCollisionInterface)
+            ->setSegments(pathState, 1, &base->pathPointsA.x, &gDRCloudRunnerMode1SegmentRadius, stk);
     } else if (moveMode == 2) {
-        (*gPathControlInterface)->init(pathState, 3, 0x42087, 0);
-        (*gPathControlInterface)->setLocalPointCollision(pathState, 2, &base->pathCollisionB, &lbl_803DC77C, 8);
-        (*gPathControlInterface)->setup(pathState, 1, &base->pathPointsB, &lbl_803DC778, &stk);
+        (*gObjCollisionInterface)->init(pathState, 3, 0x42087, 0);
+        /* The second radius reads the following mode-0 segment-radius word. */
+        (*gObjCollisionInterface)
+            ->setLocalPoints(pathState, 2, &base->pathCollisionB.x, &gDRCloudRunnerMode2LocalRadius, 8);
+        (*gObjCollisionInterface)
+            ->setSegments(pathState, 1, &base->pathPointsB.x, &gDRCloudRunnerMode2SegmentRadius, stk);
     } else if (moveMode == 0) {
-        (*gPathControlInterface)->init(pathState, 3, 0x42087, 0);
-        (*gPathControlInterface)->setLocalPointCollision(pathState, 2, &base->pathCollisionC, &lbl_803DC784, 8);
-        (*gPathControlInterface)->setup(pathState, 1, &base->pathPointsC, &lbl_803DC780, &stk);
+        (*gObjCollisionInterface)->init(pathState, 3, 0x42087, 0);
+        (*gObjCollisionInterface)
+            ->setLocalPoints(pathState, 2, &base->pathCollisionC.x, gDRCloudRunnerMode0LocalRadii, 8);
+        (*gObjCollisionInterface)
+            ->setSegments(pathState, 1, &base->pathPointsC.x, gDRCloudRunnerMode0SegmentRadii, stk);
     }
-    (*gPathControlInterface)->attachObject(obj, pathState);
+    (*gObjCollisionInterface)->reset(obj, pathState);
 }
 void DR_CloudRunner_func23(GameObject* obj, int mode, int* out) {
     struct gbids {
@@ -113,19 +122,16 @@ void DR_CloudRunner_func23(GameObject* obj, int mode, int* out) {
             gDRCloudRunnerSmoothedRotX = obj->anim.rotX;
             inner->flagsBC1.b80 = 0;
         } else {
-            s16* p;
             s16 ang;
             int i;
             s16 diff;
             s16 step;
             ang = obj->anim.rotX;
             i = 0;
-            p = bits.a;
             do {
-                if (mainGetBit(*p) != 0) {
+                if (mainGetBit(bits.a[i]) != 0) {
                     break;
                 }
-                p += 1;
                 i += 1;
             } while (i < 4);
             if (i != 4 && dll_2E_getCurveActionTarget(curve.a[i], &target) != 0) {
@@ -137,7 +143,7 @@ void DR_CloudRunner_func23(GameObject* obj, int mode, int* out) {
                 diff = diff - 0xffff;
             }
             if (diff < -0x8000) {
-                diff = diff + 0xffff;
+                diff += 0xffff;
             }
             step = diff / 16;
             if (step < -0x50) {
@@ -174,11 +180,11 @@ void DR_CloudRunner_fireProjectile(GameObject* obj) {
         s16 angles[4];
         f32 mat[4];
     } s1;
-    CloudRunnerState* inner = (obj)->extra;
+    CloudRunnerState* inner = obj->extra;
     GameObject* newObj;
     ObjPlacement* setup;
     f32 dist;
-    if (Obj_IsLoadingLocked() == 0) {
+    if ((u8)Obj_CanSetupObject() == 0) {
         return;
     }
     Sfx_PlayFromObject(obj, SFXTRIG_dn_boar1_c_11e);
@@ -198,8 +204,8 @@ void DR_CloudRunner_fireProjectile(GameObject* obj) {
     s1.mat[2] = 0.0f;
     s1.mat[3] = 0.0f;
     s1.mat[0] = 1.0f;
-    s1.angles[0] = (obj)->anim.rotX;
-    s1.angles[1] = (s16)(((obj)->anim.rotY - 0x190) >> 1);
+    s1.angles[0] = obj->anim.rotX;
+    s1.angles[1] = (s16)((obj->anim.rotY - 0x190) >> 1);
     s1.angles[2] = 0;
     dir[0] = 0.0f;
     dir[1] = 0.0f;
@@ -214,7 +220,7 @@ void DR_CloudRunner_fireProjectile(GameObject* obj) {
     pos[0] = newObj->anim.localPosX + pos[0];
     pos[1] = newObj->anim.localPosY + pos[1];
     pos[2] = newObj->anim.localPosZ + pos[2];
-    voxmaps_worldToGrid((void*)&(obj)->anim.worldPosX, (s16*)gC);
+    voxmaps_worldToGrid((void*)&obj->anim.worldPosX, (s16*)gC);
     voxmaps_worldToGrid(pos, (s16*)gB);
     if (voxmaps_traceLine((VoxPos*)gC, (VoxPos*)gB, (VoxPos*)tr, NULL, 0) == 0) {
         voxmaps_gridToWorld(pos, (s16*)tr);
@@ -230,10 +236,9 @@ void DR_CloudRunner_fireProjectile(GameObject* obj) {
     newObj->anim.rotZ = 0;
     newObj->anim.rotY = 0;
     newObj->anim.rotX = 0;
-    (*gPartfxInterface)->spawnObject(newObj, DRCLOUDRUNNER_PARTFX, NULL, 2, -1, NULL);
+    (*gPartfxInterface)->spawnEffect(newObj, DRCLOUDRUNNER_PARTFX, NULL, 2, -1, NULL);
 }
 
-#define DRCLOUDRUNNER_OBJGROUP           0xa
 #define PLAYER_VEHICLE_OBJGROUP          0x26
 #define DRCLOUDRUNNER_AIRMETER_BGTEXTURE 0x5de /* HUD air-meter background texture id */
 
@@ -256,7 +261,7 @@ int DR_CloudRunner_stateHandler07(GameObject* obj) {
 }
 
 int DR_CloudRunner_stateHandler06(GameObject* obj, CloudRunnerState* baddie) {
-    CloudRunnerState* inner = (obj)->extra;
+    CloudRunnerState* inner = obj->extra;
     ObjHitsPriorityState* hitState = (ObjHitsPriorityState*)obj->anim.hitReactState;
     baddie->baddie.flags0 |= 0x200000;
     if (baddie->baddie.moveJustStartedA != 0) {
@@ -268,10 +273,10 @@ int DR_CloudRunner_stateHandler06(GameObject* obj, CloudRunnerState* baddie) {
         GameObject* newObj;
         ObjPlacement* setup;
         inner->flagsBB6 &= ~8;
-        hitState->flags = hitState->flags | 0x200;
+        hitState->flags |= 0x200;
         ObjAnim_SetCurrentMove(obj, 0xd, 0.0f, 0);
         baddie->baddie.moveSpeed = 0.011f;
-        if (Obj_IsLoadingLocked() == 0) {
+        if ((u8)Obj_CanSetupObject() == 0) {
             return 0;
         }
         Sfx_PlayFromObject(obj, SFXTRIG_dn_boar1_c_11e);
@@ -289,8 +294,8 @@ int DR_CloudRunner_stateHandler06(GameObject* obj, CloudRunnerState* baddie) {
             s1.mat[2] = 0.0f;
             s1.mat[3] = 0.0f;
             s1.mat[0] = 1.0f;
-            s1.angles[0] = (obj)->anim.rotX;
-            s1.angles[1] = (s16)(((obj)->anim.rotY - 0x190) >> 1);
+            s1.angles[0] = obj->anim.rotX;
+            s1.angles[1] = (s16)((obj->anim.rotY - 0x190) >> 1);
             s1.angles[2] = 0;
             dir[0] = 0.0f;
             dir[1] = 0.0f;
@@ -304,7 +309,7 @@ int DR_CloudRunner_stateHandler06(GameObject* obj, CloudRunnerState* baddie) {
             newObj->anim.rotZ = 0;
             newObj->anim.rotY = 0;
             newObj->anim.rotX = 0;
-            (*gPartfxInterface)->spawnObject(newObj, DRCLOUDRUNNER_PARTFX, NULL, 2, -1, NULL);
+            (*gPartfxInterface)->spawnEffect(newObj, DRCLOUDRUNNER_PARTFX, NULL, 2, -1, NULL);
         }
     }
     return 0;
@@ -399,7 +404,7 @@ int DR_CloudRunner_stateHandler05(GameObject* obj, CloudRunnerState* baddie, f32
     mag = sqrtf(obj->anim.velocityX * obj->anim.velocityX + obj->anim.velocityZ * obj->anim.velocityZ);
     spd = (mag < 0.0f) ? 0.0f : ((mag > 4.7f) ? 4.7f : mag);
     obj->anim.velocityY = obj->anim.velocityY + (accel = ((grav = 0.02f) * spd) / 4.7f);
-    obj->anim.velocityY = obj->anim.velocityY - grav;
+    obj->anim.velocityY -= grav;
     if (spd > 0.0f) {
         if ((int)idx >= 4) {
             s1.angles[2] = obj->anim.rotZ;
@@ -412,11 +417,11 @@ int DR_CloudRunner_stateHandler05(GameObject* obj, CloudRunnerState* baddie, f32
             vecD.z = -1.0f;
             vecRotateZXY(s1.angles, &vecC.x);
             vecRotateZXY(s1.angles, &vecD.x);
-            vecC.x = vecC.x * accel;
-            vecC.y = vecC.y * accel;
-            vecC.z = vecC.z * accel;
-            obj->anim.velocityX = obj->anim.velocityX + vecC.x;
-            obj->anim.velocityZ = obj->anim.velocityZ + vecC.z;
+            vecC.x *= accel;
+            vecC.y *= accel;
+            vecC.z *= accel;
+            obj->anim.velocityX += vecC.x;
+            obj->anim.velocityZ += vecC.z;
         } else {
             s1.angles[2] = obj->anim.rotZ;
             s1.angles[1] = inner->pitchAngle;
@@ -435,9 +440,9 @@ int DR_CloudRunner_stateHandler05(GameObject* obj, CloudRunnerState* baddie, f32
             vecN.x = vecN.x * (0.001f * adot + 0.02f * ((0.35f * adot) / 4.7f));
             vecN.y = vecN.y * (0.001f * adot + 0.02f * ((0.35f * adot) / 4.7f));
             vecN.z = vecN.z * (0.001f * adot + 0.02f * ((0.35f * adot) / 4.7f));
-            obj->anim.velocityX = obj->anim.velocityX + vecN.x;
-            obj->anim.velocityY = obj->anim.velocityY + vecN.y;
-            obj->anim.velocityZ = obj->anim.velocityZ + vecN.z;
+            obj->anim.velocityX += vecN.x;
+            obj->anim.velocityY += vecN.y;
+            obj->anim.velocityZ += vecN.z;
         }
     }
     if (baddie->baddie.inputMagnitude > 0.05f) {
@@ -452,9 +457,9 @@ int DR_CloudRunner_stateHandler05(GameObject* obj, CloudRunnerState* baddie, f32
         vecC.y = -baddie->baddie.moveInputZ / 64.0f * base->inputScaleZ[(int)idx >> 1];
         vecC.z = 0.0f;
         vecRotateZXY(s1.angles, &vecC.x);
-        obj->anim.velocityX = obj->anim.velocityX + vecC.x;
-        obj->anim.velocityY = obj->anim.velocityY + vecC.y;
-        obj->anim.velocityZ = obj->anim.velocityZ + vecC.z;
+        obj->anim.velocityX += vecC.x;
+        obj->anim.velocityY += vecC.y;
+        obj->anim.velocityZ += vecC.z;
     }
     if (inner->flagsBC0.b80 & (obj->anim.currentMoveProgress < 0.5f)) {
         s1.angles[2] = obj->anim.rotZ;
@@ -465,9 +470,9 @@ int DR_CloudRunner_stateHandler05(GameObject* obj, CloudRunnerState* baddie, f32
         s1.mat[3] = 0.0f;
         s1.mat[0] = 1.0f;
         vecRotateZXY(s1.angles, &vecB.x);
-        obj->anim.velocityX = obj->anim.velocityX + vecB.x;
-        obj->anim.velocityY = obj->anim.velocityY + vecB.y;
-        obj->anim.velocityZ = obj->anim.velocityZ + vecB.z;
+        obj->anim.velocityX += vecB.x;
+        obj->anim.velocityY += vecB.y;
+        obj->anim.velocityZ += vecB.z;
     }
     mag = sqrtf(obj->anim.velocityZ * obj->anim.velocityZ +
                 (obj->anim.velocityX * obj->anim.velocityX + obj->anim.velocityY * obj->anim.velocityY));
@@ -504,14 +509,14 @@ int DR_CloudRunner_stateHandler05(GameObject* obj, CloudRunnerState* baddie, f32
             diff = diff - 0xffff;
         }
         if (diff < -0x8000) {
-            diff = diff + 0xffff;
+            diff += 0xffff;
         }
         inner->headingAngle += diff / 64;
         inner->rollAngle += diff / 128;
     }
     {
         s16 lim2;
-        if (inner->rollAngle > (lim2 = *(s16*)((char*)&gDRCloudRunnerRollAngleLimits + (idx & 0xfffffffe)))) {
+        if (inner->rollAngle > (lim2 = gDRCloudRunnerRollAngleLimits[idx / 2])) {
             inner->rollAngle = lim2;
         } else {
             int neg = -lim2;
@@ -544,9 +549,9 @@ int DR_CloudRunner_stateHandler05(GameObject* obj, CloudRunnerState* baddie, f32
         Vec3_Normalize(&vecE.x);
         {
             f32 scale = (t / 30.0f) * (0.3f + (mag / 4.7f) * (mag / 4.7f));
-            vecE.x = vecE.x * (scale / f);
-            vecE.y = vecE.y * (scale / f);
-            vecE.z = vecE.z * (scale / f);
+            vecE.x *= (scale / f);
+            vecE.y *= (scale / f);
+            vecE.z *= (scale / f);
         }
         if (vecE.y < 0.0f) {
             vecE.y = 0.0f;
@@ -557,9 +562,9 @@ int DR_CloudRunner_stateHandler05(GameObject* obj, CloudRunnerState* baddie, f32
         if (t < 0.0f) {
             t = 0.0f;
         }
-        vecE.x = vecE.x * t;
-        vecE.y = vecE.y * t;
-        vecE.z = vecE.z * t;
+        vecE.x *= t;
+        vecE.y *= t;
+        vecE.z *= t;
         obj->anim.velocityX = vecE.x + obj->anim.velocityX;
         obj->anim.velocityY = vecE.y + obj->anim.velocityY;
         obj->anim.velocityZ = vecE.z + obj->anim.velocityZ;
@@ -600,21 +605,21 @@ int DR_CloudRunner_stateHandler05(GameObject* obj, CloudRunnerState* baddie, f32
 }
 
 int DR_CloudRunner_stateHandler04(GameObject* obj, CloudRunnerState* baddie) {
-    CloudRunnerState* inner = (obj)->extra;
+    CloudRunnerState* inner = obj->extra;
     baddie->baddie.flags0 |= 0x1204000;
     baddie->baddie.physicsActive = 0;
+
     if (baddie->baddie.moveJustStartedA != 0) {
-        f32 fz = 0.0f;
         CloudRunnerState* inner2;
         DRCloudRunnerPlacement* placement;
-        baddie->baddie.animSpeedC = fz;
-        baddie->baddie.animSpeedB = fz;
-        baddie->baddie.animSpeedA = fz;
-        (obj)->anim.velocityX = fz;
-        (obj)->anim.velocityY = fz;
-        (obj)->anim.velocityZ = fz;
-        inner2 = (obj)->extra;
-        placement = (DRCloudRunnerPlacement*)(obj)->anim.placementData;
+        baddie->baddie.animSpeedC = 0.0f;
+        baddie->baddie.animSpeedB = 0.0f;
+        baddie->baddie.animSpeedA = 0.0f;
+        obj->anim.velocityX = 0.0f;
+        obj->anim.velocityY = 0.0f;
+        obj->anim.velocityZ = 0.0f;
+        inner2 = obj->extra;
+        placement = (DRCloudRunnerPlacement*)obj->anim.placementData;
         inner2->flagsBC0.b02 = 1;
         (*gGameUIInterface)
             ->initAirMeter(ObjAnim_ReadPlacementS16(&obj->anim, &placement->airMeterCapacity),
@@ -626,18 +631,16 @@ int DR_CloudRunner_stateHandler04(GameObject* obj, CloudRunnerState* baddie) {
         ObjAnim_SetCurrentMove(obj, 1, 0.0f, 0);
         inner->flagsBC0.b01 = 1;
     }
-    {
-        f32 fz = 0.0f;
-        baddie->baddie.animSpeedC = fz;
-        baddie->baddie.animSpeedB = fz;
-        baddie->baddie.animSpeedA = fz;
-        (obj)->anim.velocityX = fz;
-        (obj)->anim.velocityY = fz;
-        (obj)->anim.velocityZ = fz;
-    }
-    (obj)->anim.localPosX = inner->curveWalker.curve.sample[0];
-    (obj)->anim.localPosY = inner->curveWalker.curve.sample[1];
-    (obj)->anim.localPosZ = inner->curveWalker.curve.sample[2];
+
+    baddie->baddie.animSpeedC = 0.0f;
+    baddie->baddie.animSpeedB = 0.0f;
+    baddie->baddie.animSpeedA = 0.0f;
+    obj->anim.velocityX = 0.0f;
+    obj->anim.velocityY = 0.0f;
+    obj->anim.velocityZ = 0.0f;
+    obj->anim.localPosX = inner->curveWalker.curve.sample[0];
+    obj->anim.localPosY = inner->curveWalker.curve.sample[1];
+    obj->anim.localPosZ = inner->curveWalker.curve.sample[2];
     {
         int a0;
         int a1;
@@ -646,47 +649,47 @@ int DR_CloudRunner_stateHandler04(GameObject* obj, CloudRunnerState* baddie) {
                       sqrtf(inner->curveWalker.curve.tangent[0] * inner->curveWalker.curve.tangent[0] +
                             inner->curveWalker.curve.tangent[2] * inner->curveWalker.curve.tangent[2])) &
              0xffff;
-        a0 -= (u16)(obj)->anim.rotX;
+        a0 -= (u16)obj->anim.rotX;
         if (a0 > 0x8000) {
-            a0 = a0 - 0xffff;
+            a0 -= 0xffff;
         }
         if (a0 < -0x8000) {
-            a0 = a0 + 0xffff;
+            a0 += 0xffff;
         }
-        (obj)->anim.rotX = (f32)(s32)(obj)->anim.rotX + interpolate((f32)(s32)a0, 0.03125f, timeDelta);
-        a1 -= (u16)(obj)->anim.rotY;
+        obj->anim.rotX = (f32)(s32)obj->anim.rotX + interpolate((f32)(s32)a0, 0.03125f, timeDelta);
+        a1 -= (u16)obj->anim.rotY;
         if (a1 > 0x8000) {
             a1 = a1 - 0xffff;
         }
         if (a1 < -0x8000) {
-            a1 = a1 + 0xffff;
+            a1 += 0xffff;
         }
-        (obj)->anim.rotY = (f32)(s32)(obj)->anim.rotY + interpolate((f32)(s32)a1, 0.03125f, timeDelta);
-        (obj)->anim.rotZ = (s16)(a0 >> 5);
+        obj->anim.rotY = (f32)(s32)obj->anim.rotY + interpolate((f32)(s32)a1, 0.03125f, timeDelta);
+        obj->anim.rotZ = (s16)(a0 >> 5);
     }
     {
-        int v = (obj)->anim.rotZ;
+        int v = obj->anim.rotZ;
         if (v < -0x1000) {
             v = -0x1000;
         } else if (v > 0x1000) {
             v = 0x1000;
         }
-        (obj)->anim.rotZ = v;
+        obj->anim.rotZ = v;
     }
     return 0;
 }
 
 int DR_CloudRunner_stateHandler03(GameObject* obj, CloudRunnerState* baddie) {
-    CloudRunnerState* inner = (obj)->extra;
+    CloudRunnerState* inner = obj->extra;
     if (baddie->baddie.moveJustStartedA != 0) {
         inner->flagsBC0.b10 = 0;
-        (obj)->anim.velocityY = 0.0f;
+        obj->anim.velocityY = 0.0f;
         if (inner->flagsBC0.b20) {
             inner->flagsBC0.b20 = 0;
             DR_CloudRunner_setupPath(obj, baddie, inner->flagsBC0.b20);
         }
     }
-    switch ((obj)->anim.currentMove) {
+    switch (obj->anim.currentMove) {
     case 0x203:
         if (inner->airTimeRemaining != 0) {
             ObjAnim_SetCurrentMove(obj, 0x20c, 0.0f, 0);
@@ -695,21 +698,19 @@ int DR_CloudRunner_stateHandler03(GameObject* obj, CloudRunnerState* baddie) {
         break;
     case 0x20c:
         if (baddie->baddie.moveDone != 0) {
-            inner->moveLib.modeBits &= ~2;
+            inner->moveLib.modeBits &= ~MOVELIB_STOP_WHEN_ALIGNED;
             return 3;
         }
         break;
     default: {
-        f32 fz;
         ObjAnim_SetCurrentMove(obj, 0x203, 0.0f, 0);
-        inner->moveLib.modeBits |= 2;
-        fz = 0.0f;
-        baddie->baddie.animSpeedC = fz;
-        baddie->baddie.animSpeedB = fz;
-        baddie->baddie.animSpeedA = fz;
-        (obj)->anim.velocityX = fz;
-        (obj)->anim.velocityY = fz;
-        (obj)->anim.velocityZ = fz;
+        inner->moveLib.modeBits |= MOVELIB_STOP_WHEN_ALIGNED;
+        baddie->baddie.animSpeedC = 0.0f;
+        baddie->baddie.animSpeedB = 0.0f;
+        baddie->baddie.animSpeedA = 0.0f;
+        obj->anim.velocityX = 0.0f;
+        obj->anim.velocityY = 0.0f;
+        obj->anim.velocityZ = 0.0f;
         baddie->baddie.moveSpeed = 0.01f;
         break;
     }
@@ -718,20 +719,20 @@ int DR_CloudRunner_stateHandler03(GameObject* obj, CloudRunnerState* baddie) {
 }
 
 int DR_CloudRunner_stateHandler02(GameObject* obj, CloudRunnerState* baddie) {
-    CloudRunnerState* inner = (obj)->extra;
+    CloudRunnerState* inner = obj->extra;
     baddie->baddie.flags0 |= 0x200000;
     if (baddie->baddie.moveJustStartedA != 0) {
         f32 fz = 0.0f;
         baddie->baddie.animSpeedC = fz;
         baddie->baddie.animSpeedB = fz;
         baddie->baddie.animSpeedA = fz;
-        (obj)->anim.velocityX = fz;
-        (obj)->anim.velocityY = fz;
-        (obj)->anim.velocityZ = fz;
+        obj->anim.velocityX = fz;
+        obj->anim.velocityY = fz;
+        obj->anim.velocityZ = fz;
         baddie->baddie.controlTimer = 0;
         baddie->baddie.moveSpeed = 0.005f;
         baddie->baddie.velSmoothTime = 12.0f;
-        if ((obj)->anim.currentMove != 0) {
+        if (obj->anim.currentMove != 0) {
             ObjAnim_SetCurrentMove(obj, 0, fz, 0);
         }
         if (inner->flagsBC0.b20) {
@@ -749,7 +750,7 @@ int DR_CloudRunner_stateHandler02(GameObject* obj, CloudRunnerState* baddie) {
 
 int DR_CloudRunner_stateHandler01(GameObject* obj, CloudRunnerState* baddie) {
     CloudRunnerState* inner;
-    DRCloudRunnerPlacement* placement = (DRCloudRunnerPlacement*)(obj)->anim.placementData;
+    DRCloudRunnerPlacement* placement = (DRCloudRunnerPlacement*)obj->anim.placementData;
     baddie->baddie.flags0 |= 0x200000;
     if (baddie->baddie.moveJustStartedA != 0) {
         f32 fz;
@@ -760,29 +761,29 @@ int DR_CloudRunner_stateHandler01(GameObject* obj, CloudRunnerState* baddie) {
         baddie->baddie.animSpeedC = fz;
         baddie->baddie.animSpeedB = fz;
         baddie->baddie.animSpeedA = fz;
-        (obj)->anim.velocityX = fz;
-        (obj)->anim.velocityY = fz;
-        (obj)->anim.velocityZ = fz;
+        obj->anim.velocityX = fz;
+        obj->anim.velocityY = fz;
+        obj->anim.velocityZ = fz;
         return 0;
     }
-    inner = (obj)->extra;
-    Vec_distance(&(obj)->anim.worldPosX, &((GameObject*)Obj_GetPlayerObject())->anim.worldPosX);
+    inner = obj->extra;
+    Vec_distance(&obj->anim.worldPosX, &((GameObject*)Obj_GetPlayerObject())->anim.worldPosX);
     if (RandomTimer_UpdateRangeTrigger(&inner->randomTimerB54, 12.0f, 18.0f)) {
         Sfx_PlayFromObject(obj, SFXTRIG_lfoot_taunt);
     }
     if (mainGetBit(ObjAnim_ReadPlacementS16(&obj->anim, &placement->enableGameBit)) != 0) {
-        (obj)->userData1 = 0;
+        obj->userData1 = 0;
         ObjHits_EnableObject(obj);
         ObjHits_SyncObjectPositionIfDirty(obj);
         inner->flagsBC0.b10 = inner->airTimeRemaining > 0;
-        (obj)->anim.rotX = gDRCloudRunnerDefaultRotX;
+        obj->anim.rotX = gDRCloudRunnerDefaultRotX;
         return 3;
     }
     return 0;
 }
 
 int DR_CloudRunner_stateHandler00(GameObject* obj) {
-    CloudRunnerState* inner = (obj)->extra;
+    CloudRunnerState* inner = obj->extra;
     switch (inner->spawnVariant) {
     case 0:
         return 2;
@@ -872,7 +873,7 @@ void DR_CloudRunner_getCameraPosition(GameObject* obj, f32* a, f32* b, f32* c) {
     v.rotZ = src->anim.rotZ;
     v.scale = 1.0f;
     setMatrixFromObjectPos(matrix, &v);
-    Matrix_TransformPoint(matrix, 0.0f, lbl_803DC78C, lbl_803DC790, a, b, c);
+    Matrix_TransformPoint(matrix, 0.0f, gDRCloudRunnerCameraOffsetY, gDRCloudRunnerCameraOffsetZ, a, b, c);
 }
 
 int DR_CloudRunner_getDismountSide(GameObject* obj) {
@@ -912,16 +913,16 @@ int DR_CloudRunner_getObjectTypeId(void) {
 }
 
 void DR_CloudRunner_free(GameObject* obj) {
-    CloudRunnerState* inner = (obj)->extra;
-    mainSetBits(0x7aa, inner->airTimeRemaining);
-    objFreeObjectType(obj, DRCLOUDRUNNER_OBJGROUP);
+    CloudRunnerState* inner = obj->extra;
+    mainSetBits(GAMEBIT_DR_CloudRunnerAirTime, inner->airTimeRemaining);
+    objFreeObjectType(obj, VEHICLE_OBJECT_GROUP);
     objFreeObjectType(obj, PLAYER_VEHICLE_OBJGROUP);
     (*gGameUIInterface)->airMeterShutdown();
 }
 
 void DR_CloudRunner_render(GameObject* obj, int p2, int p3, int p4, int p5, s8 vis) {
-    CloudRunnerState* inner = (obj)->extra;
-    if ((obj)->userData1 == 0) {
+    CloudRunnerState* inner = obj->extra;
+    if (obj->userData1 == 0) {
         if (vis == -1) {
             objRenderModelAndHitVolumes(obj, p2, p3, p4, p5, 1.0f);
             ObjPath_GetPointWorldPosition(obj, 3, &inner->spawnPosX, &inner->spawnPosY, &inner->spawnPosZ, 0);
@@ -934,14 +935,14 @@ void DR_CloudRunner_render(GameObject* obj, int p2, int p3, int p4, int p5, s8 v
 }
 
 void DR_CloudRunner_hitDetect(GameObject* obj) {
-    CloudRunnerState* inner = (obj)->extra;
+    CloudRunnerState* inner = obj->extra;
     int hitResult;
     GameObject* hits[4];
     s16 diff;
-    if (inner->airTimeRemaining != 0 && (obj)->anim.currentMove != 0xf &&
+    if (inner->airTimeRemaining != 0 && obj->anim.currentMove != 0xf &&
         (hitResult = ObjHits_GetPriorityHit(obj, hits, 0, 0)) != 0 && hitResult != 0xf &&
         inner->mountState == VEHICLE_Mounted) {
-        diff = (obj)->anim.rotX - (u16)hits[0]->anim.rotX;
+        diff = obj->anim.rotX - (u16)hits[0]->anim.rotX;
         if (diff > 0x8000) {
             diff = diff - 0xffff;
         }
@@ -956,9 +957,9 @@ void DR_CloudRunner_hitDetect(GameObject* obj) {
         inner->airTimeRemaining -= 1;
         if (inner->airTimeRemaining <= 0) {
             (*gGameUIInterface)->airMeterShutdown();
-            (*gObjectTriggerInterface)->runSequence(5, (void*)obj, -1);
+            (*gObjectTriggerInterface)->runSequence(5, obj, -1);
             inner->airTimeRemaining = 1;
-            (*gPlayerInterface)->setState(obj, inner, 7);
+            (*gPlayerInterface)->setState(obj, &inner->baddie, 7);
         }
         Sfx_PlayFromObject(obj, SFXTRIG_gscsc);
     }
@@ -974,7 +975,7 @@ void DR_CloudRunner_updateFlightControl(GameObject* obj, f32 f, int triggerFrame
         flag = 1;
     }
     slot = Camera_GetCurrent();
-    inner = (obj)->extra;
+    inner = obj->extra;
     inner->baddie.hitPoints = 0;
     inner->baddie.flags0 &= ~0x8000;
     inner->baddie.flags0 |= 0x200000;
@@ -1000,7 +1001,7 @@ void DR_CloudRunner_updateFlightControl(GameObject* obj, f32 f, int triggerFrame
         inner->baddie.flags0 &= ~0x400000;
     }
     (*gPlayerInterface)
-        ->update(obj, inner, f, timeDelta, gDRCloudRunnerStateHandlers, &gDRCloudRunnerDefaultStateHandler);
+        ->update(obj, &inner->baddie, f, timeDelta, gDRCloudRunnerStateHandlers, &gDRCloudRunnerDefaultStateHandler);
     if ((inner->baddie.eventFlags & 1) != 0) {
         DR_CloudRunner_fireProjectile(obj);
     }
@@ -1012,18 +1013,18 @@ void DR_CloudRunner_updateFlightControl(GameObject* obj, f32 f, int triggerFrame
 void DR_CloudRunner_update(GameObject* obj) {
     CloudRunnerState* inner;
     Obj_GetPlayerObject();
-    inner = (obj)->extra;
+    inner = obj->extra;
     inner->unkBAE = 5;
     logPrintf(sOnCloudFormat, mainGetBit(CLOUDRUNNER_ONCLOUD_GAMEBIT));
-    (obj)->anim.resetHitboxFlags &= ~INTERACT_FLAG_DISABLED;
+    obj->anim.resetHitboxFlags &= ~INTERACT_FLAG_DISABLED;
     if (inner->mountState == VEHICLE_Mounted) {
-        (obj)->anim.resetHitboxFlags |= INTERACT_FLAG_DISABLED;
+        obj->anim.resetHitboxFlags |= INTERACT_FLAG_DISABLED;
         DR_CloudRunner_updateFlightControl(obj, timeDelta, -1);
-        (&obj->anim)->modelInstance->flags |= OBJDEF_FLAG_RENDER_WHEN_INVISIBLE;
+        obj->anim.modelInstance->flags |= OBJDEF_FLAG_RENDER_WHEN_INVISIBLE;
     } else {
         inner->baddie.physicsActive = 0;
         DR_CloudRunner_updateFlightControl(obj, timeDelta, -1);
-        (&obj->anim)->modelInstance->flags &= ~OBJDEF_FLAG_RENDER_WHEN_INVISIBLE;
+        obj->anim.modelInstance->flags &= ~OBJDEF_FLAG_RENDER_WHEN_INVISIBLE;
     }
     if (inner->cooldownTimer != 0) {
         s8 v = inner->cooldownTimer - framesThisStep;
@@ -1042,7 +1043,7 @@ void DR_CloudRunner_update(GameObject* obj) {
     objSoundUpdateMouth(obj, &inner->modelSoundState);
     characterHeadLookCalm(obj, (s16*)&inner->eyeAnimState, 0.0f);
     characterDoEyeAnims(obj, &inner->eyeAnimState);
-    if ((obj)->anim.resetHitboxFlags & INTERACT_FLAG_ACTIVATED) {
+    if (obj->anim.resetHitboxFlags & INTERACT_FLAG_ACTIVATED) {
         if (inner->mountState == VEHICLE_NoRider) {
             if (inner->flagsBC0.b10) {
                 f32 vec[3];
@@ -1053,17 +1054,17 @@ void DR_CloudRunner_update(GameObject* obj) {
                     vec[2] = 8864.0f;
                     (*gMapEventInterface)->restartPoint(vec, 0, 0, 0);
                 }
-                (*gObjectTriggerInterface)->runSequence(4, (void*)obj, -1);
+                (*gObjectTriggerInterface)->runSequence(4, obj, -1);
                 inner->unkB04 = 0;
                 inner->flagsBB6 |= 4;
                 inner->moveLib.modeBits |= 1;
-                (*gPlayerInterface)->setState(obj, inner, 4);
+                (*gPlayerInterface)->setState(obj, &inner->baddie, 4);
             } else {
                 buttonDisable(0, PAD_BUTTON_A);
                 {
                     s8 t = inner->sequenceIndex;
                     if (t != -1) {
-                        (*gObjectTriggerInterface)->runSequence(t, (void*)obj, -1);
+                        (*gObjectTriggerInterface)->runSequence(t, obj, -1);
                     }
                 }
             }
@@ -1075,30 +1076,29 @@ void DR_CloudRunner_init(GameObject* obj, DRCloudRunnerPlacement* def) {
     MoveLibTarget target;
     CloudRunnerState* inner;
     int savedSlot;
-    (obj)->anim.rotX = (s16)(def->spawnRot << 8);
-    (obj)->animEventCallback = DR_CloudRunner_SeqFn;
-    objAddObjectType(obj, DRCLOUDRUNNER_OBJGROUP);
+    obj->anim.rotX = (s16)(def->spawnRot << 8);
+    obj->animEventCallback = DR_CloudRunner_SeqFn;
+    objAddObjectType(obj, VEHICLE_OBJECT_GROUP);
     inner = obj->extra;
     inner->spawnVariant = def->spawnVariant;
     inner->unkBAE = 5;
     inner->airTimeRemaining = ObjAnim_ReadPlacementS16(&obj->anim, &def->airMeterCapacity);
     inner->sequenceIndex = -1;
     inner->pathFollowSpeed = (f32)ObjAnim_ReadPlacementS16(&obj->anim, &def->pathSpeedTenths) / 10.0f;
-    if ((obj)->anim.modelState != NULL) {
-        (obj)->anim.modelState->flags |=
-            (OBJ_MODEL_STATE_UNREAD_0800 | OBJ_MODEL_STATE_UNREAD_0200 | OBJ_MODEL_STATE_UNREAD_0010);
+    if (obj->anim.modelState != NULL) {
+        obj->anim.modelState->flags |= 0xa10;
     }
-    savedSlot = mainGetBit(0x7a9);
+    savedSlot = mainGetBit(GAMEBIT_DR_CloudRunnerCurveSlot);
     if (savedSlot != 0) {
         dll_2E_getCurveActionTarget(savedSlot + 0x13, &target);
-        (obj)->anim.localPosX = target.x;
-        (obj)->anim.localPosY = target.y;
-        (obj)->anim.localPosZ = target.z;
-        (obj)->anim.rotX = target.angle;
+        obj->anim.localPosX = target.x;
+        obj->anim.localPosY = target.y;
+        obj->anim.localPosZ = target.z;
+        obj->anim.rotX = target.angle;
     }
-    (*gPlayerInterface)->init(obj, (void*)inner, 8, 1);
+    (*gPlayerInterface)->init(obj, &inner->baddie, 8, 1);
     inner->baddie.gravity = 0.17f;
-    DR_CloudRunner_setupPath(obj, (CloudRunnerState*)inner, inner->flagsBC0.b20);
+    DR_CloudRunner_setupPath(obj, inner, inner->flagsBC0.b20);
     dll_2E_initState(obj, &inner->moveLib, -0x11c7, 0x1555, 1);
     dll_2E_setReattackDelay(&inner->moveLib, 0x12c, 0x78);
     objAddObjectType(obj, PLAYER_VEHICLE_OBJGROUP);
@@ -1139,7 +1139,17 @@ DRCloudRunnerMoveParams gDRCloudRunnerMoveParamTable = {
     {0.02f, 0.02f, 0.04f, 0.01f},
 };
 
-char sOnCloudFormat[] = "ON CLOUD=%d\n";
+f32 gDRCloudRunnerMode1SegmentRadius = 40.0f;
+f32 gDRCloudRunnerMode1LocalRadius = 40.0f;
+f32 gDRCloudRunnerMode2SegmentRadius = 20.0f;
+f32 gDRCloudRunnerMode2LocalRadius = 20.0f;
+f32 gDRCloudRunnerMode0SegmentRadii[1] = {0.0f};
+f32 gDRCloudRunnerMode0LocalRadii[2] = {15.0f, 15.0f};
+f32 gDRCloudRunnerCameraOffsetY = 16.0f;
+f32 gDRCloudRunnerCameraOffsetZ = -16.0f;
+s16 gDRCloudRunnerRollAngleLimits[3] = {0x071c, 0x0e38, 0x38e3};
+s16 gDRCloudRunnerDefaultRotX = 0x4000;
+s16 gDRCloudRunnerHeadingAngleOffset = -0x8000;
 
 OBJECT_INIT_ADAPTER(gDR_CloudRunnerObjDescriptorInitAdapter, DR_CloudRunner_init, obj, placement)
 OBJECT_FREE_ADAPTER(gDR_CloudRunnerObjDescriptorFreeAdapter, DR_CloudRunner_free, obj)
@@ -1191,3 +1201,5 @@ VehicleDescriptor gDR_CloudRunnerObjDescriptor = {
         DR_CloudRunner_func23,
     },
 };
+
+char sOnCloudFormat[] = "ON CLOUD=%d\n";

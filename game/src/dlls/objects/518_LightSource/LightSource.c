@@ -38,7 +38,7 @@ int lightsource_getObjectTypeId(void) {
 void lightsource_free(GameObject* obj) {
     LightSourceState* state = obj->extra;
 
-    (*gExpgfxInterface)->freeSource2((uintptr_t)obj);
+    (*gExpgfxInterface)->freeSource2(obj);
     if (state->light != NULL) {
         ModelLightStruct_free(state->light);
     }
@@ -63,7 +63,7 @@ void lightsource_update(GameObject* obj) {
     ModelLightStruct* light;
     s16 glowAlpha;
     int spawnArg;
-    Vec effectOffset;
+    f32 effectOffset[3];
     PartFxSpawnParams sparkParams;
 
     state = obj->extra;
@@ -82,7 +82,7 @@ void lightsource_update(GameObject* obj) {
                 }
                 Sfx_PlayFromObject(obj, SFXTRIG_cvdrip1c);
             } else {
-                (*gExpgfxInterface)->freeSource((uintptr_t)obj);
+                (*gExpgfxInterface)->freeSource(obj);
                 if (state->gameBit != -1 && mainGetBit(state->gameBit) != 0) {
                     mainSetBits(state->gameBit, 0);
                 }
@@ -99,21 +99,21 @@ void lightsource_update(GameObject* obj) {
             spawnArg = 0;
         }
         if (state->fxType != 0 || state->fxArg != 0) {
-            effectOffset.x = 0.0f;
+            effectOffset[0] = 0.0f;
             if (obj->anim.romDefNo == LIGHTSOURCE_SEQID_ARWING_FX) {
-                effectOffset.y = effectOffset.x;
+                effectOffset[1] = effectOffset[0];
             } else {
-                effectOffset.y = 3.5f;
+                effectOffset[1] = 3.5f;
             }
-            effectOffset.z = 0.0f;
-            objfx_spawnPulseBurst(obj, 10.0f * obj->anim.rootMotionScale, state->fxType, spawnArg, 0, &effectOffset);
+            effectOffset[2] = 0.0f;
+            objfx_spawnPulseBurst(obj, 10.0f * obj->anim.rootMotionScale, state->fxType, spawnArg, 0, effectOffset);
         }
         if (state->sparks != 0) {
             state->sparkSpawnTimer -= timeDelta;
             if (state->sparkSpawnTimer <= 0.0f) {
                 /* The effect only consumes scale; the remaining parameters stay raw. */
                 sparkParams.scale = 1.0f;
-                (*gPartfxInterface)->spawnObject(obj, LIGHTSOURCE_PARTFX_SPARK, &sparkParams, 2, -1, NULL);
+                (*gPartfxInterface)->spawnEffect(obj, LIGHTSOURCE_PARTFX_SPARK, &sparkParams, 2, -1, NULL);
                 state->sparkSpawnTimer += 5.0f;
             }
         }
@@ -219,9 +219,9 @@ void lightsource_init(GameObject* obj, const LightSourcePlacementView* placement
             modelLightStruct_startColorFade(state->light, 1, 3);
 
             colorBase = state->fxType * 3;
-            modelLightStruct_setDiffuseTargetColor(state->light, (int)(0.8f * (f32)(u32)colorTable.colors[colorBase]),
-                                                   (int)(0.8f * (f32)(u32)colorTable.colors[colorBase + 1]),
-                                                   (int)(0.8f * (f32)(u32)colorTable.colors[colorBase + 2]), 0xff);
+            modelLightStruct_setDiffuseTargetColor(state->light, (0.8f * (f32)(u32)colorTable.colors[colorBase]),
+                                                   (0.8f * (f32)(u32)colorTable.colors[colorBase + 1]),
+                                                   (0.8f * (f32)(u32)colorTable.colors[colorBase + 2]), 0xff);
             lightSetField4D(state->light, 1);
 
             if (ObjAnim_ReadPlacementS16(&obj->anim, &(placement->flags)) & LIGHTSOURCE_FLAG_CREATE_GLOW) {

@@ -31,7 +31,6 @@
 int lbl_803DDD70;
 int gDrShackleRotZOffset = -32768;
 
-#define DRSHACKLE_OBJGROUP  0x37
 
 static inline ObjModel* DrShackle_GetActiveModel(GameObject* obj)
 {
@@ -224,7 +223,7 @@ void drshackle_update(GameObject* obj)
 
 void drshackle_init(GameObject* obj, char* arg)
 {
-    DrshackleState* state = (obj)->extra;
+    DrshackleState* state = obj->extra;
     DrshacklePlacement* placement = (DrshacklePlacement*)arg;
     s16 activeGameBit = ObjAnim_ReadPlacementS16(
         &obj->anim, &placement->activeGameBit);
@@ -233,7 +232,7 @@ void drshackle_init(GameObject* obj, char* arg)
     objAddObjectType(obj, DRSHACKLE_OBJGROUP);
     state->flags1A.b0 = (mainGetBit(activeGameBit) == 0);
     state->pathPointA = placement->startPathPoint % 2;
-    (obj)->animEventCallback = drshackle_SeqFn;
+    obj->animEventCallback = drshackle_SeqFn;
     if (quarterTurns == 1)
     {
         state->slotCount = 2;

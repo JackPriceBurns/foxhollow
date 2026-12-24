@@ -23,7 +23,7 @@
 #include "dlls/objects/488_SB_Galleon.h"
 #include "dlls/objects/494_SB_CannonBa.h"
 #include "dlls/objects/504_WM_Galleon.h"
-#include "dolphin/math.h"
+#include "MSL_C/PPCEABI/bare/H/math_api.h"
 #include "game/objects/object.h"
 #include "main/audio/sfx.h"
 #include "main/camera.h"
@@ -89,7 +89,7 @@ int SB_ShipGun_getExtraSize(void) {
 }
 
 void SB_ShipGun_free(GameObject* obj) {
-    (*gExpgfxInterface)->freeSource2((uintptr_t)obj);
+    (*gExpgfxInterface)->freeSource2(obj);
 }
 
 void SB_ShipGun_render(GameObject* obj, int renderArg2, int renderArg3, int renderArg4, int renderArg5, s8 visible) {
@@ -227,7 +227,7 @@ void SB_ShipGun_update(GameObject* obj) {
                 state->pitchAngle = -SB_SHIPGUN_MAX_PITCH;
             }
             state->fireTimer -= framesThisStep;
-            if ((state->fireTimer < 0) && (Obj_IsLoadingLocked() != 0)) {
+            if ((state->fireTimer < 0) && ((u8)Obj_CanSetupObject() != 0)) {
                 Obj_GetWorldPosition(obj, &posX, &posY, &posZ);
                 spawnArgs.posX = 0.0f;
                 spawnArgs.posY = 0.0f;
@@ -298,8 +298,8 @@ void SB_ShipGun_update(GameObject* obj) {
             SB_ShipGun_getSmokeSpawnArgs(obj, &spawnArgs);
             for (i = 0; i < (int)(u32)framesThisStep; i = i + 1) {
                 (*gPartfxInterface)
-                    ->spawnObject((void*)obj, SB_SHIPGUN_SMOKE_PARTICLE_ID, &spawnArgs, SB_SHIPGUN_SMOKE_PARTICLE_MODE,
-                                  -1, NULL);
+                    ->spawnEffect(obj, SB_SHIPGUN_SMOKE_PARTICLE_ID, &spawnArgs, SB_SHIPGUN_SMOKE_PARTICLE_MODE, -1,
+                                  NULL);
             }
             break;
         }
@@ -319,8 +319,8 @@ void SB_ShipGun_update(GameObject* obj) {
             SB_ShipGun_getSmokeSpawnArgs(obj, &spawnArgs);
             for (i = 0; i < (int)(u32)framesThisStep; i = i + 1) {
                 (*gPartfxInterface)
-                    ->spawnObject((void*)obj, SB_SHIPGUN_SMOKE_PARTICLE_ID, &spawnArgs, SB_SHIPGUN_SMOKE_PARTICLE_MODE,
-                                  -1, NULL);
+                    ->spawnEffect(obj, SB_SHIPGUN_SMOKE_PARTICLE_ID, &spawnArgs, SB_SHIPGUN_SMOKE_PARTICLE_MODE, -1,
+                                  NULL);
             }
             break;
         }

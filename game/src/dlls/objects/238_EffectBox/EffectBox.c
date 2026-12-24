@@ -116,13 +116,13 @@ void EffectBox_update(GameObject* obj) {
         negativeExtentX = -extentX;
         negativeExtentZ = -extentZ;
         for (; targetIndex < targetCount; targetIndex++) {
-            target = *targets;
+            target = targets[targetIndex];
             offsetX = target->anim.localPosX;
             offsetY = target->anim.localPosY;
             offsetZ = target->anim.localPosZ;
-            offsetX = offsetX - obj->anim.localPosX;
-            offsetY = offsetY - obj->anim.localPosY;
-            offsetZ = offsetZ - obj->anim.localPosZ;
+            offsetX -= obj->anim.localPosX;
+            offsetY -= obj->anim.localPosY;
+            offsetZ -= obj->anim.localPosZ;
             projection = offsetX * yawCos + offsetZ * yawSin;
             if (projection > negativeExtentX && projection < extentX) {
                 projection = (-offsetX) * yawSin + offsetZ * yawCos;
@@ -143,7 +143,6 @@ void EffectBox_update(GameObject* obj) {
                     }
                 }
             }
-            targets++;
         }
     }
 }

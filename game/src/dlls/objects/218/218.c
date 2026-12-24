@@ -138,7 +138,7 @@ void pollenfragment_free(GameObject* obj)
         ModelLightStruct_free(state->modelLight);
         state->modelLight = NULL;
     }
-    (*gExpgfxInterface)->freeSource2((uintptr_t)obj);
+    (*gExpgfxInterface)->freeSource2(obj);
 }
 
 void pollenfragment_render(GameObject* obj, int p2, int p3, int p4, int p5)
@@ -227,7 +227,7 @@ void pollenfragment_update(GameObject* obj)
             {
                 for (int i = 0; i < 3; i++)
                 {
-                    (*gPartfxInterface)->spawnObject(obj, (int)config->burstFxId, NULL, 1, -1, NULL);
+                    (*gPartfxInterface)->spawnEffect(obj, (int)config->burstFxId, NULL, 1, -1, NULL);
                 }
             }
             state->timer = 0.0f;
@@ -245,8 +245,7 @@ void pollenfragment_update(GameObject* obj)
     }
     if (config->auraFxId != -1)
     {
-        (*gPartfxInterface)
-            ->spawnObject(obj, (int)config->auraFxId, NULL, 1, -1, NULL);
+        (*gPartfxInterface)->spawnEffect(obj, (int)config->auraFxId, NULL, 1, -1, NULL);
     }
     nearObj = objGetNearestTypeTo((int)config->targetGroup, obj, NULL);
     if (nearObj != NULL &&
@@ -288,8 +287,8 @@ void pollenfragment_update(GameObject* obj)
                                                          210.0f;
         }
     }
-    obj->anim.velocityX = obj->anim.velocityX * (horizDamping = 0.97f);
-    obj->anim.velocityZ = obj->anim.velocityZ * horizDamping;
+    obj->anim.velocityX *= (horizDamping = 0.97f);
+    obj->anim.velocityZ *= horizDamping;
     obj->anim.velocityY *= 0.95f;
     if ((config->flags & POLLEN_FRAGMENT_CONFIG_NO_VERTICAL) != 0)
     {
@@ -356,7 +355,7 @@ void pollenfragment_init(GameObject* obj, PollenFragmentPlacement* setup)
     }
     for (int i = 0; i < 5; i++)
     {
-        (*gPartfxInterface)->spawnObject(obj, state->config->initFxId, NULL, 1, -1, NULL);
+        (*gPartfxInterface)->spawnEffect(obj, state->config->initFxId, NULL, 1, -1, NULL);
     }
     if ((state->config->flags & POLLEN_FRAGMENT_CONFIG_TIMED) == 0)
     {

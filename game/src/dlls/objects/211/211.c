@@ -25,7 +25,7 @@
 #include "sys/objects.h"
 #include "main/shader.h"
 #include "dolphin/math.h"
-#include "main/dll/path_control_interface.h"
+#include "main/dll/obj_collision.h"
 #include "main/dll/partfx_interface.h"
 #include "main/track_bbox.h"
 #include "main/dll/landedArwing.h"
@@ -36,7 +36,7 @@
 #include "main/vecmath.h"
 #include "main/track_dolphin.h"
 #include "main/object_render.h"
-#include "main/trig.h"
+#include "MSL_C/PPCEABI/bare/H/trig16.h"
 #include "main/objseq.h"
 #include "main/objfx.h"
 #include "dlls/object_descriptor.h"
@@ -92,10 +92,10 @@ int LandedArwing_UpdateBounceFade(GameObject* obj, BaddieState* baddie) {
     }
     hitState = (ObjHitsPriorityState*)obj->anim.hitReactState;
     hitState->objectPairHitVolume = 0;
-    baddie->flags0 = baddie->flags0 | LANDED_ARWING_FLAG_BOUNCE;
+    baddie->flags0 |= LANDED_ARWING_FLAG_BOUNCE;
     obj->anim.velocityX = obj->anim.velocityX * (horizontalDamping = 0.985f);
     obj->anim.velocityY = 0.945f * (obj->anim.velocityY - 0.4f);
-    obj->anim.velocityZ = obj->anim.velocityZ * horizontalDamping;
+    obj->anim.velocityZ *= horizontalDamping;
     objMove(obj, obj->anim.velocityX, obj->anim.velocityY, obj->anim.velocityZ);
     if (obj->anim.localPosX < state->boundsMinX) {
         obj->anim.localPosX = state->boundsMinX;
@@ -122,7 +122,7 @@ int LandedArwing_UpdateBounceFade(GameObject* obj, BaddieState* baddie) {
         obj->anim.velocityZ = 0.9f * -obj->anim.velocityZ;
     }
     if (obj->anim.currentMoveProgress == 1.0f) {
-        ObjMsg_SendToObjects(0, 3, obj, 0xe0000, (uintptr_t)obj);
+        ObjMsg_SendToObjects(0, 3, obj, 0xe0000, obj);
         Obj_FreeObject(obj);
         return 0;
     } else {
@@ -154,14 +154,14 @@ int LandedArwing_UpdateRetreatChase(GameObject* obj, BaddieState* baddie) {
          (playerObj->anim.worldPosX > state->boundsMaxX && playerObj->anim.worldPosY < state->boundsMinY) ||
          (playerObj->anim.worldPosY > state->boundsMaxY && playerObj->anim.worldPosZ < state->boundsMinZ) ||
          playerObj->anim.worldPosZ > state->boundsMaxZ)) {
-        x = (obj)->anim.localPosX;
-        y = (obj)->anim.localPosY;
-        z = (obj)->anim.localPosZ;
+        x = obj->anim.localPosX;
+        y = obj->anim.localPosY;
+        z = obj->anim.localPosZ;
         scale = 0.0f;
     } else {
-        x = (obj)->anim.localPosX - 2.0f * (playerObj->anim.localPosX - (obj)->anim.localPosX);
-        y = (obj)->anim.localPosY - 2.0f * (playerObj->anim.localPosY - (obj)->anim.localPosY);
-        z = (obj)->anim.localPosZ - 2.0f * (playerObj->anim.localPosZ - (obj)->anim.localPosZ);
+        x = obj->anim.localPosX - 2.0f * (playerObj->anim.localPosX - obj->anim.localPosX);
+        y = obj->anim.localPosY - 2.0f * (playerObj->anim.localPosY - obj->anim.localPosY);
+        z = obj->anim.localPosZ - 2.0f * (playerObj->anim.localPosZ - obj->anim.localPosZ);
         scale = 1.0f;
     }
     landedarwing_updateConstrainedChaseVelocity(obj, x, y, z, scale);
@@ -231,7 +231,7 @@ u32 LandedArwing_UpdateFlightChase(GameObject* obj, BaddieState* state) {
     ((ObjHitsPriorityState*)obj->anim.hitReactState)->objectPairHitVolume = LANDED_ARWING_OBJECT_PAIR_HIT_VOLUME;
     ObjHits_RegisterActiveHitVolumeObject(obj);
 
-    (*gPathControlInterface)->advance(obj, &state->curvesCollision, timeDelta);
+    (*gObjCollisionInterface)->resolve(obj, &state->objectCollision, timeDelta);
 
     if (sub->surfaceMode != LANDED_ARWING_SCRIPT_MODE) {
         if (playerObj != NULL && playerObj->anim.worldPosX >= sub->boundsMinX &&
@@ -349,7 +349,7 @@ u32 landedarwing_updateMovementState(GameObject* obj, BaddieState* baddie) {
     ((ObjHitsPriorityState*)obj->anim.hitReactState)->objectPairPriority = 9;
     ((ObjHitsPriorityState*)obj->anim.hitReactState)->objectPairHitVolume = 1;
     ObjHits_RegisterActiveHitVolumeObject(obj);
-    (*gPathControlInterface)->advance(obj, &baddie->curvesCollision, timeDelta);
+    (*gObjCollisionInterface)->resolve(obj, &baddie->objectCollision, timeDelta);
     if (baddie->moveJustStartedA != 0) {
         if (state->surfaceMode == 6) {
             if (state->flags92.airborne != 0u) {
@@ -382,16 +382,16 @@ void landedarwing_updateAirborneMotion(GameObject* obj, LandedArwingState* state
     int hitFound;
 
     radius = 100.0f;
-    (obj)->anim.velocityY = (obj)->anim.velocityY - 1.0f;
-    (obj)->anim.velocityX = (obj)->anim.velocityX * (damping = 0.97f);
-    (obj)->anim.velocityY = (obj)->anim.velocityY * damping;
-    (obj)->anim.velocityZ = (obj)->anim.velocityZ * damping;
-    start[0] = (obj)->anim.localPosX;
-    start[1] = (obj)->anim.localPosY;
-    start[2] = (obj)->anim.localPosZ;
-    end[0] = start[0] + (obj)->anim.velocityX;
-    end[1] = start[1] + (obj)->anim.velocityY;
-    end[2] = start[2] + (obj)->anim.velocityZ;
+    obj->anim.velocityY -= 1.0f;
+    obj->anim.velocityX *= (damping = 0.97f);
+    obj->anim.velocityY *= damping;
+    obj->anim.velocityZ *= damping;
+    start[0] = obj->anim.localPosX;
+    start[1] = obj->anim.localPosY;
+    start[2] = obj->anim.localPosZ;
+    end[0] = start[0] + obj->anim.velocityX;
+    end[1] = start[1] + obj->anim.velocityY;
+    end[2] = start[2] + obj->anim.velocityZ;
     hitScratch.hitRadius = 0.0f;
     hitScratch.hitType = 3;
     hitDetect_calcSweptSphereBounds(&bounds, start, end, &radius, 1);
@@ -404,9 +404,9 @@ void landedarwing_updateAirborneMotion(GameObject* obj, LandedArwingState* state
         }
         landedarwing_resolveSurfaceCollision(obj, state, hitScratch.hit, end);
     } else {
-        (obj)->anim.localPosX = end[0];
-        (obj)->anim.localPosY = end[1];
-        (obj)->anim.localPosZ = end[2];
+        obj->anim.localPosX = end[0];
+        obj->anim.localPosY = end[1];
+        obj->anim.localPosZ = end[2];
     }
 }
 
@@ -824,9 +824,9 @@ void landedarwing_updateConstrainedChaseVelocity(GameObject* obj, f32 targetX, f
 
     state = (LandedArwingState*)((GroundBaddieState*)obj->extra)->control;
     if (state->flags92.airborne == 0) {
-        vx = targetX - (obj)->anim.localPosX;
-        vy = targetY - (obj)->anim.localPosY;
-        vz = targetZ - (obj)->anim.localPosZ;
+        vx = targetX - obj->anim.localPosX;
+        vy = targetY - obj->anim.localPosY;
+        vz = targetZ - obj->anim.localPosZ;
         len = sqrtf(vz * vz + (vx * vx + vy * vy));
         if (len >= 0.0f) {
             scale = state->speed / len;
@@ -834,9 +834,9 @@ void landedarwing_updateConstrainedChaseVelocity(GameObject* obj, f32 targetX, f
             vy *= scale;
             vz *= scale;
         }
-        vx = blend * (vx - (obj)->anim.velocityX) + (obj)->anim.velocityX;
-        vy = blend * (vy - (obj)->anim.velocityY) + (obj)->anim.velocityY;
-        vz = blend * (vz - (obj)->anim.velocityZ) + (obj)->anim.velocityZ;
+        vx = blend * (vx - obj->anim.velocityX) + obj->anim.velocityX;
+        vy = blend * (vy - obj->anim.velocityY) + obj->anim.velocityY;
+        vz = blend * (vz - obj->anim.velocityZ) + obj->anim.velocityZ;
         mode = state->surfaceMode;
         switch (mode) {
         case 0:
@@ -883,9 +883,9 @@ void landedarwing_updateConstrainedChaseVelocity(GameObject* obj, f32 targetX, f
             }
             break;
         }
-        (obj)->anim.velocityX = vx;
-        (obj)->anim.velocityY = vy;
-        (obj)->anim.velocityZ = vz;
+        obj->anim.velocityX = vx;
+        obj->anim.velocityY = vy;
+        obj->anim.velocityZ = vz;
     }
 }
 
@@ -916,19 +916,18 @@ void dll_D3_render(GameObject* obj, int p2, int p3, int p4, int p5, s8 visible) 
     state = (LandedArwingState*)((GroundBaddieState*)obj->extra)->control;
     slideMtx = state->surfaceOrientationMtx;
     if (visible != 0) {
-        switch ((obj)->userData1) {
+        switch (obj->userData1) {
         case 0:
             if ((state->surfaceMode == 6) && (state->flags92.surfaceOrientationReady != 0)) {
                 if (state->flags92.airborne == 0) {
-                    landedarwing_buildSurfaceOrientationMatrix(slideMtx, &(obj)->anim.velocityX,
-                                                               &state->surfaceNormalX);
+                    landedarwing_buildSurfaceOrientationMatrix(slideMtx, &obj->anim.velocityX, &state->surfaceNormalX);
                 }
-                scale = (obj)->anim.rootMotionScale;
+                scale = obj->anim.rootMotionScale;
                 initRotationMtx(mtx, scale, scale, scale);
                 mtx44_mult(mtx, slideMtx, mtx);
-                mtx[12] = (obj)->anim.localPosX - playerMapOffsetX;
-                mtx[13] = (obj)->anim.localPosY;
-                mtx[14] = (obj)->anim.localPosZ - playerMapOffsetZ;
+                mtx[12] = obj->anim.localPosX - playerMapOffsetX;
+                mtx[13] = obj->anim.localPosY;
+                mtx[14] = obj->anim.localPosZ - playerMapOffsetZ;
                 objSetModelMatrixOverride((f32*)mtx);
                 objRenderModelAndHitVolumes(obj, p2, p3, p4, p5, 1.0f);
                 objSetModelMatrixOverride(NULL);
@@ -991,7 +990,7 @@ void dll_D3_update(GameObject* obj) {
     int rc;
     int hits;
     f32 vec[4];
-    TrackBBoxHit hitResult;
+    TrackLineIntersectResult hitResult;
 #define searchRadius vec[0]
 #define dx           vec[1]
 #define dy           vec[2]
@@ -1090,7 +1089,8 @@ void dll_D3_update(GameObject* obj) {
     obj->pendingParentObj = 0;
 
     (*gPlayerInterface)
-        ->update(obj, state, timeDelta, timeDelta, gLandedArwingStateHandlers, &gLandedArwingDefaultStateHandler);
+        ->update(obj, &state->baddie, timeDelta, timeDelta, gLandedArwingStateHandlers,
+                 &gLandedArwingDefaultStateHandler);
 
     obj->pendingParentObj = state->savedPendingParentObj;
 
@@ -1121,7 +1121,7 @@ void dll_D3_init(GameObject* obj, DllD3Placement* def, int flag) {
         setupFlags |= 1;
     }
     (*gBaddieControlInterface)->initGroundBaddie(obj, (u8*)def, (u8*)state, 5, 1, 0x108, setupFlags, 20.0f);
-    (obj)->animEventCallback = NULL;
+    obj->animEventCallback = NULL;
 
     extra = (LandedArwingState*)state->control;
     memset((void*)extra, 0, 0x94);
@@ -1131,10 +1131,10 @@ void dll_D3_init(GameObject* obj, DllD3Placement* def, int flag) {
     extra->surfaceNormalX = fz;
     extra->surfaceNormalY = 1.0f;
     extra->surfaceNormalZ = fz;
-    extra->surfacePlaneD = -(obj)->anim.localPosY;
-    extra->scriptTargetX = (obj)->anim.localPosX;
-    extra->scriptTargetY = (obj)->anim.localPosY;
-    extra->scriptTargetZ = (obj)->anim.localPosZ;
+    extra->surfacePlaneD = -obj->anim.localPosY;
+    extra->scriptTargetX = obj->anim.localPosX;
+    extra->scriptTargetY = obj->anim.localPosY;
+    extra->scriptTargetZ = obj->anim.localPosZ;
 
     ObjAnim_SetCurrentMove(obj, 0, fz, 0);
     if (def->startControlMode == 0) {
@@ -1157,8 +1157,8 @@ void dll_D3_init(GameObject* obj, DllD3Placement* def, int flag) {
 }
 
 void LandedArwing_OnPlayerContact(GameObject* obj, GameObject* otherObj) {
-    int* state = obj->extra;
-    (*gPlayerInterface)->setState(obj, state, 2);
+    GroundBaddieState* state = obj->extra;
+    (*gPlayerInterface)->setState(obj, &state->baddie, 2);
 }
 
 void dll_D3_release_nop(void) {

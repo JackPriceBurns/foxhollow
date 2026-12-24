@@ -45,7 +45,7 @@ int WM_Worm_getObjectTypeId(void) {
 }
 
 void WM_Worm_free(GameObject* obj) {
-    (*gExpgfxInterface)->freeSource2((uintptr_t)obj);
+    (*gExpgfxInterface)->freeSource2(obj);
 }
 
 void WM_Worm_render(GameObject* obj, int renderArg2, int renderArg3, int renderArg4, int renderArg5, s8 visible) {
@@ -82,15 +82,15 @@ void WM_Worm_update(GameObject* obj) {
             dz = player->anim.worldPosZ - obj->anim.localPosZ;
             if ((dx > 0.0f) || (dx < 0.0f)) {
                 dx = 0.01f * dx;
-                obj->anim.localPosX = dx * timeDelta + obj->anim.localPosX;
+                obj->anim.localPosX += dx * timeDelta;
             }
             if ((dy > 0.0f) || (dy < 0.0f)) {
                 dy = 0.01f * dy;
-                obj->anim.localPosY = dy * timeDelta + obj->anim.localPosY;
+                obj->anim.localPosY += dy * timeDelta;
             }
             if ((dz > 0.0f) || (dz < 0.0f)) {
                 dz = 0.01f * dz;
-                obj->anim.localPosZ = dz * timeDelta + obj->anim.localPosZ;
+                obj->anim.localPosZ += dz * timeDelta;
             }
             spawnCountOrCooldown = state->spawnCountOrCooldown;
             if (spawnCountOrCooldown >= 0 || (spawnCountOrCooldown < 0 && obj->userData1 <= 0)) {
@@ -100,10 +100,10 @@ void WM_Worm_update(GameObject* obj) {
                 obj->anim.rotX += 300;
                 if (state->spawnCountOrCooldown > 0) {
                     for (s16 effectIndex = 0; effectIndex < state->spawnCountOrCooldown; effectIndex++) {
-                        (*gPartfxInterface)->spawnObject(obj, state->particleEffectId, NULL, 4, -1, NULL);
+                        (*gPartfxInterface)->spawnEffect(obj, state->particleEffectId, NULL, 4, -1, NULL);
                     }
                 } else {
-                    (*gPartfxInterface)->spawnObject(obj, state->particleEffectId, NULL, 4, -1, NULL);
+                    (*gPartfxInterface)->spawnEffect(obj, state->particleEffectId, NULL, 4, -1, NULL);
                 }
                 obj->userData1 = -state->spawnCountOrCooldown;
             } else if (spawnCountOrCooldown < 0 && obj->userData1 > 0) {

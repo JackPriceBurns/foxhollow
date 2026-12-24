@@ -1,5 +1,5 @@
 #include "dlls/objects/202.h"
-#include "dolphin/math.h"
+#include "MSL_C/PPCEABI/bare/H/math_api.h"
 #include "game/objects/object.h"
 #include "game/objects/object_setup.h"
 #include "main/audio/sfx.h"
@@ -25,10 +25,9 @@
 #include "sys/objects.h"
 #include "sys/objects/lifecycle.h"
 #include "main/dll/baddie_state.h"
-#include "main/dll/dll_00C9_enemy.h"
+#include "dlls/objects/201_Baddie.h"
 #include "main/dll/wispbaddie_baddie.h"
 #include "main/audio/sfx_ids.h"
-#include "main/dll/baddie_setmove.h"
 #include "main/pad.h"
 #include "main/dll/seqobj11d_ext.h"
 #include "main/dll/wispbaddieseq_ext.h"
@@ -45,7 +44,7 @@
 #include "main/dll/player_target.h"
 #include "main/dll/player.h"
 #include "dlls/objects/225_WispBaddie.h"
-#include "main/trig_float_helpers.h"
+#include "MSL_C/PPCEABI/bare/H/angle_vectors.h"
 #include "main/obj_link.h"
 #include "main/objfx.h"
 #include "main/objtexture.h"
@@ -58,7 +57,7 @@
 #include "main/dll/magicPlant.h"
 #include "main/dll/kooshy.h"
 #include "main/dll/weevil.h"
-#include "main/trig.h"
+#include "MSL_C/PPCEABI/bare/H/trig16.h"
 #include "main/dll/waterfx_interface.h"
 #include "main/dll/fall_ladders.h"
 #include "main/dll/fireflyLantern.h"
@@ -84,9 +83,9 @@
 /* guardClaw_update: state-table driver: walks the 12-byte gSeq11EStateTable state
  * rows, advancing on GameBit + sequence flags and kicking the matching anim. */
 
-const f32 gMikaladonZero[1] = {0.0f};
+const f32 gMikaladonZero[] = {0.0f};
 
-const f32 gMikaladonDefaultPeriod[1] = {60.0f};
+const f32 gMikaladonDefaultPeriod[] = {60.0f};
 
 enum MikaladonVerticalPhase
 {
@@ -115,7 +114,7 @@ void mikaladon_updateWhileFrozen(GameObject* obj, u8* state, GameObject* attacke
     {
         return;
     }
-    Sfx_PlayFromObject((GameObject*)obj, SFXTRIG_dn_boar1_c_248);
+    Sfx_PlayFromObject(obj, SFXTRIG_dn_boar1_c_248);
     ((EnemyState*)state)->current = 0;
     ((EnemyState*)state)->flags2E4 |= 0x20;
     ((EnemyState*)state)->flags2E8 |= 0x8;
@@ -194,7 +193,7 @@ void mikaladon_update(GameObject* obj, EnemyState* state)
             if (state->userData2 > MIKALADON_DROP_INTERVAL)
             {
                 state->userData2 = 0;
-                if (Obj_IsLoadingLocked() != 0)
+                if ((u8)Obj_CanSetupObject() != 0)
                 {
                     mikaladonDropPayload(obj);
                 }

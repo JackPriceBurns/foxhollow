@@ -24,18 +24,32 @@ typedef enum StaffActivatedMode {
 
 /* Only the accessed placement prefix is recovered; the complete retail width is not established. */
 typedef struct StaffActivatedPlacement {
-    ObjPlacement base;    /* 0x00 */
-    u8 rotationX;         /* 0x18: high byte of the initial X rotation */
-    u8 unk19;             /* 0x19 */
-    u8 pad1A[2];          /* 0x1A */
-    u8 mode;              /* 0x1C */
-    u8 sizeVariant;       /* 0x1D */
-    u8 variant;           /* 0x1E */
-    u8 spawnCount;        /* 0x1F */
+    ObjPlacement base; /* 0x00 */
+    u8 rotationX;      /* 0x18: high byte of the initial X rotation */
+    u8 unk19;          /* 0x19 */
+    u8 pad1A[2];       /* 0x1A */
+    u8 mode;           /* 0x1C */
+    u8 sizeVariant;    /* 0x1D */
+    union {
+        u8 scarabObjectSet; /* Staff-action scarab object-set index */
+        u8 hitReactionType; /* Landed-Arwing hit-reaction mode */
+    }; /* 0x1E */
+    union {
+        u8 scarabCount;
+        u8 debrisCount;
+    }; /* 0x1F */
     u8 timedEventSeconds; /* 0x20 */
     u8 pad21;             /* 0x21 */
-    s16 primaryGameBit;   /* 0x22 */
-    s16 secondaryGameBit; /* 0x24 */
+    union {
+        s16 activeGameBit;
+        s16 damagedGameBit;
+        s16 siblingGameBit;
+    }; /* 0x22 */
+    union {
+        s16 lockGameBit;
+        s16 damageStateGameBit;
+        s16 reactionCompleteGameBit;
+    }; /* 0x24 */
 } StaffActivatedPlacement;
 
 typedef struct StaffActivatedFlags {
@@ -47,17 +61,17 @@ typedef struct StaffActivatedFlags {
 } StaffActivatedFlags;
 
 typedef struct StaffActivatedState {
-    f32 targetX;            /* 0x00 */
-    f32 targetZ;            /* 0x04 */
-    u8 pad08[4];            /* 0x08 */
-    s32 liftVelocity;       /* 0x0C */
-    s32 previousLiftHeight; /* 0x10 */
-    s32 liftHeight;         /* 0x14 */
-    s32 peakLiftHeight;     /* 0x18 */
-    u8 liftReset;           /* 0x1C */
-    StaffActivatedFlags flags;
-    u8 pad1E[2];     /* 0x1E */
-    f32 hitCooldown; /* 0x20 */
+    f32 targetX;               /* 0x00 */
+    f32 targetZ;               /* 0x04 */
+    u8 pad08[4];               /* 0x08 */
+    s32 liftVelocity;          /* 0x0C */
+    s32 previousLiftHeight;    /* 0x10 */
+    s32 liftHeight;            /* 0x14 */
+    s32 peakLiftHeight;        /* 0x18 */
+    u8 liftReset;              /* 0x1C */
+    StaffActivatedFlags flags; /* 0x1D */
+    u8 pad1E[2];               /* 0x1E */
+    f32 hitCooldown;           /* 0x20 */
 } StaffActivatedState;
 
 STATIC_ASSERT(offsetof(StaffActivatedPlacement, base) == 0x0);
@@ -66,12 +80,18 @@ STATIC_ASSERT(offsetof(StaffActivatedPlacement, unk19) == 0x19);
 STATIC_ASSERT(offsetof(StaffActivatedPlacement, pad1A) == 0x1A);
 STATIC_ASSERT(offsetof(StaffActivatedPlacement, mode) == 0x1C);
 STATIC_ASSERT(offsetof(StaffActivatedPlacement, sizeVariant) == 0x1D);
-STATIC_ASSERT(offsetof(StaffActivatedPlacement, variant) == 0x1E);
-STATIC_ASSERT(offsetof(StaffActivatedPlacement, spawnCount) == 0x1F);
+STATIC_ASSERT(offsetof(StaffActivatedPlacement, scarabObjectSet) == 0x1E);
+STATIC_ASSERT(offsetof(StaffActivatedPlacement, hitReactionType) == 0x1E);
+STATIC_ASSERT(offsetof(StaffActivatedPlacement, scarabCount) == 0x1F);
+STATIC_ASSERT(offsetof(StaffActivatedPlacement, debrisCount) == 0x1F);
 STATIC_ASSERT(offsetof(StaffActivatedPlacement, timedEventSeconds) == 0x20);
 STATIC_ASSERT(offsetof(StaffActivatedPlacement, pad21) == 0x21);
-STATIC_ASSERT(offsetof(StaffActivatedPlacement, primaryGameBit) == 0x22);
-STATIC_ASSERT(offsetof(StaffActivatedPlacement, secondaryGameBit) == 0x24);
+STATIC_ASSERT(offsetof(StaffActivatedPlacement, activeGameBit) == 0x22);
+STATIC_ASSERT(offsetof(StaffActivatedPlacement, damagedGameBit) == 0x22);
+STATIC_ASSERT(offsetof(StaffActivatedPlacement, siblingGameBit) == 0x22);
+STATIC_ASSERT(offsetof(StaffActivatedPlacement, lockGameBit) == 0x24);
+STATIC_ASSERT(offsetof(StaffActivatedPlacement, damageStateGameBit) == 0x24);
+STATIC_ASSERT(offsetof(StaffActivatedPlacement, reactionCompleteGameBit) == 0x24);
 
 STATIC_ASSERT(sizeof(StaffActivatedFlags) == 0x1);
 STATIC_ASSERT(offsetof(StaffActivatedState, targetX) == 0x0);

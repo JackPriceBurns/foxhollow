@@ -22,7 +22,7 @@
 #include "sys/objects.h"
 #include "sys/objects/lifecycle.h"
 #include "main/audio/sfx.h"
-#include "main/dll/dll_00C9_enemy.h"
+#include "dlls/objects/201_Baddie.h"
 #include "main/gameloop_gamebit.h"
 #include "main/maketex_random.h"
 #include "main/maketex_timer.h"
@@ -78,6 +78,32 @@ f32 gBabyCloudRunnerHomeAnimSpeed = 0.05f;
 u8 gBabyCloudRunnerHomeMoveState = 2;
 f32 gBabyCloudRunnerVerticalSpeedScale = 0.01f;
 
+static void babyCloudRunner_startMove(GameObject* obj, int move) {
+    ObjAnim_SetCurrentMove(obj, move, 0.0f, 0);
+}
+
+static int babyCloudRunner_canCapture(GameObject* obj) {
+    BabyCloudRunnerState* state;
+    BabyCloudRunnerPlacement* placement;
+    GameObject* player;
+    int found;
+    state = obj->extra;
+    player = Obj_GetPlayerObject();
+    placement = (BabyCloudRunnerPlacement*)obj->anim.placement;
+    found = 0;
+    if (Vec_distance(&player->anim.worldPosX, &obj->anim.worldPosX) <
+            (f32)ObjAnim_ReadPlacementS16(&obj->anim, &placement->innerRadius) &&
+        state->runnerState == BABYCLOUDRUNNER_STATE_FREED && (obj->objectFlags & OBJECT_OBJFLAG_PARENT_SLACK) == 0) {
+        found = 1;
+    }
+    return found;
+}
+
+static void babyCloudRunner_renderModel(GameObject* obj, int renderArg2, int renderArg3, int renderArg4,
+                                        int renderArg5) {
+    objRenderModelAndHitVolumes(obj, renderArg2, renderArg3, renderArg4, renderArg5, 1.0f);
+}
+
 int babyCloudRunner_updateBurrowAnimation(GameObject* obj) {
     f32 speed;
     BabyCloudRunnerState* state = obj->extra;
@@ -112,58 +138,56 @@ int babyCloudRunner_updateBurrowAnimation(GameObject* obj) {
     return 1;
 }
 
+static void babyCloudRunner_followCurve(GameObject* obj, BabyCloudRunnerState* state, f32 advanceStep, f32 speed,
+                                        f32 pitchFactor) {
+    Obj_UpdateRomCurveFollowVelocity(obj, &state->curveWalker, advanceStep, 10.0f * advanceStep, speed, 1);
+    Obj_SmoothTurnAnglesTowardVelocity(obj, &obj->anim.velocity, BABYCLOUDRUNNER_TURN_FRAMES, 10.0f, pitchFactor);
+    objMove(obj, obj->anim.velocityX, obj->anim.velocityY, obj->anim.velocityZ);
+}
+
 void babyCloudRunner_turnTowardTarget(GameObject* obj, GameObject* target, BabyCloudRunnerState* state, int playMove) {
-    int yawStep;
+    s16 yawStep;
     characterAimHeadAtTarget(obj, target, &state->eyeAnimState, BABYCLOUDRUNNER_HEAD_AIM_LIMIT, 0, 3);
     yawStep = Obj_GetYawDeltaToObject(obj, target, 0);
-    obj->anim.rotX += (yawStep >>= BABYCLOUDRUNNER_TURN_YAW_SHIFT);
+    yawStep >>= BABYCLOUDRUNNER_TURN_YAW_SHIFT;
+    obj->anim.rotX += yawStep;
     if (playMove == 0) {
         return;
     }
-    if ((s16)yawStep > -BABYCLOUDRUNNER_TURN_ALIGNMENT_TOLERANCE &&
-        (s16)yawStep < BABYCLOUDRUNNER_TURN_ALIGNMENT_TOLERANCE) {
+    if (yawStep > -BABYCLOUDRUNNER_TURN_ALIGNMENT_TOLERANCE && yawStep < BABYCLOUDRUNNER_TURN_ALIGNMENT_TOLERANCE) {
         if (state->turnLatch != 0) {
             state->turnLatch = 0;
-            ObjAnim_SetCurrentMove(obj, BABYCLOUDRUNNER_MOVE_IDLE_A, 0.0f, 0);
+            babyCloudRunner_startMove(obj, BABYCLOUDRUNNER_MOVE_IDLE_A);
         } else {
             ObjAnim_AdvanceCurrentMove(obj, BABYCLOUDRUNNER_IDLE_ANIM_SPEED, timeDelta, 0);
         }
     } else {
         if (state->turnLatch == 0) {
             state->turnLatch = 1;
-            ObjAnim_SetCurrentMove(obj, BABYCLOUDRUNNER_MOVE_TURN, 0.0f, 0);
+            babyCloudRunner_startMove(obj, BABYCLOUDRUNNER_MOVE_TURN);
         } else {
             int turnAnimStep;
-            if ((int)(s16)yawStep > 0) {
-                turnAnimStep = (s16)yawStep >> BABYCLOUDRUNNER_TURN_ANIM_SHIFT;
+            if (yawStep > 0) {
+                turnAnimStep = yawStep >> BABYCLOUDRUNNER_TURN_ANIM_SHIFT;
             } else {
-                turnAnimStep = -(s16)yawStep >> BABYCLOUDRUNNER_TURN_ANIM_SHIFT;
+                turnAnimStep = -yawStep >> BABYCLOUDRUNNER_TURN_ANIM_SHIFT;
             }
-            ObjAnim_AdvanceCurrentMove(obj, (f32)(s16)turnAnimStep / BABYCLOUDRUNNER_TURN_ANIM_RATE_DIVISOR,
-                                       timeDelta, 0);
+            ObjAnim_AdvanceCurrentMove(obj, (f32)(s16)turnAnimStep / BABYCLOUDRUNNER_TURN_ANIM_RATE_DIVISOR, timeDelta,
+                                       0);
         }
     }
 }
 
-int babyCloudRunner_tryCapture(GameObject* obj) {
-    int shouldCapture;
-    BabyCloudRunnerPlacement* rangePlacement;
+int babyCloudRunner_tryCapture(GameObject* object) {
     BabyCloudRunnerState* state;
     BabyCloudRunnerPlacement* gameBitPlacement;
-    GameObject* player;
+    GameObject* obj;
+    int shouldCapture;
+    /* Preserve the generic-pointer aliasing shape of the descriptor callback. */
+    obj = (void*)object;
     state = obj->extra;
     gameBitPlacement = (BabyCloudRunnerPlacement*)obj->anim.placement;
-    player = Obj_GetPlayerObject();
-    rangePlacement = (BabyCloudRunnerPlacement*)obj->anim.placement;
-    shouldCapture = 0;
-    if (Vec_distance(&player->anim.worldPosX, &obj->anim.worldPosX) <
-        (f32)(s16)ObjAnim_ReadPlacementS16(&obj->anim, &rangePlacement->innerRadius)) {
-        if (state->runnerState == BABYCLOUDRUNNER_STATE_FREED) {
-            if ((obj->objectFlags & OBJECT_OBJFLAG_PARENT_SLACK) == 0) {
-                shouldCapture = 1;
-            }
-        }
-    }
+    shouldCapture = babyCloudRunner_canCapture(obj);
     if (shouldCapture != 0) {
         s16toFloat(&state->captureTimer, BABYCLOUDRUNNER_CAPTURE_DURATION);
         obj->userData1 = 1;
@@ -195,7 +219,7 @@ int babyCloudRunner_sequenceCallback(GameObject* obj, int unused, ObjSeqState* a
     GameObject* player;
     BabyCloudRunnerPlacement* placement = (BabyCloudRunnerPlacement*)obj->anim.placement;
     s8 inRange;
-    int yaw;
+    s16 yaw;
     int halfInner;
     f32 dx;
     f32 dz;
@@ -220,15 +244,7 @@ int babyCloudRunner_sequenceCallback(GameObject* obj, int unused, ObjSeqState* a
     obj->anim.resetHitboxFlags &= ~INTERACT_FLAG_DISABLED;
     {
         int found;
-        BabyCloudRunnerState* interactionState = obj->extra;
-        GameObject* interactionPlayer = Obj_GetPlayerObject();
-        found = 0;
-        if (Vec_distance(&interactionPlayer->anim.worldPosX, &obj->anim.worldPosX) <
-                (f32)innerRadius &&
-            interactionState->runnerState == BABYCLOUDRUNNER_STATE_FREED &&
-            (obj->objectFlags & OBJECT_OBJFLAG_PARENT_SLACK) == 0) {
-            found = 1;
-        }
+        found = babyCloudRunner_canCapture(obj);
         if (found != 0) {
             obj->anim.resetHitboxFlags &= ~INTERACT_FLAG_PROMPT_SUPPRESSED;
         } else {
@@ -269,7 +285,7 @@ int babyCloudRunner_sequenceCallback(GameObject* obj, int unused, ObjSeqState* a
         animUpdate->flags &= ~BABYCLOUDRUNNER_SEQUENCE_HIT_VOLUME_FLAG;
         yaw = Obj_GetYawDeltaToObject(obj, player, 0);
         characterAimHeadAtTarget(obj, player, &state->eyeAnimState, BABYCLOUDRUNNER_HEAD_AIM_LIMIT, 0, 3);
-        obj->anim.rotX += (s16)yaw / 8;
+        obj->anim.rotX += yaw / 8;
         if (inRange != 0) {
             animUpdate->sequenceControlFlags |= OBJSEQ_CONTROL_SET_LATCH_A;
         } else {
@@ -280,7 +296,7 @@ int babyCloudRunner_sequenceCallback(GameObject* obj, int unused, ObjSeqState* a
         animUpdate->flags &= ~BABYCLOUDRUNNER_SEQUENCE_HIT_VOLUME_FLAG;
         yaw = Obj_GetYawDeltaToObject(obj, (GameObject*)getTrickyObject(), 0);
         characterAimHeadAtTarget(obj, getTrickyObject(), &state->eyeAnimState, BABYCLOUDRUNNER_HEAD_AIM_LIMIT, 0, 3);
-        obj->anim.rotX += (s16)yaw / 8;
+        obj->anim.rotX += yaw / 8;
         break;
     }
     return 0;
@@ -303,7 +319,7 @@ void babyCloudRunner_render(GameObject* obj, int renderArg2, int renderArg3, int
                             s8 visible) {
     s32 isVisible = visible;
     if (isVisible != 0) {
-        objRenderModelAndHitVolumes(obj, renderArg2, renderArg3, renderArg4, renderArg5, 1.0f);
+        babyCloudRunner_renderModel(obj, renderArg2, renderArg3, renderArg4, renderArg5);
     }
 }
 
@@ -315,7 +331,6 @@ void babyCloudRunner_update(GameObject* obj) {
     BabyCloudRunnerState* state;
     BabyCloudRunnerPlacement* placement;
     int found;
-    BabyCloudRunnerState* interactionState;
     GameObject* nearbyObject;
     int inRange;
     MoveLibTarget target;
@@ -356,7 +371,7 @@ void babyCloudRunner_update(GameObject* obj) {
             objFreeObjectType(obj, BABYCLOUDRUNNER_PRIMARY_OBJECT_GROUP);
             obj->anim.flags |= OBJANIM_FLAG_HIDDEN;
         } else {
-            obj->userData1 = obj->userData1 - 1;
+            obj->userData1 -= 1;
         }
     } else {
         obj->anim.resetHitboxFlags |= INTERACT_FLAG_DISABLED;
@@ -375,9 +390,7 @@ void babyCloudRunner_update(GameObject* obj) {
             if (state->runnerState == BABYCLOUDRUNNER_STATE_FOLLOW_CURVE ||
                 state->runnerState == BABYCLOUDRUNNER_STATE_CHASED) {
                 f32 speed = state->curveSpeed;
-                Obj_UpdateRomCurveFollowVelocity(obj, &state->curveWalker, speed, 10.0f * speed, 5.0f * speed, 1);
-                Obj_SmoothTurnAnglesTowardVelocity(obj, (Vec3f*)&obj->anim.velocityX, BABYCLOUDRUNNER_TURN_FRAMES, 10.0f, 0.2f);
-                objMove(obj, obj->anim.velocityX, obj->anim.velocityY, obj->anim.velocityZ);
+                babyCloudRunner_followCurve(obj, state, speed, 5.0f * speed, 0.2f);
                 if (state->runnerState == BABYCLOUDRUNNER_STATE_FOLLOW_CURVE) {
                     if (state->runnerIndex != -1 && mainGetBit(state->runnerIndex + GAMEBIT_CFRelated0B2A) != 0) {
                         state->runnerState = BABYCLOUDRUNNER_STATE_CHASED;
@@ -399,8 +412,8 @@ void babyCloudRunner_update(GameObject* obj) {
                             gBabyCloudRunnerPlayerFarDist) {
                             enemy_setTrackedObj(nearbyObject, obj);
                             if (obj->anim.currentMove != BABYCLOUDRUNNER_MOVE_SURFACE) {
-                                ObjAnim_SetCurrentMove(obj, BABYCLOUDRUNNER_MOVE_SURFACE,
-                                                       obj->anim.currentMoveProgress, 0);
+                                ObjAnim_SetCurrentMove(obj, BABYCLOUDRUNNER_MOVE_SURFACE, obj->anim.currentMoveProgress,
+                                                       0);
                             }
                             ObjAnim_AdvanceCurrentMove(obj, 0.01f, timeDelta, 0);
                         } else {
@@ -426,8 +439,7 @@ void babyCloudRunner_update(GameObject* obj) {
                     }
                     (*gGameUIInterface)->runAirMeter((int)state->countdownTimer);
                 }
-                if (inRange == 0 &&
-                    objGetNearestTypeTo(BABYCLOUDRUNNER_PRIMARY_OBJECT_GROUP, obj, &radius) != NULL) {
+                if (inRange == 0 && objGetNearestTypeTo(BABYCLOUDRUNNER_PRIMARY_OBJECT_GROUP, obj, &radius) != NULL) {
                     inRange = 1;
                 }
                 if (mainGetBit(state->runnerIndex + GAMEBIT_CFRelated0B2E) != 0) {
@@ -438,17 +450,7 @@ void babyCloudRunner_update(GameObject* obj) {
                 }
             } else {
                 obj->anim.resetHitboxFlags &= ~INTERACT_FLAG_DISABLED;
-                interactionState = obj->extra;
-                {
-                    GameObject* interactionPlayer = Obj_GetPlayerObject();
-                    found = 0;
-                    if (Vec_distance(&interactionPlayer->anim.worldPosX, &obj->anim.worldPosX) <
-                            (f32)innerRadius &&
-                        interactionState->runnerState == BABYCLOUDRUNNER_STATE_FREED &&
-                        (obj->objectFlags & OBJECT_OBJFLAG_PARENT_SLACK) == 0) {
-                        found = 1;
-                    }
-                }
+                found = babyCloudRunner_canCapture(obj);
                 if (found != 0) {
                     obj->anim.resetHitboxFlags &= ~INTERACT_FLAG_PROMPT_SUPPRESSED;
                 } else {
@@ -479,9 +481,9 @@ void babyCloudRunner_update(GameObject* obj) {
                     babyCloudRunner_turnTowardTarget(obj, Obj_GetPlayerObject(), state, 1);
                     if (ObjAnim_AdvanceCurrentMove(obj, state->animSpeed, timeDelta, 0) != 0) {
                         if (randomChanceOneIn(2) != 0) {
-                            ObjAnim_SetCurrentMove(obj, BABYCLOUDRUNNER_MOVE_IDLE_B, 0.0f, 0);
+                            babyCloudRunner_startMove(obj, BABYCLOUDRUNNER_MOVE_IDLE_B);
                         } else {
-                            ObjAnim_SetCurrentMove(obj, BABYCLOUDRUNNER_MOVE_IDLE_A, 0.0f, 0);
+                            babyCloudRunner_startMove(obj, BABYCLOUDRUNNER_MOVE_IDLE_A);
                         }
                     }
                 }
@@ -516,7 +518,7 @@ void babyCloudRunner_init(GameObject* obj, BabyCloudRunnerPlacement* placement) 
     if (mainGetBit(runnerGameBit) != 0) {
         ObjHits_DisableObject(obj);
         obj->anim.flags = (s16)(obj->anim.flags | OBJANIM_FLAG_HIDDEN);
-        state->captureFlags = state->captureFlags & ~BABYCLOUDRUNNER_CAPTURE_ACTIVE;
+        state->captureFlags &= ~BABYCLOUDRUNNER_CAPTURE_ACTIVE;
         Obj_RemoveFromUpdateList(obj);
         objFreeObjectType(obj, BABYCLOUDRUNNER_PRIMARY_OBJECT_GROUP);
     } else {

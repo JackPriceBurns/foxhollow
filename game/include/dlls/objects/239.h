@@ -67,12 +67,18 @@ typedef struct PushableState {
     u8 pad147;                     /* 0x147 */
 } PushableState;
 
+typedef int (*PushablePushCallback)(GameObject* obj, GameObject* target, int active, f32 pushX, f32 pushZ);
+typedef int (*PushableIsWithinCullDistanceCallback)(GameObject* obj, GameObject* other);
+typedef void (*PushableSetModelFlagCallback)(GameObject* obj, int modelNo);
+typedef int (*PushableIsRestoredCallback)(GameObject* obj);
+
+/* Complete runtime interface beginning at gPushableObjDescriptor's slot02. */
 typedef struct PushableInterface {
     OBJECT_INTERFACE_FIELDS;
-    int (*push)(GameObject* obj, GameObject* target, int active, f32 pushX, f32 pushZ);
-    int (*isWithinCullDistance)(GameObject* obj, GameObject* other);
-    void (*setModelFlag)(GameObject* obj, int modelNo);
-    int (*isRestored)(GameObject* obj);
+    PushablePushCallback push;
+    PushableIsWithinCullDistanceCallback isWithinCullDistance;
+    PushableSetModelFlagCallback setModelFlag;
+    PushableIsRestoredCallback isRestored;
 } PushableInterface;
 
 OBJECT_DESCRIPTOR_TYPE(PushableDescriptor, PushableInterface);
@@ -147,6 +153,12 @@ STATIC_ASSERT(offsetof(PushableState, savePosDelay) == 0x145);
 STATIC_ASSERT(offsetof(PushableState, savePosEnabled) == 0x146);
 STATIC_ASSERT(offsetof(PushableState, pad147) == 0x147);
 STATIC_ASSERT(sizeof(PushableState) == 0x148);
+
+STATIC_ASSERT(offsetof(PushableInterface, push) == 0x20);
+STATIC_ASSERT(offsetof(PushableInterface, isWithinCullDistance) == 0x24);
+STATIC_ASSERT(offsetof(PushableInterface, setModelFlag) == 0x28);
+STATIC_ASSERT(offsetof(PushableInterface, isRestored) == 0x2C);
+STATIC_ASSERT(sizeof(PushableInterface) == 0x30);
 
 STATIC_ASSERT(offsetof(PushableObjectDef, base) == 0x0);
 STATIC_ASSERT(offsetof(PushableObjectDef, gameBit) == 0x18);

@@ -14,7 +14,7 @@
  *
  * cMenuSetItems() rebuilds the visible list every frame: for each entry whose
  * ownedGameBit is currently set (mainGetBit != 0) and whose usedGameBit is
- * clear, it appends the entry to the CMenuHud arrays and loads iconTextureId.
+ * clear, it appends the entry to the C-menu runtime arrays and loads iconTextureId.
  * The on-screen item set therefore mirrors live save state - picking an item
  * up sets its ownedGameBit; using/consuming it sets usedGameBit.
  *
@@ -27,7 +27,7 @@ typedef struct CMenuItemDef {
     s16 usedGameBit;    /* +0x2  consumed/used gate; entry hidden while set (-1 = none) */
     s16 activeGameBit;  /* +0x4  "currently in use" gate (-1 = none) */
     s16 iconTextureId;  /* +0x6  HUD icon texture id (drives the on-screen art) */
-    s16 unk8;           /* +0x8  -1 in every shipped entry */
+    s16 unk8;           /* +0x8  same as iconTextureId for gCMenuTrickyAbilities, else -1 */
     s16 auxiliaryValue; /* +0xA  per-entry value, purpose TBD */
     s16 nameTextId;     /* +0xC  gametext id for the "<verb> <noun>" label */
     u8 auxiliaryByte;   /* +0xE  0xff in every shipped entry */
@@ -37,8 +37,7 @@ typedef struct CMenuItemDef {
 typedef struct CMenuSection {
     CMenuItemDef* items; /* +0x0  item table, terminated by an ownedGameBit == -1 entry */
     s16 cursor;          /* +0x4  remembered selection index for this section */
-    s16 unk6;
-    int flags; /* +0x8 */
+    int flags;           /* +0x8 */
     int unkC;
 } CMenuSection; /* sizeof 0x10 */
 
@@ -86,34 +85,37 @@ typedef struct CMenuSection {
  */
 
 /*
- * Tricky abilities (gCMenuTrickyAbilities, the useTricky == 1 section).
+ * Tricky sidekick command flags (gCMenuTrickyAbilities, the useTricky == 1 section).
  *
  * Unlike collectables, the tricky table is NOT gated by GameBits: ownedGameBit
- * is instead a single ABILITY BIT tested against gTrickyHudActionMask (shown)
+ * is instead a single command flag tested against gTrickyHudActionMask (shown)
  * and gTrickyHudItemMask (usable). Both masks are recomputed every frame by
  * drawTrickyHudOverlay() from the Tricky object's vtable (+0x20 = action mask,
  * +0x24 = usable mask); with no Tricky companion both are forced to 0.
  *
- *  bit    text   ability        icon     notes
+ *  bit    text   command        icon     notes
  *  ----   ----   -------        ----     -----
  *  0x01   0x3f7  Call Tricky    0xc81    whistle; Tricky comes to you
- *  0x20   0x3f8  Throw Ball     0xc84    ball bought from the shop
+ *  0x20   0x3f8  Play Ball      0xc84    ball bought from the shop
  *  0x02   0x3f9  Find Secret    0xc82    Tricky digs up buried items
  *  0x10   0x3fa  Use Flame      0xc83    fire breath (burns MoonSeeds, etc.)
  *  0x08   0x3fc  Tricky Stay!   0xc85    hold position (pressure plates)
  */
 
 /*
- * Tricky ability bits: Tricky_getAvailableCommands()'s return value and
- * gTrickyHudActionMask/gTrickyHudItemMask (cmenu.c). Matches the "bit" column
- * of gCMenuTrickyAbilities above.
+ * Tricky sidekick command flags: Tricky_getAvailableCommands()'s return value and
+ * gTrickyHudActionMask/gTrickyHudItemMask (cmenu.c). Most values match the
+ * "bit" column of gCMenuTrickyAbilities above. DISTRACT is the prompt-only
+ * Baddie Alert sidekick slot: it can light Tricky's "bad guy" prompt but has no
+ * normal C-menu row.
  */
-enum TrickyAbilityBit {
-    TRICKY_ABILITY_CALL = 0x01,        /* Call Tricky - whistle, come to player */
-    TRICKY_ABILITY_FIND_SECRET = 0x02, /* dig up buried items */
-    TRICKY_ABILITY_STAY = 0x08,        /* hold position (pressure plates) */
-    TRICKY_ABILITY_FLAME = 0x10,       /* fire breath */
-    TRICKY_ABILITY_THROW_BALL = 0x20,  /* fetch ball bought from the shop */
+enum TrickyCommandFlag {
+    TRICKY_COMMAND_FLAG_CALL = 0x01,        /* Call Tricky - whistle, come to player */
+    TRICKY_COMMAND_FLAG_FIND_SECRET = 0x02, /* dig up buried items */
+    TRICKY_COMMAND_FLAG_DISTRACT = 0x04,    /* prompt-only Baddie Alert target */
+    TRICKY_COMMAND_FLAG_STAY = 0x08,        /* hold position (pressure plates) */
+    TRICKY_COMMAND_FLAG_FLAME = 0x10,       /* fire breath */
+    TRICKY_COMMAND_FLAG_PLAY_BALL = 0x20,   /* sidekick Play command / ball bought from the shop */
 };
 
 /*

@@ -1,3 +1,5 @@
+#include "dlls/objects/643_DR_BarrelGr.h"
+
 /*
  * DR_BarrelGr (DLL 643) - a barrel-grabber: a magnet/tractor device
  * that pulls a nearby gunpowder barrel to itself and carries it along a
@@ -24,7 +26,6 @@
 #include "main/dll/rom_curve_interface.h"
 #include "main/dll/dll_0282_barrelgener.h"
 #include "dlls/objects/344.h"
-#include "main/dll/DR/dll_0283_drbarrelgr.h"
 #include "main/audio/sfx_trigger_ids.h"
 #include "main/objfx.h"
 #include "main/object_render.h"
@@ -63,42 +64,41 @@ void DR_BarrelGr_free(GameObject* obj) {
 }
 
 void DR_BarrelGr_render(GameObject* obj, int p2, int p3, int p4, int p5) {
-    f32* vp2;
-    f32* vp1;
-    f32* vp;
+    f32* pathPointZ;
+    f32* pathPointY;
+    f32* pathPointCoords;
     DrbarrelgrState* state = obj->extra;
     GameObject* objRef;
     GameObject* nearest;
     int match;
     int i;
     f32 dval;
-    f32 pathPoint[3];
-    DrBarrelGrRenderParams params;
+    PartFxSpawnParams params;
 
     objRenderModelAndHitVolumes(obj, p2, p3, p4, p5, 1.0f);
     ObjPath_GetPointWorldPosition(obj, 0, &state->grabX, &state->grabY, &state->grabZ, 0);
-    params.a = 0;
-    params.c = 0;
-    params.b = 0x4000;
+    params.rotX = 0;
+    params.rotZ = 0;
+    params.rotY = 0x4000;
     i = 0;
-    vp2 = &pathPoint[2];
-    vp1 = &pathPoint[1];
-    vp = &pathPoint[0];
+    pathPointZ = &params.position[2];
+    pathPointY = &params.position[1];
+    pathPointCoords = &params.position[0];
     dval = 0.0f;
     for (; i < 4; i++) {
-        ObjPath_GetPointWorldPosition(obj, i + 1, vp, vp1, vp2, 0);
-        PSVECSubtract((Vec*)vp, (const Vec*)&obj->anim.localPosX, (Vec*)vp);
-        params.d = dval;
+        ObjPath_GetPointWorldPosition(obj, i + 1, pathPointCoords, pathPointY, pathPointZ, 0);
+        PSVECSubtract((Vec*)pathPointCoords, (const Vec*)&obj->anim.localPosX, (Vec*)pathPointCoords);
+        params.scale = dval;
         objfx_spawnLightPulse(obj, 0.3f, 3, 0, 0, 0.15f, &params);
     }
     objRef = state->heldBarrel;
-    if ((u32)objRef != 0) {
+    if (objRef != NULL) {
         nearest = objGetNearestTypeTo(GUNPOWDER_BARREL_OBJECT_GROUP, obj, NULL);
         match = 0;
         if (nearest != NULL && objRef == nearest) {
             match = 1;
         }
-        if (match && *(int*)state != 4) {
+        if (match && state->mode != DRBARRELGR_MODE_GRAB) {
             state->heldBarrel->anim.localPosX = state->grabX;
             state->heldBarrel->anim.localPosY = state->grabY;
             state->heldBarrel->anim.localPosZ = state->grabZ;
@@ -125,9 +125,9 @@ void DR_BarrelGr_update(GameObject* obj) {
     {
         GameObject* held = state->heldBarrel;
         if (held != NULL) {
-            nearest = (GameObject*)objGetNearestTypeTo(GUNPOWDER_BARREL_OBJECT_GROUP, obj, NULL);
+            nearest = objGetNearestTypeTo(GUNPOWDER_BARREL_OBJECT_GROUP, obj, NULL);
             match = 0;
-            if ((u32)nearest != 0 && held == (GameObject*)nearest) {
+            if (nearest != NULL && held == nearest) {
                 match = 1;
             }
             if (match == 0 || (flags->bit80 != 0 && gunpowderBarrel_isHeld(state->heldBarrel) == 0)) {
@@ -152,17 +152,17 @@ void DR_BarrelGr_update(GameObject* obj) {
     switch (state->mode) {
     case DRBARRELGR_MODE_SCAN:
         if (state->heldBarrel == NULL) {
-            nearest = (GameObject*)objGetNearestTypeTo(GUNPOWDER_BARREL_OBJECT_GROUP, obj, NULL);
-            if ((u32)nearest != 0 && Vec_xzDistance(&obj->anim.worldPosX, &nearest->anim.worldPosX) < 20.0f &&
+            nearest = objGetNearestTypeTo(GUNPOWDER_BARREL_OBJECT_GROUP, obj, NULL);
+            if (nearest != NULL && Vec_xzDistance(&obj->anim.worldPosX, &nearest->anim.worldPosX) < 20.0f &&
                 nearest->anim.localPosY < obj->anim.localPosY) {
                 traceTarget[0] = nearest->anim.localPosX;
                 traceTarget[1] = 10.0f + nearest->anim.localPosY;
                 traceTarget[2] = nearest->anim.localPosZ;
                 if (voxmaps_traceWorldLine((void*)&obj->anim.localPosX, traceTarget) != 0 &&
-                    gunpowderBarrel_canBeGrabbed((GameObject*)nearest) != 0) {
+                    gunpowderBarrel_canBeGrabbed(nearest) != 0) {
                     Sfx_PlayFromObject(obj, SFXTRIG_jbike_snowspray);
                     newMode = DRBARRELGR_MODE_GRAB;
-                    state->heldBarrel = (GameObject*)nearest;
+                    state->heldBarrel = nearest;
                 }
                 break;
             }

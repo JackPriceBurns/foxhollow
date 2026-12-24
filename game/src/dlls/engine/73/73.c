@@ -3,7 +3,7 @@
  */
 #include "main/dll/dll_0049_cameramodecombat.h"
 
-#include "dolphin/math.h"
+#include "MSL_C/PPCEABI/bare/H/math_api.h"
 #include "dolphin/mtx/vec.h"
 #include "dolphin/pad.h"
 #include "main/camera.h"
@@ -23,6 +23,18 @@ enum CameraModeCombatRomDefNo {
     CAMERA_MODE_COMBAT_DIM_BOSS_ROM_DEF_NO = 0x200,
 };
 
+enum CameraModeCombatConstants {
+    CAMERA_MODE_COMBAT_EXIT_BLEND_FRAMES = 0x1E,
+    CAMERA_MODE_COMBAT_LETTERBOX_TARGET_OFFSET = 0x30
+};
+
+#define CAMERA_MODE_COMBAT_HIT_VOLUME_BLEND_STEP  0.02f
+#define CAMERA_MODE_COMBAT_TARGET_HEIGHT          20.0f
+#define CAMERA_MODE_COMBAT_DIM_BOSS_HEIGHT_BONUS  20.0f
+#define CAMERA_MODE_COMBAT_TARGET_LEAD_SCALE      0.35f
+#define CAMERA_MODE_COMBAT_LOOK_TARGET_Y_OFFSET   5.0f
+#define CAMERA_MODE_COMBAT_DEFAULT_FOLLOW_DISTANCE 200.0f
+
 s32 gCameraModeCombatPreviousYawDelta;
 CameraModeCombatState* gCameraModeCombatState;
 
@@ -35,8 +47,8 @@ void CameraModeCombat_evaluateTargetPosition(CameraObject* camera, f32* outX, f3
     f32 lim;
     f32 t;
 
-    target = (GameObject*)camera->targetObj;
-    focus = (GameObject*)camera->anim.targetObj;
+    target = (GameObject*)camera->overrideTarget;
+    focus = (GameObject*)camera->focusObject;
     hitVolumes = target->anim.hitVolumeTransforms;
     if ((u32)target->hitVolumeIndex != (prevIdx = (state = gCameraModeCombatState)->hitVolumeBlendTargetIndex)) {
         state->hitVolumeBlendStartIndex = prevIdx;
@@ -45,7 +57,7 @@ void CameraModeCombat_evaluateTargetPosition(CameraObject* camera, f32* outX, f3
     t = gCameraModeCombatState->hitVolumeBlendWeight;
     lim = 0.0f;
     if (t > lim) {
-        gCameraModeCombatState->hitVolumeBlendWeight = t - 0.02f * timeDelta;
+        gCameraModeCombatState->hitVolumeBlendWeight = t - CAMERA_MODE_COMBAT_HIT_VOLUME_BLEND_STEP * timeDelta;
         t = gCameraModeCombatState->hitVolumeBlendWeight;
         if (gCameraModeCombatState->hitVolumeBlendWeight < lim) {
             gCameraModeCombatState->hitVolumeBlendWeight = lim;
@@ -81,7 +93,7 @@ void CameraModeCombat_copyToCurrent(void) {
 }
 
 void CameraModeCombat_free(CameraObject* camera) {
-    if (camera->targetObj != NULL) {
+    if (camera->overrideTarget != NULL) {
         (*gCameraInterface)->setTarget(0);
     }
     mm_free(gCameraModeCombatState);
@@ -90,7 +102,7 @@ void CameraModeCombat_free(CameraObject* camera) {
     camera->smoothingFlags.b0 = 0;
 }
 
-static void CameraModeCombat_traceMove(f32* prevPos, CameraObject* camera, CamcontrolTraceWork* traceWork) {
+static void CameraModeCombat_traceMove(f32* prevPos, CameraObject* camera, TrackHitResults* traceWork) {
     camcontrol_traceMove(prevPos, &camera->anim.worldPosX, &camera->anim.worldPosX, traceWork, 3, 1, 1, 4.0f);
 }
 
@@ -102,7 +114,7 @@ void CameraModeCombat_update(CameraObject* camera) {
     f32 dx;
     f32 dz;
     Vec desiredPosition;
-    CamcontrolTraceWork traceWork;
+    TrackHitResults traceWork;
     Camera* currentView = Camera_GetCurrent();
     GameObject* target;
     ObjHitVolumeRuntimeTransform* hitVolumes;
@@ -128,64 +140,72 @@ void CameraModeCombat_update(CameraObject* camera) {
     s16 classId;
 
     if (gCameraModeCombatState->invalidTarget != 0) {
-        if (camera->targetObj != NULL) {
-            if (((GameObject*)camera->targetObj)->anim.resetHitboxFlags & 0x40) {
+        if (camera->overrideTarget != NULL) {
+            if (((GameObject*)camera->overrideTarget)->anim.resetHitboxFlags & 0x40) {
                 return;
             }
-            if (camera->targetFlags & 2) {
+            if (camera->targetFlags & CAMCONTROL_CAMERA_TARGET_FLAG_FORCE_COMBAT) {
                 return;
             }
             (*gCameraInterface)->setTarget(0);
         }
-        (*gCameraInterface)->setMode(CAMCONTROL_ACTION_DEFAULT, 0, 1, 0, NULL, 0x1e, 0xff);
+        (*gCameraInterface)
+            ->setMode(CAMCONTROL_ACTION_DEFAULT, 0, 1, 0, NULL, CAMERA_MODE_COMBAT_EXIT_BLEND_FRAMES,
+                      CAMCONTROL_QUEUE_SENTINEL);
     } else {
-        focus = (GameObject*)camera->anim.targetObj;
-        if (focus->anim.classId == 1 && playerCanUseCombatTargeting(focus) == 0) {
-            if (camera->targetObj != NULL) {
-                if (((GameObject*)camera->targetObj)->anim.resetHitboxFlags & 0x40) {
+        focus = (GameObject*)camera->focusObject;
+        if (focus->anim.classId == OBJECT_CLASS_PLAYER && playerCanUseCombatTargeting(focus) == 0) {
+            if (camera->overrideTarget != NULL) {
+                if (((GameObject*)camera->overrideTarget)->anim.resetHitboxFlags & 0x40) {
                     return;
                 }
-                if (camera->targetFlags & 2) {
+                if (camera->targetFlags & CAMCONTROL_CAMERA_TARGET_FLAG_FORCE_COMBAT) {
                     return;
                 }
                 (*gCameraInterface)->setTarget(0);
             }
-            (*gCameraInterface)->setMode(CAMCONTROL_ACTION_DEFAULT, 0, 1, 0, NULL, 0x1e, 0xff);
+            (*gCameraInterface)
+                ->setMode(CAMCONTROL_ACTION_DEFAULT, 0, 1, 0, NULL, CAMERA_MODE_COMBAT_EXIT_BLEND_FRAMES,
+                          CAMCONTROL_QUEUE_SENTINEL);
         } else {
-            target = (GameObject*)camera->targetObj;
+            target = (GameObject*)camera->overrideTarget;
             if (target == NULL || (target->objectFlags & OBJECT_OBJFLAG_FREED) ||
                 (target->anim.resetHitboxFlags & 0x28)) {
                 if (target != NULL) {
                     if (target->anim.resetHitboxFlags & 0x40) {
                         return;
                     }
-                    if (camera->targetFlags & 2) {
+                    if (camera->targetFlags & CAMCONTROL_CAMERA_TARGET_FLAG_FORCE_COMBAT) {
                         return;
                     }
                     (*gCameraInterface)->setTarget(0);
                 }
-                (*gCameraInterface)->setMode(CAMCONTROL_ACTION_DEFAULT, 0, 1, 0, NULL, 0x1e, 0xff);
+                (*gCameraInterface)
+                    ->setMode(CAMCONTROL_ACTION_DEFAULT, 0, 1, 0, NULL, CAMERA_MODE_COMBAT_EXIT_BLEND_FRAMES,
+                              CAMCONTROL_QUEUE_SENTINEL);
             } else {
                 hitVolumes = target->anim.hitVolumeTransforms;
                 if (hitVolumes != NULL) {
                     range = (f32)(s32)((u32)target->anim.modelInstance->hitVolumes[0].bounds[1] << 2);
                     if (((u16)getButtonsJustPressed(0) & PAD_BUTTON_B) && playerIsNotAttacking(focus) != 0) {
-                        if (camera->targetObj != NULL) {
-                            if (((GameObject*)camera->targetObj)->anim.resetHitboxFlags & 0x40) {
+                        if (camera->overrideTarget != NULL) {
+                            if (((GameObject*)camera->overrideTarget)->anim.resetHitboxFlags & 0x40) {
                                 return;
                             }
-                            if (camera->targetFlags & 2) {
+                            if (camera->targetFlags & CAMCONTROL_CAMERA_TARGET_FLAG_FORCE_COMBAT) {
                                 return;
                             }
                             (*gCameraInterface)->setTarget(0);
                         }
-                        (*gCameraInterface)->setMode(CAMCONTROL_ACTION_DEFAULT, 0, 1, 0, NULL, 0x1e, 0xff);
+                        (*gCameraInterface)
+                            ->setMode(CAMCONTROL_ACTION_DEFAULT, 0, 1, 0, NULL, CAMERA_MODE_COMBAT_EXIT_BLEND_FRAMES,
+                                      CAMCONTROL_QUEUE_SENTINEL);
                     } else {
-                        ty = 20.0f + focus->anim.worldPosY;
+                        ty = CAMERA_MODE_COMBAT_TARGET_HEIGHT + focus->anim.worldPosY;
                         classId = target->anim.classId;
                         if (classId == 0x1c || classId == 0x6d || classId == 0x2a) {
                             if (target->anim.romDefNo == CAMERA_MODE_COMBAT_DIM_BOSS_ROM_DEF_NO) {
-                                ty += 20.0f;
+                                ty += CAMERA_MODE_COMBAT_DIM_BOSS_HEIGHT_BONUS;
                             }
                             if (target->anim.modelInstance->hitVolumeCount > 1) {
                                 CameraModeCombat_evaluateTargetPosition(camera, &dx, &dy, &dz, &ty);
@@ -195,7 +215,7 @@ void CameraModeCombat_update(CameraObject* camera) {
                                 dz = hitVolumes[target->hitVolumeIndex].centerZ - focus->anim.worldPosZ;
                             }
                         } else {
-                            ty = 20.0f + focus->anim.worldPosY;
+                            ty = CAMERA_MODE_COMBAT_TARGET_HEIGHT + focus->anim.worldPosY;
                             dx = hitVolumes[target->hitVolumeIndex].centerX - focus->anim.worldPosX;
                             dy = hitVolumes[target->hitVolumeIndex].centerY - ty;
                             dz = hitVolumes[target->hitVolumeIndex].centerZ - focus->anim.worldPosZ;
@@ -203,32 +223,34 @@ void CameraModeCombat_update(CameraObject* camera) {
                         fa = dx * dx;
                         fb = dz * dz;
                         dist = sqrtf(fa + fb);
-                        camera->letterboxTargetOffset = 0x30;
+                        camera->letterboxTargetOffset = CAMERA_MODE_COMBAT_LETTERBOX_TARGET_OFFSET;
                         camera->letterboxStep = 1;
                         if (dist > range) {
-                            if (camera->targetObj != NULL) {
-                                if (((GameObject*)camera->targetObj)->anim.resetHitboxFlags & 0x40) {
+                            if (camera->overrideTarget != NULL) {
+                                if (((GameObject*)camera->overrideTarget)->anim.resetHitboxFlags & 0x40) {
                                     return;
                                 }
-                                if (camera->targetFlags & 2) {
+                                if (camera->targetFlags & CAMCONTROL_CAMERA_TARGET_FLAG_FORCE_COMBAT) {
                                     return;
                                 }
                                 (*gCameraInterface)->setTarget(0);
                             }
-                            (*gCameraInterface)->setMode(CAMCONTROL_ACTION_DEFAULT, 0, 1, 0, NULL, 0x1e, 0xff);
+                            (*gCameraInterface)
+                                ->setMode(CAMCONTROL_ACTION_DEFAULT, 0, 1, 0, NULL,
+                                          CAMERA_MODE_COMBAT_EXIT_BLEND_FRAMES, CAMCONTROL_QUEUE_SENTINEL);
                         } else {
                             cameraGetPrevPos2(focus, &prevPos[0], &prevPos[1], &prevPos[2]);
-                            px = 0.35f * dx + focus->anim.worldPosX;
-                            py = 5.0f + ty;
-                            pz = 0.35f * dz + focus->anim.worldPosZ;
+                            px = CAMERA_MODE_COMBAT_TARGET_LEAD_SCALE * dx + focus->anim.worldPosX;
+                            py = CAMERA_MODE_COMBAT_LOOK_TARGET_Y_OFFSET + ty;
+                            pz = CAMERA_MODE_COMBAT_TARGET_LEAD_SCALE * dz + focus->anim.worldPosZ;
                             ang = getAngle(dx, dz);
                             binAngleDelta = (ang & 0xffff) + 0x8000;
                             diff = (int)camera->anim.rotX - ((0x8000 - binAngleDelta) & 0xffff);
                             if (diff > 0x8000) {
-                                diff = diff - 0xffff;
+                                diff -= 0xffff;
                             }
                             if (diff < -0x8000) {
-                                diff = diff + 0xffff;
+                                diff += 0xffff;
                             }
                             if (diff > 9000) {
                                 step = interpolate((f32)(s32)(diff - 9000), 1.0f / 12.0f, timeDelta);
@@ -266,11 +288,11 @@ void CameraModeCombat_update(CameraObject* camera) {
                             step = (f32)(s32)(9000 - diff);
                             zoom = step / 9000.0f;
                             step = interpolate(35.0f - gCameraModeCombatState->heightOffset, 0.04f, timeDelta);
-                            gCameraModeCombatState->heightOffset = gCameraModeCombatState->heightOffset + step;
+                            gCameraModeCombatState->heightOffset += step;
                             fb = 1.0f - zoom;
                             fb = 0.8f + fb;
                             step = interpolate(fb / 1.8f - gCameraModeCombatState->zoomOffset, 0.1f, timeDelta);
-                            gCameraModeCombatState->zoomOffset = gCameraModeCombatState->zoomOffset + step;
+                            gCameraModeCombatState->zoomOffset += step;
                             sinAngle = mathSinf((3.1415927f * (f32)(s32)camera->anim.rotX) / 32768.0f);
                             cosAngle = mathCosf((3.1415927f * (f32)(s32)camera->anim.rotX) / 32768.0f);
                             t = gCameraModeCombatState->followDistance * sinAngle;
@@ -279,10 +301,10 @@ void CameraModeCombat_update(CameraObject* camera) {
                             desiredPosition.z = pz - t;
                             dy *= 0.6f;
                             dy = ty - dy;
-                            dy = dy + gCameraModeCombatState->heightOffset;
+                            dy += gCameraModeCombatState->heightOffset;
                             step = interpolate(camera->anim.worldPosY - dy, 0.05f, timeDelta);
                             desiredPosition.y = camera->anim.worldPosY - step;
-                            PSVECSubtract(&desiredPosition, (Vec*)&camera->anim.worldPosX, &movement);
+                            PSVECSubtract(&desiredPosition, &camera->anim.worldPos, &movement);
                             mag = PSVECMag(&movement);
                             if (mag > 0.0f) {
                                 PSVECNormalize(&movement, &movement);
@@ -302,7 +324,7 @@ void CameraModeCombat_update(CameraObject* camera) {
                                 }
                             }
                             PSVECScale(&movement, &movement, (mag < 0.0f) ? 0.0f : ((mag > 20.0f) ? 20.0f : mag));
-                            PSVECAdd((Vec*)&camera->anim.worldPosX, &movement, (Vec*)&camera->anim.worldPosX);
+                            PSVECAdd(&camera->anim.worldPos, &movement, &camera->anim.worldPos);
                             CameraModeCombat_traceMove(prevPos, camera, &traceWork);
                             t = 0.1f * dz + focus->anim.worldPosZ;
                             fb = currentView->x - (0.1f * dx + focus->anim.worldPosX);
@@ -312,10 +334,10 @@ void CameraModeCombat_update(CameraObject* camera) {
                             ang = getAngle(dy, t) & 0xffff;
                             binAngleDelta = ang - ((int)camera->anim.rotY & 0xffffU);
                             if ((int)binAngleDelta > 0x8000) {
-                                binAngleDelta = binAngleDelta - 0xffff;
+                                binAngleDelta -= 0xffff;
                             }
                             if ((int)binAngleDelta < -0x8000) {
-                                binAngleDelta = binAngleDelta + 0xffff;
+                                binAngleDelta += 0xffff;
                             }
                             step = interpolate((f32)(s32)binAngleDelta, 0.125f, timeDelta);
                             camera->anim.rotY = (s16)((f32)(s32)camera->anim.rotY + step);
@@ -326,15 +348,15 @@ void CameraModeCombat_update(CameraObject* camera) {
                             if (fa > 150.0f) {
                                 fa = 150.0f;
                             }
-                            fa = fa - gCameraModeCombatState->followDistance;
+                            fa -= gCameraModeCombatState->followDistance;
                             step = powfBitEstimate(0.04f, timeDelta);
-                            fa = fa * step;
+                            fa *= step;
                             if (fa > 5.0f * timeDelta) {
                                 fa = 5.0f * timeDelta;
                             } else if (fa < -5.0f * timeDelta) {
                                 fa = -5.0f * timeDelta;
                             }
-                            gCameraModeCombatState->followDistance = gCameraModeCombatState->followDistance + fa;
+                            gCameraModeCombatState->followDistance += fa;
                             turnOnBlurFilter(target->anim.worldPosX, target->anim.worldPosY, target->anim.worldPosZ, 1,
                                              0);
                             if (camera->blendProgress == 0.0f) {
@@ -359,8 +381,8 @@ void CameraModeCombat_init(CameraObject* camera, u32 unused, GameObject** target
     GameObject* target;
     GameObject* focus;
 
-    camera->targetObj = *targetPtr;
-    focus = (GameObject*)camera->anim.targetObj;
+    camera->overrideTarget = *targetPtr;
+    focus = (GameObject*)camera->focusObject;
     if (gCameraModeCombatState == NULL) {
         gCameraModeCombatState = (CameraModeCombatState*)mmAlloc(sizeof(CameraModeCombatState), 0xf, 0);
     }
@@ -372,10 +394,10 @@ void CameraModeCombat_init(CameraObject* camera, u32 unused, GameObject** target
     gCameraModeCombatState->hitVolumeBlendStartIndex = 1;
     gCameraModeCombatState->hitVolumeBlendTargetIndex = 1;
     gCameraModeCombatState->hitVolumeBlendWeight = dx;
-    if (focus->anim.classId != 1) {
+    if (focus->anim.classId != OBJECT_CLASS_PLAYER) {
         gCameraModeCombatState->invalidTarget = 1;
     } else {
-        target = (GameObject*)camera->targetObj;
+        target = (GameObject*)camera->overrideTarget;
         if (target == NULL) {
             gCameraModeCombatState->invalidTarget = 1;
         } else {
@@ -390,7 +412,7 @@ void CameraModeCombat_init(CameraObject* camera, u32 unused, GameObject** target
             if (target->anim.classId != 0x6d) {
                 gCameraModeCombatState->followDistance = sqrtf(dx * dx + dz * dz);
             } else {
-                gCameraModeCombatState->followDistance = 200.0f;
+                gCameraModeCombatState->followDistance = CAMERA_MODE_COMBAT_DEFAULT_FOLLOW_DISTANCE;
             }
             gCameraModeCombatState->unk10 = 0;
         }

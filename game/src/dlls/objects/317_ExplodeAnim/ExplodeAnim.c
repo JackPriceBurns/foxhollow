@@ -6,6 +6,8 @@
 #include "main/objtype.h"
 #include "main/vecmath.h"
 
+#define EXPLODE_ANIMATOR_PARTFX_SPAWN_FLAGS 2
+
 int ExplodeAnimator_getExtraSize(void) {
     return sizeof(ExplodeAnimatorState);
 }
@@ -54,8 +56,8 @@ void ExplodeAnimator_update(GameObject* obj) {
                                           ObjAnim_ReadPlacementS16(&obj->anim, &placement->posZMax));
 
         (*gPartfxInterface)
-            ->spawnObject(obj, ObjAnim_ReadPlacementS16(&obj->anim, &placement->effectId), &spawnParams, 2, -1,
-                          velocity);
+            ->spawnEffect(obj, ObjAnim_ReadPlacementS16(&obj->anim, &placement->effectId), &spawnParams,
+                          EXPLODE_ANIMATOR_PARTFX_SPAWN_FLAGS, -1, velocity);
     }
 }
 

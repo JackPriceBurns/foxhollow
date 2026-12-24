@@ -6,6 +6,7 @@
  * childObjs[0] and reads that child's "player caught" flag to react; the
  * SharpClaw disguise fools the beam.
  */
+#include "dlls/objects/201_Baddie.h"
 #include "dlls/objects/237.h"
 #include "main/camera_interface.h"
 #include "main/dll/dll_0049_cameramodecombat.h"
@@ -16,8 +17,6 @@
 #include "main/object_render.h"
 #include "main/track_bbox.h"
 #include "main/track_dolphin.h"
-#include "main/dll/baddie_placement.h"
-#include "main/dll/baddie_setmove.h"
 #include "main/dll/boneparticleeffect_interface.h"
 #include "main/objtype.h"
 #include "main/obj_link.h"
@@ -28,13 +27,12 @@
 #include "main/mm.h"
 #include "main/objseq.h"
 #include "main/dll/rom_curve_interface.h"
-#include "main/dll/dll_00C9_enemy.h"
 #include "main/audio/sfx.h"
 #include "main/audio/sfx_trigger_ids.h"
 #include "game/objects/object_setup.h"
 #include "main/objhits.h"
 #include "main/dll_000A_expgfx.h"
-#include "main/dll/path_control_interface.h"
+#include "main/dll/obj_collision.h"
 #include "main/mapEventTypes.h"
 #include "main/resource.h"
 #include "main/vecmath.h"
@@ -45,7 +43,7 @@
 #include "main/frame_timing.h"
 #include "main/model_engine.h"
 #include "main/model_light.h"
-#include "dolphin/math.h"
+#include "MSL_C/PPCEABI/bare/H/math_api.h"
 #include "dolphin/mtx.h"
 #include "main/dll/hagabon_mk2.h"
 #include "main/dll/duster_wb.h"
@@ -63,10 +61,9 @@
 #include "main/dll/seqobj11d_baddie.h"
 #include "main/dll/magicPlant.h"
 #include "main/dll/seqObj11D.h"
-#include "main/dll/dll_00C4_tricky.h"
+#include "dlls/objects/196_Tricky.h"
 #include "main/dll/fall_ladders.h"
 #include "main/gameloop_gamebit.h"
-#include "main/dll/dll_80136a40.h"
 #include "main/obj_path.h"
 #include "main/dll/player.h"
 #include "dolphin/mtx/vec.h"
@@ -74,92 +71,61 @@
 #include "main/dll/baddie_frozen.h"
 #include "main/dll/player_state.h"
 
-u8 lbl_8031DBD8[12] = {0};
-u8 lbl_8031DBE4[12] = {0};
+f32 gBaddieTerrainCollisionPoint[3] = {0.0f, 0.0f, 0.0f};
+f32 gBaddieLocalCollisionPoint[3] = {0.0f, 0.0f, 0.0f};
 
 int lbl_803DBC58[2] = {2, 3};
-f32 lbl_803DBC60 = 20.0f;
-f32 lbl_803DBC64 = 20.0f;
-f32 lbl_803DBC68 = 2.3509887e-38f;
+f32 gBaddieTerrainCollisionRadius = 20.0f;
+f32 gBaddieLocalCollisionRadius = 20.0f;
+typedef struct BaddieTerrainCollisionSetup {
+    s8 queryType;
+    u8 unknown01[3];
+} BaddieTerrainCollisionSetup;
 
-typedef struct
-{
-    f32 dx, dy, dz;
-    u8 pad0[2];
-    s16 dAngle;
-    u8 pad1[3];
-    s8 events[8];
-    s8 eventCount;
-} TrickyMoveResult;
+STATIC_ASSERT(sizeof(BaddieTerrainCollisionSetup) == 4);
 
-typedef struct
-{
-    s16 rot[3];
-    f32 scale;
-    Vec pos;
-} FrozenFxParams;
+BaddieTerrainCollisionSetup gBaddieTerrainCollisionSetup = {1, {0}};
 
-typedef struct BaddieInstantiateWeaponPlacement
-{
-    u8 pad0[0x4 - 0x0];
-    u8 unk4;
-    u8 unk5;
-    u8 unk6;
-    u8 unk7;
-    f32 unk8;
-    f32 unkC;
-    f32 unk10;
-    u8 pad14[0x18 - 0x14];
-} BaddieInstantiateWeaponPlacement;
+const struct BaddieSightQuadrantBits gBaddieSightQuadrantBitsInit = {{0x10000, 0x20000, 0x40000, 0x80000}};
+const StaffCollisionColorArgs gBaddieFrozenFxColors = {0x08, 0xFF, 0xFF, 0x78};
 
-struct VisBits16
-{
-    u32 w[4];
-};
-
-STATIC_ASSERT(sizeof(struct VisBits16) == 0x10);
-
-const struct VisBits16 gTrickyVisibilityBitsInit = {{0x10000, 0x20000, 0x40000, 0x80000}};
-const StaffCollisionColorArgs gTrickyFrozenFxColors = {0x08, 0xFF, 0xFF, 0x78};
-
-GameObject* gTrickyNearestObject;
+GameObject* gBaddieRewardObject;
 StaffCollisionInterface** gBaddieStaffCollisionInterface;
 
-/* object groups: the enemy's own group / secondary group left on a message */
+/* The generic enemy group; active Whirlpool membership is tracked separately. */
 #define ENEMY_OBJGROUP           3
-#define ENEMY_OBJGROUP_SECONDARY 0x50
 
 /* enemy defNos (anim.romDefNo) - names read from retail OBJECTS.bin at def+0x91;
    every id below gates to this file's own DLL 0xC9 */
-#define ENEMY_SHARPCLAW_GR_OBJ     0x11
-#define ENEMY_GUARDCLAW_OBJ        0xd8
-#define ENEMY_SHARPCLAW_SN_OBJ     0x13a
-#define ENEMY_PINPON_OBJ           0x251
-#define ENEMY_RACHNOP_OBJ          0x25d
-#define ENEMY_WEEVIL_OBJ           0x369
-#define ENEMY_VAMBAT_OBJ           0x3fe
-#define ENEMY_BATTLEDROID_OBJ      0x427
-#define ENEMY_SPITTINGEBA_OBJ      0x457
-#define ENEMY_MUTATEDEBA_OBJ       0x458
-#define ENEMY_HOODEDZYCK_OBJ       0x4ac
-#define ENEMY_WB_OBJ               0x4d7
-#define ENEMY_KOOSHY_OBJ           0x58b
-#define ENEMY_SHARPCLAW_CO_OBJ     0x5b7
-#define ENEMY_SHARPCLAW_AS_OBJ     0x5b8
-#define ENEMY_SHARPCLAW_SH_OBJ     0x5b9
-#define ENEMY_SHARPCLAW_SO_OBJ     0x5e1
-#define ENEMY_GCROBOTPATROL_OBJ    0x613
-#define ENEMY_MIKALADON_OBJ        0x642
-#define ENEMY_FIRECRAWLER_OBJ      0x6a2
-#define ENEMY_REDEYE_OBJ           0x6a3
-#define ENEMY_SHADOWHUNTER_OBJ     0x6a4
-#define ENEMY_SWAMPSTRIDER_OBJ     0x6a5
-#define ENEMY_BOSSGENERAL_OBJ      0x7a6
-#define ENEMY_FIREBAT_OBJ          0x7c6
-#define ENEMY_HAGABONMK2_OBJ       0x7c8
-#define ENEMY_SNOWWORM_OBJ         0x842
-#define ENEMY_SNOWWORM_BABY_OBJ    0x84b
-#define ENEMY_WHIRLPOOL_OBJ        0x851
+#define ENEMY_SHARPCLAW_GR_OBJ  0x11
+#define ENEMY_GUARDCLAW_OBJ     0xd8
+#define ENEMY_SHARPCLAW_SN_OBJ  0x13a
+#define ENEMY_PINPON_OBJ        0x251
+#define ENEMY_RACHNOP_OBJ       0x25d
+#define ENEMY_WEEVIL_OBJ        0x369
+#define ENEMY_VAMBAT_OBJ        0x3fe
+#define ENEMY_BATTLEDROID_OBJ   0x427
+#define ENEMY_SPITTINGEBA_OBJ   0x457
+#define ENEMY_MUTATEDEBA_OBJ    0x458
+#define ENEMY_HOODEDZYCK_OBJ    0x4ac
+#define ENEMY_WB_OBJ            0x4d7
+#define ENEMY_KOOSHY_OBJ        0x58b
+#define ENEMY_SHARPCLAW_CO_OBJ  0x5b7
+#define ENEMY_SHARPCLAW_AS_OBJ  0x5b8
+#define ENEMY_SHARPCLAW_SH_OBJ  0x5b9
+#define ENEMY_SHARPCLAW_SO_OBJ  0x5e1
+#define ENEMY_GCROBOTPATROL_OBJ 0x613
+#define ENEMY_MIKALADON_OBJ     0x642
+#define ENEMY_FIRECRAWLER_OBJ   0x6a2
+#define ENEMY_REDEYE_OBJ        0x6a3
+#define ENEMY_SHADOWHUNTER_OBJ  0x6a4
+#define ENEMY_SWAMPSTRIDER_OBJ  0x6a5
+#define ENEMY_BOSSGENERAL_OBJ   0x7a6
+#define ENEMY_FIREBAT_OBJ       0x7c6
+#define ENEMY_HAGABONMK2_OBJ    0x7c8
+#define ENEMY_SNOWWORM_OBJ      0x842
+#define ENEMY_SNOWWORM_BABY_OBJ 0x84b
+#define ENEMY_WHIRLPOOL_OBJ     0x851
 
 #define TRICKY_CHILD_OBJ_MAGIC_DUST 0x2cd /* "MagicDustMi..." (DLL 0xFF magicgem) */
 #define TRICKY_CHILD_OBJ_ENERGY_EGG 0xb   /* "EnergyEgg" (DLL 0xED) */
@@ -174,77 +140,64 @@ StaffCollisionInterface** gBaddieStaffCollisionInterface;
 
 /* controlFlags status bits set by the floor-response pass to record what floor
  * correction ran this frame. */
-#define ENEMY_CONTROL_FLOOR_OFFSET_APPLIED 0x08000000LL /* offset-floor-Y push applied */
-#define ENEMY_CONTROL_FLOOR_SNAP_APPLIED   0x00100000LL /* snap-to-floor velocity applied */
-#define ENEMY_CONTROL_SPECIAL_FLOOR_FOUND  0x10000000LL /* a nearby type-0xe special floor was found */
+#define ENEMY_CONTROL_FLOOR_OFFSET_APPLIED 0x08000000 /* offset-floor-Y push applied */
+#define ENEMY_CONTROL_FLOOR_SNAP_APPLIED   0x00100000 /* snap-to-floor velocity applied */
+#define ENEMY_CONTROL_SPECIAL_FLOOR_FOUND  0x10000000 /* a nearby type-0xe special floor was found */
 
 /* ObjPlacement offsets read by the defeat handler to fire the baddie's
  * death gamebits. */
 
-static const u16 lbl_803E2558[4] = { 0x2C4, 0x2CD, 0x2CE, 0x2CF };
-static const u16 lbl_803E2560[2] = { 0x3CD, 0xB };
-static const u16 lbl_803E2564[2] = { 0x3CD, 0x2C4 };
-static const u16 lbl_803E2568[1] = { 0xB };
+static const u16 sBaddieCommandSpawnIds[4] = {0x2C4, 0x2CD, 0x2CE, 0x2CF};
+static const u16 sBaddieRewardSpawnIds[2] = {0x3CD, 0xB};
+static const u16 sBaddieAltRewardSpawnIds[2] = {0x3CD, 0x2C4};
+static const u16 sBaddieAltRewardSpawnId[1] = {0xB};
 
-void baddie_updateEngagementState(GameObject* obj, EnemyState* sub);
-void baddieTurnTowardTarget(GameObject* node, EnemyState* sub);
-void baddie_decodePlayerAttackFlags(EnemyState* state, u32 flags, f32 f, u16 hitStunFrames);
-void Tricky_findNearbyFloorHeights(GameObject* obj, EnemyState* state, f32* nearestFloorY, f32* nearestSpecialY);
-
-void Tricky_resumeAfterCommand(GameObject* obj, EnemyState* state)
-{
+void Tricky_resumeAfterCommand(GameObject* obj, EnemyState* state) {
     ObjHitsPriorityState* hitState;
     u8 moveId;
+    f32 moveSpeedScale;
 
     state->actionId = 1;
-    if (((state->controlFlags & 0x1000) != 0) && ((state->prevControlFlags & 0x1000) == 0))
-    {
-        obj->anim.flags = obj->anim.flags & ~OBJANIM_FLAG_HIDDEN;
+    if (((state->controlFlags & 0x1000) != 0) && ((state->prevControlFlags & 0x1000) == 0)) {
+        obj->anim.flags &= ~OBJANIM_FLAG_HIDDEN;
+        moveSpeedScale = state->moveSpeedScale0;
         moveId = state->moveId0;
-        if (fhConfigRevision() == 1 && state->moveSpeedScale0 == 0.0f)
-        {
+        if (fhConfigRevision() == 1 && moveSpeedScale == 0.0f) {
             state->animPlaySpeed = 0.0f;
-        }
-        else
-        {
-            state->animPlaySpeed = 1.0f / (60.0f * state->moveSpeedScale0);
+        } else {
+            state->animPlaySpeed = 1.0f / (60.0f * moveSpeedScale);
         }
         state->rootMotionFlags = 1;
         ObjAnim_SetCurrentMove(obj, moveId, 0.0f, OBJANIM_MOVE_CONTROL_SKIP_EVENT_COUNTDOWN);
-        if (obj->anim.hitReactState != NULL)
-        {
-            hitState = (ObjHitsPriorityState*)(obj)->anim.hitReactState;
+        if (obj->anim.hitReactState != NULL) {
+            hitState = (ObjHitsPriorityState*)obj->anim.hitReactState;
             hitState->suppressOutgoingHits = 0;
         }
-        state->flags2E8 = state->flags2E8 | 4;
+        state->flags2E8 |= 4;
         Sfx_PlayFromObjectLimited(obj, SFXTRIG_holorays16, 2);
         ObjHits_EnableObject(obj);
     }
-    if ((state->controlFlags & 0x40000000) != 0)
-    {
+    if ((state->controlFlags & BADDIE_CONTROL_SEQUENCE_DRIVEN) != 0) {
         state->animPlaySpeed = 0.0055555557f;
         state->rootMotionFlags = 0;
         ObjAnim_SetCurrentMove(obj, 0, 0.0f, 0);
-        if (obj->anim.hitReactState != NULL)
-        {
-            hitState = (ObjHitsPriorityState*)(obj)->anim.hitReactState;
+        if (obj->anim.hitReactState != NULL) {
+            hitState = (ObjHitsPriorityState*)obj->anim.hitReactState;
             hitState->suppressOutgoingHits = 0;
         }
-        state->controlFlags = state->controlFlags & 0xffffef7f;
-        state->flags2E8 = state->flags2E8 & ~(u64)0x4;
+        state->controlFlags &= 0xffffef7f;
+        state->flags2E8 &= ~0x4;
         state->particleScale = 0.0f;
         obj->anim.alpha = 0xff;
-    }
-    else
-    {
+    } else {
         obj->anim.alpha = (int)(255.0f * obj->anim.currentMoveProgress);
         state->particleScale = obj->anim.currentMoveProgress;
     }
 }
 
-void tricky_handleDefeat(GameObject* obj, EnemyState* state)
-{
+void tricky_handleDefeat(GameObject* obj, EnemyState* state) {
     ObjHitsPriorityState* hitState;
+    f32 moveSpeedScale;
     EnemyPlacement* setup;
     int alpha;
     void* tricky;
@@ -261,66 +214,51 @@ void tricky_handleDefeat(GameObject* obj, EnemyState* state)
     droppedItemId = ObjAnim_ReadPlacementS16(&obj->anim, &setup->droppedItemId);
     respawnDelay = ObjAnim_ReadPlacementS16(&obj->anim, &setup->respawnDelay);
     state->actionId = 0;
-    if (((state->controlFlags & 0x800) != 0) && ((state->prevControlFlags & 0x800) == 0))
-    {
+    if (((state->controlFlags & 0x800) != 0) && ((state->prevControlFlags & 0x800) == 0)) {
         tricky = (void*)getTrickyObject();
-        if (tricky != NULL)
-        {
+        if (tricky != NULL) {
             trickyImpress((GameObject*)tricky);
         }
-        if ((state->flags2E4 & 0x40000000) == 0)
-        {
-            if (gameBit != -1)
-            {
+        if ((state->flags2E4 & 0x40000000) == 0) {
+            if (gameBit != -1) {
                 gameBitIncrement(gameBit);
             }
-            if (gameBit2 != -1)
-            {
+            if (gameBit2 != -1) {
                 mainSetBits(gameBit2, 0);
             }
         }
         state->trackedObj = NULL;
         ObjHits_DisableObject(obj);
-        obj->anim.resetHitboxFlags = obj->anim.resetHitboxFlags | INTERACT_FLAG_DISABLED;
+        obj->anim.resetHitboxFlags |= INTERACT_FLAG_DISABLED;
+        moveSpeedScale = state->moveSpeedScale1;
         moveId = state->moveId1;
-        if (fhConfigRevision() == 1 && state->moveSpeedScale1 == 0.0f)
-        {
+        if (fhConfigRevision() == 1 && moveSpeedScale == 0.0f) {
             state->animPlaySpeed = 0.0f;
-        }
-        else
-        {
-            state->animPlaySpeed = 1.0f / (60.0f * state->moveSpeedScale1);
+        } else {
+            state->animPlaySpeed = 1.0f / (60.0f * moveSpeedScale);
         }
         state->rootMotionFlags = 1;
         ObjAnim_SetCurrentMove(obj, moveId, 0.0f, 0);
-        if ((void*)(obj)->anim.hitReactState != NULL)
-        {
-            hitState = (ObjHitsPriorityState*)(obj)->anim.hitReactState;
+        if ((void*)obj->anim.hitReactState != NULL) {
+            hitState = (ObjHitsPriorityState*)obj->anim.hitReactState;
             hitState->suppressOutgoingHits = 0;
         }
-        state->flags2E8 = state->flags2E8 | 1;
+        state->flags2E8 |= 1;
         Sfx_PlayFromObject(obj, SFXTRIG_wp_iceywindlp16_233);
-        if (randomGetRange(0, 100) > 50)
-        {
-            if ((state->flags2E4 & 0x100000) != 0)
-            {
+        if (randomGetRange(0, 100) > 50) {
+            if ((state->flags2E4 & 0x100000) != 0) {
                 baddie_spawnRewardDrops(obj, state, state->spawnBits, 0, 4);
-            }
-            else
-            {
+            } else {
                 spawnBits = droppedItemId & 0xf00;
-                if (spawnBits != 0)
-                {
+                if (spawnBits != 0) {
                     baddie_spawnRewardDrops(obj, state, spawnBits, 0, 1);
                 }
                 spawnBits = droppedItemId & 0xf000;
-                if (spawnBits != 0)
-                {
+                if (spawnBits != 0) {
                     baddie_spawnRewardDrops(obj, state, spawnBits, 0, 2);
                 }
                 spawnBits = droppedItemId & 0xff;
-                if (spawnBits != 0)
-                {
+                if (spawnBits != 0) {
                     baddie_spawnRewardDrops(obj, state, spawnBits, 0, 3);
                 }
             }
@@ -330,44 +268,35 @@ void tricky_handleDefeat(GameObject* obj, EnemyState* state)
     alpha = (alpha < 0) ? 0 : ((alpha > 0xff) ? 0xff : alpha);
     obj->anim.alpha = alpha;
     state->particleScale = 1.0f + (f32)(0xff - obj->anim.alpha) / 255.0f;
-    if (obj->anim.alpha < 5)
-    {
-        if ((state->flags2E4 & 0x40000000) != 0)
-        {
-            if (gameBit != -1)
-            {
+    if (obj->anim.alpha < 5) {
+        if ((state->flags2E4 & 0x40000000) != 0) {
+            if (gameBit != -1) {
                 gameBitIncrement(gameBit);
             }
-            if (gameBit2 != -1)
-            {
+            if (gameBit2 != -1) {
                 mainSetBits(gameBit2, 0);
             }
         }
         state->particleScale = 0.0f;
         state->controlFlags = 0;
-        obj->anim.flags = obj->anim.flags | OBJANIM_FLAG_HIDDEN;
+        obj->anim.flags |= OBJANIM_FLAG_HIDDEN;
         obj->anim.alpha = 0;
         obj->userData1 = 1;
-        if ((u32)((ObjPlacement*)setup)->ident == 0xFFFFFFFF)
-        {
+        if ((u32)((ObjPlacement*)setup)->ident == 0xFFFFFFFF) {
             Obj_FreeObject(obj);
-        }
-        else
-        {
-            if (respawnDelay != 0)
-            {
-                (*gMapEventInterface)
-                    ->addTime(((ObjPlacement*)setup)->ident, 60.0f * (f32)respawnDelay);
+        } else {
+            if (respawnDelay != 0) {
+                (*gMapEventInterface)->addTime(((ObjPlacement*)setup)->ident, 60.0f * (f32)respawnDelay);
             }
-            state->controlFlags = state->controlFlags & ~(u64)0x800;
-            state->flags2E8 = state->flags2E8 & ~3LL;
+            state->controlFlags &= ~0x800;
+            state->flags2E8 &= ~3;
         }
     }
 }
 
 /* Shared frozen-state update + per-baddie reaction dispatch. */
-void baddie_updateWhileFrozen(GameObject* obj, u8* state, u8 fromHit)
-{
+void baddie_updateWhileFrozen(GameObject* obj, u8* state, u8 fromHit) {
+    EnemyState* enemyState = (EnemyState*)state;
     GameObject* player;
     int hit;
     int result;
@@ -378,7 +307,7 @@ void baddie_updateWhileFrozen(GameObject* obj, u8* state, u8 fromHit)
     GameObject* proj;
     f32* dp;
     f32 zero;
-    FrozenFxParams params;
+    PartFxSpawnParams params;
     Vec hitPos;
     f32 delta[3];
     StaffCollisionColorArgs colors;
@@ -392,117 +321,88 @@ void baddie_updateWhileFrozen(GameObject* obj, u8* state, u8 fromHit)
     u16 hitStun;
 
     player = Obj_GetPlayerObject();
-    colors = gTrickyFrozenFxColors;
+    colors = gBaddieFrozenFxColors;
     result = 2;
-    if ((((EnemyState*)state)->controlFlags & 0x1800) == 0)
-    {
-        if ((((EnemyState*)state)->flags2E4 & 1) != 0)
-        {
+    if ((enemyState->controlFlags & 0x1800) == 0) {
+        if ((enemyState->flags2E4 & 1) != 0) {
             ObjHits_EnableObject(obj);
-        }
-        else
-        {
+        } else {
             ObjHits_DisableObject(obj);
         }
-        hit = ObjHits_GetPriorityHitWithPosition(obj, &attacker, &hitArg, &hitCount, &hitPos.x, &hitPos.y,
-                                                 &hitPos.z);
+        hit = ObjHits_GetPriorityHitWithPosition(obj, &attacker, &hitArg, &hitCount, &hitPos.x, &hitPos.y, &hitPos.z);
         hitPos.x += playerMapOffsetX;
         hitPos.z += playerMapOffsetZ;
-        ((EnemyState*)state)->repeatHitCooldown -= timeDelta;
-        if (hit == 0x1a)
-        {
-            if (((EnemyState*)state)->repeatHitCooldown >= 0.0f)
-            {
+        enemyState->repeatHitCooldown -= timeDelta;
+        if (hit == 0x1a) {
+            if (enemyState->repeatHitCooldown >= 0.0f) {
                 hit = 0;
-            }
-            else
-            {
-                ((EnemyState*)state)->repeatHitCooldown = 5.0f;
+            } else {
+                enemyState->repeatHitCooldown = 5.0f;
             }
         }
-        ((EnemyState*)state)->controlFlags = ((EnemyState*)state)->controlFlags & ~0x30LL;
-        ((EnemyState*)state)->freezeRecoverTimer -= timeDelta;
-        if (((EnemyState*)state)->freezeRecoverTimer < 0.0f)
-        {
-            ((EnemyState*)state)->freezeRecoverTimer = 0.0f;
+        enemyState->controlFlags &= ~0x30;
+        enemyState->freezeRecoverTimer -= timeDelta;
+        if (enemyState->freezeRecoverTimer < 0.0f) {
+            enemyState->freezeRecoverTimer = 0.0f;
         }
         playerGetAttackHitProperties(player, &hitEffects, &fxA, &fxB, &fxC, &hitStun);
         baddie_decodePlayerAttackFlags((EnemyState*)state, hitEffects, fxA, hitStun);
-        if (hit != 0)
-        {
-            if (fromHit)
-            {
-                if (hit != 0x10)
-                {
+        if (hit != 0) {
+            if (fromHit) {
+                if (hit != 0x10) {
                     params.scale = 2.0f;
                     (*gBoneParticleEffectInterface)->spawnEffect((void*)obj, 0x7fb, NULL, 0x64, &params);
                     (*gBoneParticleEffectInterface)->spawnEffect((void*)obj, 0x7fc, NULL, 0x32, NULL);
                     Obj_Shatter(obj);
-                    ((EnemyState*)state)->current = 0;
-                    ((EnemyState*)state)->flags2E8 = ((EnemyState*)state)->flags2E8 & ~0x20LL;
-                    ((EnemyState*)state)->flags2E8 = ((EnemyState*)state)->flags2E8 | 0x200;
+                    enemyState->current = 0;
+                    enemyState->flags2E8 &= ~0x20;
+                    enemyState->flags2E8 |= 0x200;
                     Sfx_PlayFromObject(obj, SFXTRIG_barrel_bounce1);
+                } else {
+                    enemyState->flags2E8 |= 0x10;
                 }
-                else
-                {
-                    ((EnemyState*)state)->flags2E8 = ((EnemyState*)state)->flags2E8 | 0x10;
-                }
-            }
-            else
-            {
-                if (hitEffects != 0)
-                {
-                    if (attacker->anim.classId == 1 || attacker->anim.classId == 0x2d)
-                    {
-                        if ((((EnemyState*)state)->flags2E4 & 0x200) != 0)
-                        {
-                            if (fxC >= 0.1f && fxC <= 1.0f)
-                            {
-                                ((EnemyState*)state)->drag = fxC;
+            } else {
+                if (hitEffects != 0) {
+                    if (attacker->anim.classId == OBJECT_CLASS_PLAYER || attacker->anim.classId == 0x2d) {
+                        if ((enemyState->flags2E4 & 0x200) != 0) {
+                            if (fxC >= 0.1f && fxC <= 1.0f) {
+                                enemyState->drag = fxC;
                             }
                             zero = 0.0f;
                             obj->anim.velocityX = zero;
                             obj->anim.velocityY = zero;
-                            if ((((EnemyState*)state)->controlFlags & 0x40) != 0)
-                            {
+                            if ((enemyState->controlFlags & 0x40) != 0) {
                                 obj->anim.velocityZ = 0.3f * fxB;
-                            }
-                            else
-                            {
+                            } else {
                                 obj->anim.velocityZ = fxB;
                             }
                             vecRotateZXY(&obj->anim.rotX, &obj->anim.velocityX);
                         }
                     }
                 }
-                ((EnemyState*)state)->freezeRecoverTimer += 30.0f * (f32)(int)hitCount;
-                if ((((EnemyState*)state)->controlFlags & 0x4000) != 0)
-                {
-                    ((EnemyState*)state)->controlFlags = ((EnemyState*)state)->controlFlags | 0x10;
+                enemyState->freezeRecoverTimer += 30.0f * (f32)(int)hitCount;
+                if ((enemyState->controlFlags & 0x4000) != 0) {
+                    enemyState->controlFlags |= 0x10;
                 }
-                if ((((EnemyState*)state)->controlFlags & 0x40) == 0)
-                {
-                    ((EnemyState*)state)->controlFlags = ((EnemyState*)state)->controlFlags | 0x4000;
+                if ((enemyState->controlFlags & 0x40) == 0) {
+                    enemyState->controlFlags |= 0x4000;
                 }
-                ((EnemyState*)state)->controlFlags = ((EnemyState*)state)->controlFlags | 0x20;
+                enemyState->controlFlags |= 0x20;
                 dp = delta;
                 dp[0] = obj->anim.worldPosX - hitPos.x;
                 dp[1] = obj->anim.worldPosY - hitPos.y;
                 dp[2] = obj->anim.worldPosZ - hitPos.z;
-                diff = (u16)getAngle(-dp[0], -dp[2]) - (u16)(obj)->anim.rotX;
-                if (diff > 0x8000)
-                {
+                diff = (u16)getAngle(-dp[0], -dp[2]) - (u16)obj->anim.rotX;
+                if (diff > 0x8000) {
                     diff -= 0xffff;
                 }
-                if (diff < -0x8000)
-                {
+                if (diff < -0x8000) {
                     diff += 0xffff;
                 }
                 sector = (u32)(u16)diff >> 13;
                 hDist = sqrtf(dp[0] * dp[0] + dp[2] * dp[2]);
                 vDist = sqrtf(dp[1] * dp[1]);
-                switch (obj->anim.romDefNo)
-                {
+                switch (obj->anim.romDefNo) {
                 case 0x11:
                 case 0x13a:
                 case 0x5b7:
@@ -510,8 +410,8 @@ void baddie_updateWhileFrozen(GameObject* obj, u8* state, u8 fromHit)
                 case 0x5b9:
                 case 0x5e1:
                 case 0x7a6:
-                    result = sharpClawHandleHitMessage(obj, state, attacker, hit, hitArg, hitCount,
-                                                          &hitPos, sector, hDist, vDist);
+                    result = sharpClawHandleHitMessage(obj, state, attacker, hit, hitArg, hitCount, &hitPos, sector,
+                                                       hDist, vDist);
                     break;
                 case 0xd8:
                 case 0x281:
@@ -535,8 +435,7 @@ void baddie_updateWhileFrozen(GameObject* obj, u8* state, u8 fromHit)
                     weevil_updateWhileFrozen(obj, state, attacker, hit, hitArg, hitCount, &hitPos, sector);
                     break;
                 case 0x251:
-                    pinPon_updateWhileFrozen(obj, (EnemyState*)state, attacker, hit, hitArg, hitCount, &hitPos,
-                                             sector);
+                    pinPon_updateWhileFrozen(obj, (EnemyState*)state, attacker, hit, hitArg, hitCount, &hitPos, sector);
                     break;
                 case 0x25d:
                     rachnopUpdateWhileFrozen(obj, state, attacker, hit, hitArg, hitCount, &hitPos, sector);
@@ -561,8 +460,7 @@ void baddie_updateWhileFrozen(GameObject* obj, u8* state, u8 fromHit)
                     hoodedZyckUpdateWhileFrozen(obj, state, attacker, hit, hitArg, hitCount, &hitPos, sector);
                     break;
                 case 0x427:
-                    battleDroidUpdateWhileFrozen(obj, (EnemyState*)state, attacker, hit, hitArg, hitCount, &hitPos,
-                                                 sector);
+                    battleDroidUpdateWhileFrozen(obj, state, attacker, hit, hitArg, hitCount, &hitPos, sector);
                     break;
                 case 0x6a2:
                 case 0x6a3:
@@ -574,151 +472,110 @@ void baddie_updateWhileFrozen(GameObject* obj, u8* state, u8 fromHit)
                     hagabonMK2_updateWhileFrozen(obj, state, attacker, hit, hitArg, hitCount, &hitPos, sector);
                     break;
                 default:
-                    battleDroidUpdateWhileFrozen(obj, (EnemyState*)state, attacker, hit, hitArg, hitCount, &hitPos,
-                                                 sector);
+                    battleDroidUpdateWhileFrozen(obj, state, attacker, hit, hitArg, hitCount, &hitPos, sector);
                     break;
                 }
             }
-        }
-        else
-        {
-            if ((((EnemyState*)state)->controlFlags & 0x40000000) != 0)
-            {
-                ((EnemyState*)state)->controlFlags = ((EnemyState*)state)->controlFlags & ~0x4000LL;
+        } else {
+            if ((enemyState->controlFlags & BADDIE_CONTROL_SEQUENCE_DRIVEN) != 0) {
+                enemyState->controlFlags &= ~0x4000;
             }
         }
-        if ((((EnemyState*)state)->flags2E8 & 0x208) != 0)
-        {
+        if ((enemyState->flags2E8 & 0x208) != 0) {
             params.pos.x = hitPos.x;
             params.pos.y = hitPos.y;
             params.pos.z = hitPos.z;
-            if (((EnemyState*)state)->modelLight == NULL)
-            {
-                ((EnemyState*)state)->modelLight = objCreateLight(NULL, 1);
+            if (enemyState->modelLight == NULL) {
+                enemyState->modelLight = objCreateLight(NULL, 1);
             }
-            if ((((EnemyState*)state)->flags2E8 & 0x200) != 0)
-            {
-                objDoHitParticleFx((void*)obj, 0.014f, &params, 1, (void*)((EnemyState*)state)->modelLight);
-            }
-            else if ((((EnemyState*)state)->flags2F1 & 0x10) != 0)
-            {
-                objDoHitParticleFx((void*)obj, 0.014f, &params, 3, (void*)((EnemyState*)state)->modelLight);
-            }
-            else if ((((EnemyState*)state)->flags2F1 & 8) != 0)
-            {
-                objDoHitParticleFx((void*)obj, 0.014f, &params, 2, (void*)((EnemyState*)state)->modelLight);
-            }
-            else
-            {
-                objDoHitParticleFx((void*)obj, 0.014f, &params, 1, (void*)((EnemyState*)state)->modelLight);
+            if ((enemyState->flags2E8 & 0x200) != 0) {
+                objDoHitParticleFx(obj, 0.014f, &params, 1, enemyState->modelLight);
+            } else if ((enemyState->flags2F1 & 0x10) != 0) {
+                objDoHitParticleFx(obj, 0.014f, &params, 3, enemyState->modelLight);
+            } else if ((enemyState->flags2F1 & 8) != 0) {
+                objDoHitParticleFx(obj, 0.014f, &params, 2, enemyState->modelLight);
+            } else {
+                objDoHitParticleFx(obj, 0.014f, &params, 1, enemyState->modelLight);
             }
             Obj_SetModelColorFadeRecursive(obj, 0xf, 0xc8, 0, 0, 1);
         }
-        ((EnemyState*)state)->freezeEffectTimer -= timeDelta;
-        if (((EnemyState*)state)->freezeEffectTimer < 0.0f)
-        {
-            ((EnemyState*)state)->freezeEffectTimer = 0.0f;
+        enemyState->freezeEffectTimer -= timeDelta;
+        if (enemyState->freezeEffectTimer < 0.0f) {
+            enemyState->freezeEffectTimer = 0.0f;
         }
-        if ((((EnemyState*)state)->flags2E8 & 0x10) != 0)
-        {
-            if (((EnemyState*)state)->freezeEffectTimer <= 0.0f)
-            {
+        if ((enemyState->flags2E8 & 0x10) != 0) {
+            if (enemyState->freezeEffectTimer <= 0.0f) {
                 params.pos.x = hitPos.x;
                 params.pos.y = hitPos.y;
                 params.pos.z = hitPos.z;
                 params.scale = 1.0f;
-                params.rot[2] = 0;
-                params.rot[1] = 0;
-                params.rot[0] = 0;
-                if (gBaddieStaffCollisionInterface != NULL)
-                {
-                    (*gBaddieStaffCollisionInterface)->spawn(NULL, 1, (PartFxSpawnParams*)&params, 0x401, -1, &colors);
+                params.rotZ = 0;
+                params.rotY = 0;
+                params.rotX = 0;
+                if (gBaddieStaffCollisionInterface != NULL) {
+                    (*gBaddieStaffCollisionInterface)->spawn(NULL, 1, &params, 0x401, -1, &colors);
                 }
-                ((EnemyState*)state)->freezeEffectTimer = 20.0f;
-                if (((EnemyState*)state)->modelLight == NULL)
-                {
-                    ((EnemyState*)state)->modelLight = objCreateLight(NULL, 1);
+                enemyState->freezeEffectTimer = 20.0f;
+                if (enemyState->modelLight == NULL) {
+                    enemyState->modelLight = objCreateLight(NULL, 1);
                 }
-                objDoHitParticleFx((void*)obj, 0.014f, &params, 4, (void*)((EnemyState*)state)->modelLight);
+                objDoHitParticleFx(obj, 0.014f, &params, 4, enemyState->modelLight);
             }
-            proj = ((EnemyState*)state)->trackedObj;
-            if (proj != NULL && proj->anim.classId == 1)
-            {
+            proj = enemyState->trackedObj;
+            if (proj != NULL && proj->anim.classId == OBJECT_CLASS_PLAYER) {
                 playerSetHitReactionVariant(proj, result);
             }
-        }
-        else if ((((EnemyState*)state)->flags2E8 & 0x20) != 0)
-        {
-            if (((EnemyState*)state)->frozenFadeCounter == 0)
-            {
+        } else if ((enemyState->flags2E8 & 0x20) != 0) {
+            if (enemyState->frozenFadeCounter == 0) {
                 Sfx_PlayFromObject(obj, SFXTRIG_fox_kick2);
-                ((EnemyState*)state)->frozenFadeCounter = 0x1f;
+                enemyState->frozenFadeCounter = 0x1f;
             }
             Obj_StartModelFadeIn(obj, 0x12c);
-        }
-        else
-        {
-            if (((EnemyState*)state)->frozenFadeCounter != 0)
-            {
-                ((EnemyState*)state)->frozenFadeCounter--;
+        } else {
+            if (enemyState->frozenFadeCounter != 0) {
+                enemyState->frozenFadeCounter--;
             }
         }
-        ((EnemyState*)state)->flags2E8 = ((EnemyState*)state)->flags2E8 & 0xfffffdc7;
+        enemyState->flags2E8 &= 0xfffffdc7;
     }
 }
 
-void baddie_decodePlayerAttackFlags(EnemyState* state, u32 flags, f32 f, u16 hitStunFrames)
-{
+void baddie_decodePlayerAttackFlags(EnemyState* state, u32 flags, f32 f, u16 hitStunFrames) {
     state->flags2F1 = 0;
-    if ((flags & 0x2) != 0)
-    {
+    if ((flags & 0x2) != 0) {
         state->flags2F1 = (u8)(state->flags2F1 | 0x20);
     }
-    if ((flags & 0x1) != 0)
-    {
+    if ((flags & 0x1) != 0) {
         state->flags2F1 = (u8)(state->flags2F1 | 0x40);
     }
-    if ((flags & 0x4) != 0)
-    {
+    if ((flags & 0x4) != 0) {
         state->flags2F1 = (u8)(state->flags2F1 | 0x1);
     }
-    if ((flags & 0x8) != 0)
-    {
+    if ((flags & 0x8) != 0) {
         state->flags2F1 = (u8)(state->flags2F1 | 0x2);
     }
-    if ((flags & 0x10) != 0)
-    {
+    if ((flags & 0x10) != 0) {
         state->flags2F1 = (u8)(state->flags2F1 | 0x4);
     }
-    if (f == 0.2f)
-    {
+    if (f == 0.2f) {
         state->flags2F1 = (u8)(state->flags2F1 | 0x8);
-    }
-    else if (f == 0.3f)
-    {
+    } else if (f == 0.3f) {
         state->flags2F1 = (u8)(state->flags2F1 | 0x10);
     }
-    if ((flags & 0x80) != 0)
-    {
+    if ((flags & 0x80) != 0) {
         state->flags2F1 = (u8)(state->flags2F1 | 0x80);
     }
-    if ((flags & 0x100) != 0)
-    {
+    if ((flags & 0x100) != 0) {
         state->spawnBits = 1;
-    }
-    else if ((flags & 0x200) != 0)
-    {
+    } else if ((flags & 0x200) != 0) {
         state->spawnBits = 2;
-    }
-    else if ((flags & 0x400) != 0)
-    {
+    } else if ((flags & 0x400) != 0) {
         state->spawnBits = 3;
     }
     state->hitStunFrames = hitStunFrames;
 }
 
-uintptr_t baddie_spawnRewardDrops(GameObject* obj, void* state, int spawnBits, u32 useAltMode, u32 mode)
-{
+uintptr_t baddie_spawnRewardDrops(GameObject* obj, void* state, int spawnBits, u32 useAltMode, u32 mode) {
     f32 nearestDistance;
     GameObject* nearest;
     ObjPlacement* parentSetup;
@@ -728,40 +585,32 @@ uintptr_t baddie_spawnRewardDrops(GameObject* obj, void* state, int spawnBits, u
     f32 savedY;
     f32 savedZ;
     f32 v;
+    u8 canSetupObject;
 
     (void)state;
     parentSetup = (ObjPlacement*)obj->anim.placementData;
-    if (spawnBits == 0)
-    {
+    if (spawnBits == 0) {
         return 0;
     }
-    if (Obj_IsLoadingLocked() == 0)
-    {
+    canSetupObject = Obj_CanSetupObject();
+    if (canSetupObject == 0) {
         return 0;
     }
     mode = (u8)mode;
-    if (mode == 1)
-    {
+    if (mode == 1) {
         index = ((spawnBits & 0xf00) >> 8) - 1;
-        if (index > 3)
-        {
+        if (index > 3) {
             index = 3;
         }
-        setup = Obj_AllocObjectSetup(0x30, lbl_803E2558[index]);
-    }
-    else if (mode == 2)
-    {
+        setup = Obj_AllocObjectSetup(0x30, sBaddieCommandSpawnIds[index]);
+    } else if (mode == 2) {
         index = ((spawnBits & 0xf000) >> 0xc) - 1;
-        if (index > 1)
-        {
+        if (index > 1) {
             index = 1;
         }
-        setup = Obj_AllocObjectSetup(0x30, lbl_803E2560[index]);
-    }
-    else if (mode == 3)
-    {
-        switch (spawnBits)
-        {
+        setup = Obj_AllocObjectSetup(0x30, sBaddieRewardSpawnIds[index]);
+    } else if (mode == 3) {
+        switch (spawnBits) {
         case 1:
             setup = Obj_AllocObjectSetup(0x30, TRICKY_CHILD_OBJ_MAGIC_DUST);
             break;
@@ -776,52 +625,43 @@ uintptr_t baddie_spawnRewardDrops(GameObject* obj, void* state, int spawnBits, u
             savedY = obj->anim.worldPosY;
             savedZ = obj->anim.worldPosZ;
             parentSetup = (ObjPlacement*)obj->anim.placementData;
-            if ((void*)parentSetup != NULL)
-            {
+            if ((void*)parentSetup != NULL) {
                 obj->anim.worldPosX = parentSetup->posX;
                 obj->anim.worldPosY = parentSetup->posY;
                 obj->anim.worldPosZ = parentSetup->posZ;
             }
             nearestDistance = 750.0f;
-            gTrickyNearestObject = objGetNearestTypeTo(COLLECTIBLE_OBJECT_GROUP, obj, &nearestDistance);
+            gBaddieRewardObject = objGetNearestTypeTo(COLLECTIBLE_OBJECT_GROUP, obj, &nearestDistance);
             obj->anim.worldPosX = savedX;
             obj->anim.worldPosY = savedY;
             obj->anim.worldPosZ = savedZ;
-            if (gTrickyNearestObject != NULL)
-            {
+            if (gBaddieRewardObject != NULL) {
                 v = obj->anim.localPosX;
-                gTrickyNearestObject->anim.worldPosX = v;
-                gTrickyNearestObject->anim.localPosX = v;
+                gBaddieRewardObject->anim.worldPosX = v;
+                gBaddieRewardObject->anim.localPosX = v;
                 v = 15.0f + obj->anim.localPosY;
-                gTrickyNearestObject->anim.worldPosY = v;
-                gTrickyNearestObject->anim.localPosY = v;
+                gBaddieRewardObject->anim.worldPosY = v;
+                gBaddieRewardObject->anim.localPosY = v;
                 v = obj->anim.localPosZ;
-                gTrickyNearestObject->anim.worldPosZ = v;
-                gTrickyNearestObject->anim.localPosZ = v;
+                gBaddieRewardObject->anim.worldPosZ = v;
+                gBaddieRewardObject->anim.localPosZ = v;
             }
-            return (uintptr_t)gTrickyNearestObject;
+            return (uintptr_t)gBaddieRewardObject;
         default:
             return 0;
         }
-    }
-    else if (mode == 4)
-    {
+    } else if (mode == 4) {
         index = spawnBits;
-        if (index > 3)
-        {
+        if (index > 3) {
             index = 3;
         }
-        if (index <= 0)
-        {
+        if (index <= 0) {
             return 0;
         }
-        if (index == 3)
-        {
-            setup = Obj_AllocObjectSetup(0x30, lbl_803E2568[0]);
-        }
-        else
-        {
-            setup = Obj_AllocObjectSetup(0x30, lbl_803E2564[index - 1]);
+        if (index == 3) {
+            setup = Obj_AllocObjectSetup(0x30, sBaddieAltRewardSpawnId[0]);
+        } else {
+            setup = Obj_AllocObjectSetup(0x30, sBaddieAltRewardSpawnIds[index - 1]);
         }
     }
     ((CollectibleSetup*)setup)->unk1A = 0x14;
@@ -831,12 +671,9 @@ uintptr_t baddie_spawnRewardDrops(GameObject* obj, void* state, int spawnBits, u
     setup->posX = obj->anim.localPosX;
     setup->posY = 30.0f + obj->anim.localPosY;
     setup->posZ = obj->anim.localPosZ;
-    if ((useAltMode & 0xff) != 0)
-    {
+    if ((useAltMode & 0xff) != 0) {
         ((CollectibleSetup*)setup)->spawnMode = 2;
-    }
-    else
-    {
+    } else {
         ((CollectibleSetup*)setup)->spawnMode = 1;
     }
     setup->color[0] = parentSetup->color[0];
@@ -844,64 +681,55 @@ uintptr_t baddie_spawnRewardDrops(GameObject* obj, void* state, int spawnBits, u
     setup->color[1] = parentSetup->color[1];
     setup->color[3] = parentSetup->color[3];
     nearest = objSetupObject(setup, 5, obj->anim.mapEventSlot, -1, obj->anim.parent);
-    gTrickyNearestObject = (GameObject*)nearest;
-    if ((nearest->anim.romDefNo == TRICKY_OBJ_APPLE) || (nearest->anim.romDefNo == TRICKY_CHILD_OBJ_ENERGY_EGG))
-    {
+    gBaddieRewardObject = nearest;
+    if ((nearest->anim.romDefNo == TRICKY_OBJ_APPLE) || (nearest->anim.romDefNo == TRICKY_CHILD_OBJ_ENERGY_EGG)) {
         COLLECTIBLE_INTERFACE(nearest)->startBounceMotion(nearest, 0.0f, 1.0f, 0.0f);
     }
-    return (uintptr_t)gTrickyNearestObject;
+    return (uintptr_t)gBaddieRewardObject;
 }
 
-void baddieInstantiateWeapon(GameObject* obj, EnemyState* state)
-{
+void baddieInstantiateWeapon(GameObject* obj, EnemyState* state) {
     BaddieInstantiateWeaponPlacement* parentSetup;
     void* child;
     ObjPlacement* setup;
+    u8 canSetupObject;
 
     parentSetup = (BaddieInstantiateWeaponPlacement*)obj->anim.placementData;
-    if ((state->spawnedWeaponRomDefNo != state->weaponRomDefNo) && (obj->anim.alpha != 0))
-    {
-        if (obj->childObjs[0] != NULL)
-        {
+    if ((state->spawnedWeaponRomDefNo != state->weaponRomDefNo) && (obj->anim.alpha != 0)) {
+        if (obj->childObjs[0] != NULL) {
             child = obj->childObjs[0];
             ObjLink_DetachChild(obj, child);
             Obj_FreeObject((GameObject*)child);
         }
-        if (Obj_IsLoadingLocked() != 0)
-        {
-            if (state->weaponRomDefNo > 0)
-            {
+        canSetupObject = Obj_CanSetupObject();
+        if (canSetupObject > 0) {
+            if (state->weaponRomDefNo > 0) {
                 setup = Obj_AllocObjectSetup(0x20, state->weaponRomDefNo);
                 setup->color[1] |= parentSetup->unk5 & 0x18;
-                child = objSetupObject((ObjPlacement*)setup, 4, obj->anim.mapEventSlot, -1, obj->anim.parent);
+                child = objSetupObject(setup, 4, obj->anim.mapEventSlot, -1, obj->anim.parent);
                 ObjLink_AttachChild(obj, child, 0);
                 state->spawnedWeaponRomDefNo = state->weaponRomDefNo;
             }
-        }
-        else
-        {
+        } else {
             state->spawnedWeaponRomDefNo = 0;
         }
     }
 }
 
-
-u8 baddie_canSeeTarget(GameObject* obj, EnemyState* state, void* from, void* to)
-{
+u8 baddie_canSeeTarget(GameObject* obj, EnemyState* state, void* from, void* to) {
     u8 traceHit[4];
     s16 toGrid[4];
     s16 fromGrid[4];
     Vec probe;
     Vec delta;
-    TrackBBoxHit bboxHit;
+    TrackLineIntersectResult bboxHit;
     s16 setupId;
     u8 visible;
     int keepGroundOffset;
 
     traceHit[0] = 0;
     visible = 0;
-    if (state->trackedObj != NULL)
-    {
+    if (state->trackedObj != NULL) {
         probe.x = ((Vec*)from)->x;
         probe.y = ((Vec*)from)->y;
         probe.z = ((Vec*)from)->z;
@@ -909,8 +737,7 @@ u8 baddie_canSeeTarget(GameObject* obj, EnemyState* state, void* from, void* to)
         setupId = obj->anim.romDefNo;
         if (((((setupId != 0x613) && (setupId != 0x642)) && (setupId != 0x3fe)) &&
              ((setupId != 0x7c6) && (setupId != 0x7c8))) &&
-            ((setupId != 0x251) && (setupId != 0x851)))
-        {
+            ((setupId != 0x251) && (setupId != 0x851))) {
             probe.y += 20.0f;
             keepGroundOffset = 0;
         }
@@ -920,60 +747,50 @@ u8 baddie_canSeeTarget(GameObject* obj, EnemyState* state, void* from, void* to)
         probe.z = ((Vec*)to)->z;
         voxmaps_worldToGrid((f32*)&probe, toGrid);
         PSVECSubtract((Vec*)from, &probe, &delta);
-        if (PSVECMag(&delta) < 1905.0f)
-        {
-            if (obj->anim.parent == NULL)
-            {
+        if (PSVECMag(&delta) < 1905.0f) {
+            if (obj->anim.parent == NULL) {
                 visible = voxmaps_traceLine((VoxPos*)toGrid, (VoxPos*)fromGrid, NULL, traceHit, 0);
             }
-            if ((keepGroundOffset == 0) && (traceHit[0] == 1))
-            {
+            if ((keepGroundOffset == 0) && (traceHit[0] == 1)) {
                 visible = 1;
             }
         }
     }
-    if ((visible != 0) && ((state->flags2E4 & ENEMY_FLAG2E4_BBOX_BLOCKS_SIGHT) != 0))
-    {
-        if (trackGetLineIntersect((f32*)from, (f32*)&probe, 1.0f, 0, &bboxHit, obj,
-                               state->pathControl.primaryHitType, -1, 0, 0) != 0)
-        {
+    if ((visible != 0) && ((state->flags2E4 & ENEMY_FLAG2E4_BBOX_BLOCKS_SIGHT) != 0)) {
+        if (trackGetLineIntersect((f32*)from, (f32*)&probe, 1.0f, 0, &bboxHit, obj, state->bboxTraceFlags, -1, 0, 0) !=
+            0) {
             visible = 0;
         }
     }
     return visible;
 }
 
-void baddie_updateSightQuadrants(GameObject* obj, EnemyState* state, f32 radius)
-{
+void baddie_updateSightQuadrants(GameObject* obj, EnemyState* state, f32 radius) {
     u8 traceHit[4];
     s16 probeGrid[4];
     s16 baseGrid[4];
     Vec probe;
-    struct VisBits16 visibilityBits;
+    struct BaddieSightQuadrantBits visibilityBits;
     Vec delta;
-    TrackBBoxHit bboxHit;
+    TrackLineIntersectResult bboxHit;
     s16 baseAngle;
     u16 i;
     u8 visible;
     s16 setupId;
     f32 angle;
 
-    visibilityBits = gTrickyVisibilityBitsInit;
+    visibilityBits = gBaddieSightQuadrantBitsInit;
     probe.x = obj->anim.localPosX;
     probe.y = 20.0f + obj->anim.localPosY;
     probe.z = obj->anim.localPosZ;
     voxmaps_worldToGrid((f32*)&probe, baseGrid);
-    if (obj->anim.parent != NULL)
-    {
+    if (obj->anim.parent != NULL) {
         baseAngle = obj->anim.rotX + *(s16*)obj->anim.parent;
-    }
-    else
-    {
+    } else {
         baseAngle = obj->anim.rotX;
     }
     i = 0;
-    for (; i < 4; i++)
-    {
+    for (; i < 4; i++) {
         angle = (3.1415927f * (f32)(s32)((s32)baseAngle + ((u32)(u16)i << 0xe))) / 32768.0f;
         probe.x = obj->anim.worldPosX - (radius * mathSinf(angle));
         probe.y = obj->anim.worldPosY;
@@ -981,53 +798,38 @@ void baddie_updateSightQuadrants(GameObject* obj, EnemyState* state, f32 radius)
         setupId = obj->anim.romDefNo;
         if (((((setupId != 0x613) && (setupId != 0x642)) && (setupId != 0x3fe)) &&
              ((setupId != 0x7c6) && (setupId != 0x7c8))) &&
-            ((setupId != 0x251) && (setupId != 0x851)))
-        {
+            ((setupId != 0x251) && (setupId != 0x851))) {
             probe.y += 20.0f;
         }
         voxmaps_worldToGrid((f32*)&probe, probeGrid);
-        PSVECSubtract((Vec*)&obj->anim.worldPosX, &probe, &delta);
-        if (PSVECMag(&delta) < 1905.0f)
-        {
-            if (obj->anim.parent != NULL)
-            {
+        PSVECSubtract(&obj->anim.worldPos, &probe, &delta);
+        if (PSVECMag(&delta) < 1905.0f) {
+            if (obj->anim.parent != NULL) {
                 visible = 1;
-            }
-            else
-            {
+            } else {
                 visible = voxmaps_traceLine((VoxPos*)probeGrid, (VoxPos*)baseGrid, NULL, traceHit, 0);
-                if (traceHit[0] == 1)
-                {
+                if (traceHit[0] == 1) {
                     visible = 1;
                 }
             }
-        }
-        else
-        {
+        } else {
             visible = 0;
         }
-        if ((visible != 0) && ((state->flags2E4 & ENEMY_FLAG2E4_BBOX_BLOCKS_SIGHT) != 0))
-        {
-            if (trackGetLineIntersect(&obj->anim.worldPosX, (f32*)&probe, 1.0f, 0, &bboxHit,
-                                   obj,
-                                   state->pathControl.primaryHitType, -1, 0, 0) != 0)
-            {
+        if ((visible != 0) && ((state->flags2E4 & ENEMY_FLAG2E4_BBOX_BLOCKS_SIGHT) != 0)) {
+            if (trackGetLineIntersect(&obj->anim.worldPosX, (f32*)&probe, 1.0f, 0, &bboxHit, obj, state->bboxTraceFlags,
+                                      -1, 0, 0) != 0) {
                 visible = 0;
             }
         }
-        if (visible != 0)
-        {
+        if (visible != 0) {
             state->controlFlags |= visibilityBits.w[i];
-        }
-        else
-        {
+        } else {
             state->controlFlags &= ~visibilityBits.w[i];
         }
     }
 }
 
-void Tricky_applyFloorResponse(GameObject* obj, EnemyState* state)
-{
+void enemy_applyFloorResponse(GameObject* obj, EnemyState* state) {
     f32 nearestFloorY;
     f32 nearestSpecialY;
     f32 points[6];
@@ -1035,75 +837,56 @@ void Tricky_applyFloorResponse(GameObject* obj, EnemyState* state)
 
     state->controlFlags &= 0xf7efffff;
     flags = state->flags2E4;
-    if ((flags & ENEMY_FLAG2E4_FLOOR_RESPONSE_MASK) != 0)
-    {
-        Tricky_findNearbyFloorHeights(obj, state, &nearestFloorY, &nearestSpecialY);
+    if ((flags & ENEMY_FLAG2E4_FLOOR_RESPONSE_MASK) != 0) {
+        enemy_findNearbyFloorHeights(obj, state, &nearestFloorY, &nearestSpecialY);
         flags = state->flags2E4;
-        if ((flags & ENEMY_FLAG2E4_USE_SPECIAL_FLOOR_Y) != 0)
-        {
+        if ((flags & ENEMY_FLAG2E4_USE_SPECIAL_FLOOR_Y) != 0) {
             f32 sd = nearestSpecialY - obj->anim.localPosY;
             obj->anim.velocityY = sd * oneOverTimeDelta;
-        }
-        else if ((flags & ENEMY_FLAG2E4_OFFSET_FLOOR_Y) != 0)
-        {
+        } else if ((flags & ENEMY_FLAG2E4_OFFSET_FLOOR_Y) != 0) {
             f32 dy = nearestFloorY - obj->anim.localPosY;
-            if ((dy > -20.0f) && (dy < 20.0f))
-            {
+            if ((dy > -20.0f) && (dy < 20.0f)) {
                 f32 od = 25.0f + dy;
                 obj->anim.velocityY = od * oneOverTimeDelta;
                 state->controlFlags |= ENEMY_CONTROL_FLOOR_OFFSET_APPLIED;
             }
-        }
-        else
-        {
+        } else {
             f32 dy = nearestFloorY - obj->anim.localPosY;
-            if ((dy > -20.0f) && (dy < 20.0f))
-            {
+            if ((dy > -20.0f) && (dy < 20.0f)) {
                 obj->anim.velocityY = dy * oneOverTimeDelta;
                 state->controlFlags |= ENEMY_CONTROL_FLOOR_SNAP_APPLIED;
             }
         }
-        if ((state->flags2E4 & ENEMY_FLAG2E4_BBOX_BLOCKS_SIGHT) == 0)
-        {
-            state->pathControl.subtype = 0;
+        if ((state->flags2E4 & ENEMY_FLAG2E4_BBOX_BLOCKS_SIGHT) == 0) {
+            state->physicsActive = 0;
         }
-    }
-    else
-    {
-        if ((flags & 0xc) != 0)
-        {
-            state->pathControl.subtype = 1;
-        }
-        else
-        {
-            state->pathControl.subtype = 0;
+    } else {
+        if ((flags & 0xc) != 0) {
+            state->physicsActive = 1;
+        } else {
+            state->physicsActive = 0;
         }
     }
 
-    (*gPathControlInterface)->update((void*)obj, &state->pathControl, timeDelta);
-    if ((state->flags2E4 & 4) != 0)
-    {
-        (*gPathControlInterface)->apply((void*)obj, &state->pathControl);
+    (*gObjCollisionInterface)->updateQueryBounds(obj, &state->objectCollision, timeDelta);
+    if ((state->flags2E4 & 4) != 0) {
+        (*gObjCollisionInterface)->gatherTrackTriangles(obj, &state->objectCollision);
     }
-    (*gPathControlInterface)->advance((void*)obj, &state->pathControl, timeDelta);
+    (*gObjCollisionInterface)->resolve(obj, &state->objectCollision, timeDelta);
 
-    if (((state->pathControl.subtype != 0) &&
-         ((state->flags2E4 & ENEMY_FLAG2E4_FLOOR_RESPONSE_MASK) == 0)) &&
-        ((state->pathControl.surfaceFlags & ENEMY_SURFACE_FLAG_HAS_NEARBY_FLOOR) != 0))
-    {
+    if (((state->physicsActive != 0) && ((state->flags2E4 & ENEMY_FLAG2E4_FLOOR_RESPONSE_MASK) == 0)) &&
+        ((state->surfaceFlags & ENEMY_SURFACE_FLAG_HAS_NEARBY_FLOOR) != 0)) {
         obj->anim.velocityY = 0.0f;
         state->controlFlags |= ENEMY_CONTROL_FLOOR_SNAP_APPLIED;
     }
-    if ((state->flags2E4 & 0x00200000) != 0)
-    {
+    if ((state->flags2E4 & 0x00200000) != 0) {
         ObjPath_GetPointWorldPositionArray(obj, 2, 2, points);
-        objAudioDispatchEventMask(obj, state->animEventMask, 7, points, &state->pathControl.flags,
-                                  state->pathSpeed, 1.0f);
+        objAudioDispatchEventMask(obj, state->animEventMask, 7, points, &state->objectCollision, state->pathSpeed,
+                                  1.0f);
     }
 }
 
-void Tricky_findNearbyFloorHeights(GameObject* obj, EnemyState* state, f32* nearestFloorY, f32* nearestSpecialY)
-{
+void enemy_findNearbyFloorHeights(GameObject* obj, EnemyState* state, f32* nearestFloorY, f32* nearestSpecialY) {
     TrackGroundHit** hitList[2];
     u16 hitCount;
     u16 i;
@@ -1119,53 +902,42 @@ void Tricky_findNearbyFloorHeights(GameObject* obj, EnemyState* state, f32* near
     defaultY = -1.0f;
     *nearestFloorY = defaultY;
     *nearestSpecialY = defaultY;
-    hitCount = (u16)trackGetHeight(obj, obj->anim.localPosX, obj->anim.localPosY,
-                                         obj->anim.localPosZ, hitList, 0, 0);
+    hitCount = (u16)trackGetHeight(obj, obj->anim.localPosX, obj->anim.localPosY, obj->anim.localPosZ, hitList, 0, 0);
     *nearestFloorY = obj->anim.localPosY;
     *nearestSpecialY = obj->anim.localPosY;
     nearestSpecialDelta = nearestFloorDelta = 99999.0f;
     i = 0;
     state->controlFlags &= ~ENEMY_CONTROL_SPECIAL_FLOOR_FOUND;
     zero = 0.0f;
-    state->pathControl.resultWaterDepth = zero;
-    state->pathControl.surfaceFlags &= ~ENEMY_SURFACE_FLAG_HAS_NEARBY_FLOOR;
-    for (; i < hitCount; i++)
-    {
+    state->nearestSpecialDeltaY = zero;
+    state->surfaceFlags &= ~ENEMY_SURFACE_FLAG_HAS_NEARBY_FLOOR;
+    for (; i < hitCount; i++) {
         hit = hitList[0][i];
         hitY = hit->height;
         dy = hitY - obj->anim.localPosY;
         absDy = dy;
-        if (dy < zero)
-        {
+        if (dy < zero) {
             absDy = -dy;
         }
-        if ((s8)hit->surfaceType == 0xe)
-        {
-            if (absDy < nearestSpecialDelta)
-            {
-                state->pathControl.resultWaterDepth = dy;
-                state->pathControl.surfaceFlags |= ENEMY_SURFACE_FLAG_HAS_NEARBY_FLOOR;
+        if ((s8)hit->surfaceType == 0xe) {
+            if (absDy < nearestSpecialDelta) {
+                state->nearestSpecialDeltaY = dy;
+                state->surfaceFlags |= ENEMY_SURFACE_FLAG_HAS_NEARBY_FLOOR;
                 nearestSpecialDelta = absDy;
                 *nearestSpecialY = hitList[0][i]->height;
-                if (state->pathControl.resultWaterDepth > 20.0f)
-                {
-                    state->controlFlags |=
-                        (ENEMY_CONTROL_SPECIAL_FLOOR_FOUND | ENEMY_CONTROL_FLOOR_SNAP_APPLIED);
+                if (state->nearestSpecialDeltaY > 20.0f) {
+                    state->controlFlags |= (ENEMY_CONTROL_SPECIAL_FLOOR_FOUND | ENEMY_CONTROL_FLOOR_SNAP_APPLIED);
                 }
             }
-        }
-        else if (absDy < nearestFloorDelta)
-        {
+        } else if (absDy < nearestFloorDelta) {
             *nearestFloorY = hitY;
-            state->pathControl.surfaceFlags |= ENEMY_SURFACE_FLAG_HAS_NEARBY_FLOOR;
+            state->surfaceFlags |= ENEMY_SURFACE_FLAG_HAS_NEARBY_FLOOR;
             nearestFloorDelta = absDy;
         }
     }
 }
 
-
-void enemyObjAnimUpdate(short* obj, EnemyState* state)
-{
+void enemyObjAnimUpdate(GameObject* obj, EnemyState* state) {
     f32 vy;
     f32 dz;
     f32 dx;
@@ -1176,38 +948,28 @@ void enemyObjAnimUpdate(short* obj, EnemyState* state)
     f32 vel;
     f32 phase;
     f32 outY;
-    TrickyMoveResult res;
+    EnemyMoveResult res;
     MatrixTransform rec;
     f32 mtx[16];
 
     memcpy(&state->prevLookDirX, &state->lookDirX, 0xc);
-    memcpy(&state->lookDirX, obj + 0x12, 0xc);
-    if ((state->flags2E4 & 0x400) != 0)
-    {
-        characterDoEyeAnims((GameObject*)obj, &state->eyeAnimState);
+    memcpy(&state->lookDirX, &obj->anim.velocityX, 0xc);
+    if ((state->flags2E4 & 0x400) != 0) {
+        characterDoEyeAnims(obj, &state->eyeAnimState);
     }
-    if ((state->trackedObj != NULL) && ((state->flags2E4 & 0x800) != 0))
-    {
-        characterSetHeadYawToTarget((GameObject*)obj, state->trackedObj,
-                    &state->eyeAnimState, 0x19);
+    if ((state->trackedObj != NULL) && ((state->flags2E4 & 0x800) != 0)) {
+        characterSetHeadYawToTarget(obj, state->trackedObj, &state->eyeAnimState, 0x19);
     }
     state->prevActionId = state->actionId;
     flags = state->controlFlags;
-    if ((flags & 0x800) != 0)
-    {
-        tricky_handleDefeat((GameObject*)(obj), state);
-    }
-    else if ((flags & 0x1000) != 0)
-    {
-        Tricky_resumeAfterCommand((GameObject*)(obj), state);
-    }
-    else if ((flags & 0x20000000) != 0)
-    {
-        if ((flags & 0x400) != 0)
-        {
+    if ((flags & 0x800) != 0) {
+        tricky_handleDefeat(obj, state);
+    } else if ((flags & 0x1000) != 0) {
+        Tricky_resumeAfterCommand(obj, state);
+    } else if ((flags & 0x20000000) != 0) {
+        if ((flags & 0x400) != 0) {
             state->actionId = 3;
-            switch (((GameObject*)obj)->anim.romDefNo)
-            {
+            switch (obj->anim.romDefNo) {
             case ENEMY_SHARPCLAW_GR_OBJ:
             case ENEMY_SHARPCLAW_SN_OBJ:
             case ENEMY_SHARPCLAW_CO_OBJ:
@@ -1215,76 +977,73 @@ void enemyObjAnimUpdate(short* obj, EnemyState* state)
             case ENEMY_SHARPCLAW_SH_OBJ:
             case ENEMY_SHARPCLAW_SO_OBJ:
             case ENEMY_BOSSGENERAL_OBJ:
-                sharpClawUpdateAttack((GameObject*)(obj), (u8*)state);
+                sharpClawUpdateAttack(obj, (u8*)state);
                 break;
             case ENEMY_GUARDCLAW_OBJ:
             case 0x281:
-                guardClaw_update((GameObject*)obj, (u8*)state);
+                guardClaw_update(obj, (u8*)state);
                 break;
             case ENEMY_GCROBOTPATROL_OBJ:
-                gcRobotPatrol_update((GameObject*)obj, (u8*)state);
+                gcRobotPatrol_update(obj, (u8*)state);
                 break;
             case ENEMY_MIKALADON_OBJ:
-                mikaladon_update((GameObject*)obj, state);
+                mikaladon_update(obj, state);
                 break;
             case ENEMY_VAMBAT_OBJ:
             case ENEMY_FIREBAT_OBJ:
-                vambat_updateEngaged((GameObject*)(obj), state);
+                vambat_updateEngaged(obj, state);
                 break;
             case ENEMY_KOOSHY_OBJ:
-                kooshy_updateEngaged((GameObject*)(obj), state);
+                kooshy_updateEngaged(obj, state);
                 break;
             case ENEMY_WEEVIL_OBJ:
-                weevil_updateEngaged((GameObject*)(obj), state);
+                weevil_updateEngaged(obj, state);
                 break;
             case ENEMY_PINPON_OBJ:
-                pinPon_updateEngaged((GameObject*)(obj), (int*)state);
+                pinPon_updateEngaged(obj, (int*)state);
                 break;
             case ENEMY_RACHNOP_OBJ:
-                rachnopUpdateAttack((GameObject*)obj, state);
+                rachnopUpdateAttack(obj, state);
                 break;
             case ENEMY_SPITTINGEBA_OBJ:
-                spittingEbaUpdateEngaged((GameObject*)(obj), state);
+                spittingEbaUpdateEngaged(obj, state);
                 break;
             case ENEMY_WB_OBJ:
-                wbUpdateEngaged((GameObject*)obj, state);
+                wbUpdateEngaged(obj, state);
                 break;
             case ENEMY_MUTATEDEBA_OBJ:
-                mutatedEbaUpdateEngaged((GameObject*)obj, state);
+                mutatedEbaUpdateEngaged(obj, state);
                 break;
             case ENEMY_WHIRLPOOL_OBJ:
-                iceBaddie_enterWhirlpoolGroup((GameObject*)obj, state);
+                iceBaddie_enterWhirlpoolGroup(obj, state);
                 break;
             case ENEMY_SNOWWORM_OBJ:
             case ENEMY_SNOWWORM_BABY_OBJ:
-                snowworm_update((GameObject*)obj, (u8*)state);
+                snowworm_update(obj, (u8*)state);
                 break;
             case ENEMY_HOODEDZYCK_OBJ:
-                hoodedZyck_update((GameObject*)obj, (u8*)state);
+                hoodedZyck_update(obj, (u8*)state);
                 break;
             case ENEMY_BATTLEDROID_OBJ:
-                battleDroidUpdateAttack((GameObject*)obj, state);
+                battleDroidUpdateAttack(obj, state);
                 break;
             case ENEMY_FIRECRAWLER_OBJ:
             case ENEMY_REDEYE_OBJ:
             case ENEMY_SHADOWHUNTER_OBJ:
             case ENEMY_SWAMPSTRIDER_OBJ:
-                crawler_update((GameObject*)obj, (u8*)state);
+                crawler_update(obj, (u8*)state);
                 break;
             case ENEMY_HAGABONMK2_OBJ:
-                hagabonMK2_updateB((GameObject*)obj, (u8*)state);
+                hagabonMK2_updateB(obj, (u8*)state);
                 break;
             case 0x7c7:
             default:
-                battleDroidUpdateAttack((GameObject*)obj, state);
+                battleDroidUpdateAttack(obj, state);
                 break;
             }
-        }
-        else
-        {
+        } else {
             state->actionId = 4;
-            switch (((GameObject*)obj)->anim.romDefNo)
-            {
+            switch (obj->anim.romDefNo) {
             case ENEMY_SHARPCLAW_GR_OBJ:
             case ENEMY_SHARPCLAW_SN_OBJ:
             case ENEMY_SHARPCLAW_CO_OBJ:
@@ -1292,116 +1051,103 @@ void enemyObjAnimUpdate(short* obj, EnemyState* state)
             case ENEMY_SHARPCLAW_SH_OBJ:
             case ENEMY_SHARPCLAW_SO_OBJ:
             case ENEMY_BOSSGENERAL_OBJ:
-                sharpClawUpdateApproach((GameObject*)(obj), (void*)state);
+                sharpClawUpdateApproach(obj, (void*)state);
                 break;
             case ENEMY_GUARDCLAW_OBJ:
             case 0x281:
-                guardClaw_update((GameObject*)obj, (u8*)state);
+                guardClaw_update(obj, (u8*)state);
                 break;
             case ENEMY_GCROBOTPATROL_OBJ:
-                gcRobotPatrol_update((GameObject*)obj, (u8*)state);
+                gcRobotPatrol_update(obj, (u8*)state);
                 break;
             case ENEMY_MIKALADON_OBJ:
-                mikaladon_update((GameObject*)obj, state);
+                mikaladon_update(obj, state);
                 break;
             case ENEMY_VAMBAT_OBJ:
             case ENEMY_FIREBAT_OBJ:
-                vambat_updateEngaged((GameObject*)(obj), state);
+                vambat_updateEngaged(obj, state);
                 break;
             case ENEMY_KOOSHY_OBJ:
-                kooshy_updateEngaged((GameObject*)(obj), state);
+                kooshy_updateEngaged(obj, state);
                 break;
             case ENEMY_WEEVIL_OBJ:
-                weevil_updateEngaged((GameObject*)(obj), state);
+                weevil_updateEngaged(obj, state);
                 break;
             case ENEMY_PINPON_OBJ:
-                pinPon_updateEngaged((GameObject*)(obj), (int*)state);
+                pinPon_updateEngaged(obj, (int*)state);
                 break;
             case ENEMY_RACHNOP_OBJ:
-                rachnopUpdateApproach((GameObject*)obj, state);
+                rachnopUpdateApproach(obj, state);
                 break;
             case ENEMY_SPITTINGEBA_OBJ:
-                spittingEbaUpdateEngaged((GameObject*)(obj), state);
+                spittingEbaUpdateEngaged(obj, state);
                 break;
             case ENEMY_WB_OBJ:
-                wbUpdateEngaged((GameObject*)obj, state);
+                wbUpdateEngaged(obj, state);
                 break;
             case ENEMY_MUTATEDEBA_OBJ:
-                mutatedEbaUpdateEngaged((GameObject*)obj, state);
+                mutatedEbaUpdateEngaged(obj, state);
                 break;
             case ENEMY_WHIRLPOOL_OBJ:
-                iceBaddie_enterWhirlpoolGroup((GameObject*)obj, state);
+                iceBaddie_enterWhirlpoolGroup(obj, state);
                 break;
             case ENEMY_SNOWWORM_OBJ:
             case ENEMY_SNOWWORM_BABY_OBJ:
-                snowworm_update((GameObject*)obj, (u8*)state);
+                snowworm_update(obj, (u8*)state);
                 break;
             case ENEMY_HOODEDZYCK_OBJ:
-                hoodedZyck_updateB((GameObject*)obj, (u8*)state);
+                hoodedZyck_updateB(obj, (u8*)state);
                 break;
             case ENEMY_BATTLEDROID_OBJ:
-                battleDroidUpdate((GameObject*)obj, state);
+                battleDroidUpdate(obj, state);
                 break;
             case ENEMY_FIRECRAWLER_OBJ:
             case ENEMY_REDEYE_OBJ:
             case ENEMY_SHADOWHUNTER_OBJ:
             case ENEMY_SWAMPSTRIDER_OBJ:
-                crawler_updateB((GameObject*)obj, (u8*)state);
+                crawler_updateB(obj, (u8*)state);
                 break;
             case ENEMY_HAGABONMK2_OBJ:
-                hagabonMK2_update((GameObject*)obj, (u8*)state);
+                hagabonMK2_update(obj, (u8*)state);
                 break;
             case 0x7c7:
             default:
-                battleDroidUpdate((GameObject*)obj, state);
+                battleDroidUpdate(obj, state);
                 break;
             }
         }
-    }
-    else if ((flags & 0x100) != 0)
-    {
+    } else if ((flags & 0x100) != 0) {
         state->actionId = 2;
-        if (((state->controlFlags & 0x100) != 0) && ((state->prevControlFlags & 0x100) == 0))
-        {
+        if (((state->controlFlags & 0x100) != 0) && ((state->prevControlFlags & 0x100) == 0)) {
+            f32 moveSpeedScale = state->moveSpeedScale2;
             int moveId = state->moveId2;
-            if (fhConfigRevision() == 1 && state->moveSpeedScale2 == 0.0f)
-            {
+            if (fhConfigRevision() == 1 && moveSpeedScale == 0.0f) {
                 state->animPlaySpeed = 0.0f;
-            }
-            else
-            {
-                state->animPlaySpeed = 1.0f / (60.0f * state->moveSpeedScale2);
+            } else {
+                state->animPlaySpeed = 1.0f / (60.0f * moveSpeedScale);
             }
             state->rootMotionFlags = 1;
             ObjAnim_SetCurrentMove(obj, moveId, 0.0f, OBJANIM_MOVE_CONTROL_SKIP_EVENT_COUNTDOWN);
-            if (*(void**)(obj + 0x2a) != 0)
-            {
-                ((ObjHitsPriorityState*)((GameObject*)obj)->anim.hitReactState)->suppressOutgoingHits = 0;
+            if (obj->anim.hitReactState != 0) {
+                ((ObjHitsPriorityState*)obj->anim.hitReactState)->suppressOutgoingHits = 0;
             }
         }
-        if ((state->controlFlags & 0x40000000) != 0)
-        {
+        if ((state->controlFlags & BADDIE_CONTROL_SEQUENCE_DRIVEN) != 0) {
             state->animPlaySpeed = 0.0055555557f;
             state->rootMotionFlags = 0;
             ObjAnim_SetCurrentMove(obj, 0, 0.0f, 0);
-            if (*(void**)(obj + 0x2a) != 0)
-            {
-                ((ObjHitsPriorityState*)((GameObject*)obj)->anim.hitReactState)->suppressOutgoingHits = 0;
+            if (obj->anim.hitReactState != 0) {
+                ((ObjHitsPriorityState*)obj->anim.hitReactState)->suppressOutgoingHits = 0;
             }
-            state->controlFlags &= ~0x100LL;
-            ((GameObject*)obj)->anim.alpha = 0xff;
+            state->controlFlags &= ~0x100;
+            obj->anim.alpha = 0xff;
+        } else {
+            obj->anim.alpha = (u8)(int)(255.0f * obj->anim.currentMoveProgress);
+            obj->anim.flags = obj->anim.flags & ~OBJANIM_FLAG_HIDDEN;
         }
-        else
-        {
-            ((GameObject*)obj)->anim.alpha = (u8)(int)(255.0f * ((GameObject*)obj)->anim.currentMoveProgress);
-            ((GameObject*)obj)->anim.flags = ((GameObject*)obj)->anim.flags & ~OBJANIM_FLAG_HIDDEN;
-        }
-    }
-    else
-    {
+    } else {
         state->actionId = 5;
-        switch (((GameObject*)obj)->anim.romDefNo)
-        {
+        switch (obj->anim.romDefNo) {
         case ENEMY_SHARPCLAW_GR_OBJ:
         case ENEMY_SHARPCLAW_SN_OBJ:
         case ENEMY_SHARPCLAW_CO_OBJ:
@@ -1409,217 +1155,176 @@ void enemyObjAnimUpdate(short* obj, EnemyState* state)
         case ENEMY_SHARPCLAW_SH_OBJ:
         case ENEMY_SHARPCLAW_SO_OBJ:
         case ENEMY_BOSSGENERAL_OBJ:
-            sharpClawUpdateIdle((GameObject*)obj, (u8*)state);
+            sharpClawUpdateIdle(obj, (u8*)state);
             break;
         case ENEMY_GUARDCLAW_OBJ:
         case 0x281:
-            guardClaw_update((GameObject*)obj, (u8*)state);
+            guardClaw_update(obj, (u8*)state);
             break;
         case ENEMY_GCROBOTPATROL_OBJ:
-            gcRobotPatrol_update((GameObject*)obj, (u8*)state);
+            gcRobotPatrol_update(obj, (u8*)state);
             break;
         case ENEMY_MIKALADON_OBJ:
-            mikaladon_update((GameObject*)obj, state);
+            mikaladon_update(obj, state);
             break;
         case ENEMY_VAMBAT_OBJ:
         case ENEMY_FIREBAT_OBJ:
-            vambat_updateIdle((GameObject*)(obj), state);
+            vambat_updateIdle(obj, state);
             break;
         case ENEMY_KOOSHY_OBJ:
-            kooshy_updateIdle((GameObject*)(obj), state);
+            kooshy_updateIdle(obj, state);
             break;
         case ENEMY_WEEVIL_OBJ:
-            weevil_updateIdle((GameObject*)(obj), state);
+            weevil_updateIdle(obj, state);
             break;
         case ENEMY_PINPON_OBJ:
-            pinPon_updateIdle((GameObject*)(obj), state);
+            pinPon_updateIdle(obj, state);
             break;
         case ENEMY_RACHNOP_OBJ:
-            rachnopUpdateIdle((GameObject*)obj, state);
+            rachnopUpdateIdle(obj, state);
             break;
         case ENEMY_SPITTINGEBA_OBJ:
-            spittingEbaUpdateIdle((GameObject*)(obj), state);
+            spittingEbaUpdateIdle(obj, state);
             break;
         case ENEMY_WB_OBJ:
-            wbUpdateIdle((GameObject*)obj, state);
+            wbUpdateIdle(obj, state);
             break;
         case ENEMY_MUTATEDEBA_OBJ:
-            mutatedEbaUpdateIdle((GameObject*)obj, state);
+            mutatedEbaUpdateIdle(obj, state);
             break;
         case ENEMY_WHIRLPOOL_OBJ:
-            iceBaddie_leaveWhirlpoolGroup((GameObject*)obj, state);
+            iceBaddie_leaveWhirlpoolGroup(obj, state);
             break;
         case ENEMY_SNOWWORM_OBJ:
         case ENEMY_SNOWWORM_BABY_OBJ:
-            snowworm_applyReactionState((GameObject*)obj, (int*)state);
+            snowworm_applyReactionState(obj, (int*)state);
             break;
         case ENEMY_HOODEDZYCK_OBJ:
-            hoodedZyck_updateIdle((GameObject*)(obj), state);
+            hoodedZyck_updateIdle(obj, state);
             break;
         case ENEMY_BATTLEDROID_OBJ:
-            battleDroidUpdate((GameObject*)obj, state);
+            battleDroidUpdate(obj, state);
             break;
         case ENEMY_FIRECRAWLER_OBJ:
         case ENEMY_REDEYE_OBJ:
         case ENEMY_SHADOWHUNTER_OBJ:
         case ENEMY_SWAMPSTRIDER_OBJ:
-            crawler_updateC((GameObject*)obj, (u8*)state);
+            crawler_updateC(obj, (u8*)state);
             break;
         case ENEMY_HAGABONMK2_OBJ:
-            hagabonMK2_updateB((GameObject*)obj, (u8*)state);
+            hagabonMK2_updateB(obj, (u8*)state);
             break;
         case 0x7c7:
         default:
-            battleDroidUpdate((GameObject*)obj, state);
+            battleDroidUpdate(obj, state);
             break;
         }
     }
-    if (state->actionId != state->prevActionId)
-    {
-        state->controlFlags = state->controlFlags | 0x80000000;
-    }
-    else
-    {
+    if (state->actionId != state->prevActionId) {
+        state->controlFlags |= BADDIE_CONTROL_JUST_TRIGGERED;
+    } else {
         state->controlFlags = state->controlFlags & 0x7fffffff;
     }
     res.eventCount = 0;
-    if (ObjAnim_AdvanceCurrentMove(obj, state->animPlaySpeed,
-                                                                    timeDelta, (ObjAnimEventList*)&res) != 0)
-    {
-        state->controlFlags |= 0x40000000LL;
-    }
-    else
-    {
-        state->controlFlags &= ~0x40000000LL;
+    if (ObjAnim_AdvanceCurrentMove(obj, state->animPlaySpeed, timeDelta, (ObjAnimEventList*)&res) != 0) {
+        state->controlFlags |= BADDIE_CONTROL_SEQUENCE_DRIVEN;
+    } else {
+        state->controlFlags &= ~BADDIE_CONTROL_SEQUENCE_DRIVEN;
     }
     state->animEventMask = 0;
-    for (i = 0; i < res.eventCount; i++)
-    {
+    for (i = 0; i < res.eventCount; i++) {
         state->animEventMask |= 1 << res.events[i];
     }
     vy = 0.0f;
-    if ((((state->flags2E4 & 0x20) != 0) &&
-         ((state->flags2E4 & 0x400000) == 0)) &&
-        (((state->controlFlags & 0x1800) == 0) && ((state->rootMotionFlags & 4) == 0)))
-    {
-        vy = -(state->gravity * timeDelta - ((GameObject*)obj)->anim.velocityY);
+    if ((((state->flags2E4 & 0x20) != 0) && ((state->flags2E4 & 0x400000) == 0)) &&
+        (((state->controlFlags & 0x1800) == 0) && ((state->rootMotionFlags & 4) == 0))) {
+        vy = -(state->gravity * timeDelta - obj->anim.velocityY);
     }
-    vel = ((GameObject*)obj)->anim.velocityX;
-    ((GameObject*)obj)->anim.velocityX =
-        (vel < -10.0f) ? -10.0f : ((vel > 10.0f) ? 10.0f : vel);
-    vel = ((GameObject*)obj)->anim.velocityY;
-    ((GameObject*)obj)->anim.velocityY =
-        (vel < -10.0f) ? -10.0f : ((vel > 10.0f) ? 10.0f : vel);
-    vel = ((GameObject*)obj)->anim.velocityZ;
-    ((GameObject*)obj)->anim.velocityZ =
-        (vel < -10.0f) ? -10.0f : ((vel > 10.0f) ? 10.0f : vel);
+    vel = obj->anim.velocityX;
+    obj->anim.velocityX = (vel < -10.0f) ? -10.0f : ((vel > 10.0f) ? 10.0f : vel);
+    vel = obj->anim.velocityY;
+    obj->anim.velocityY = (vel < -10.0f) ? -10.0f : ((vel > 10.0f) ? 10.0f : vel);
+    vel = obj->anim.velocityZ;
+    obj->anim.velocityZ = (vel < -10.0f) ? -10.0f : ((vel > 10.0f) ? 10.0f : vel);
     mode = 0;
-    if (((state->flags2E4 & 0x80) != 0) && (state->rootMotionFlags != 0))
-    {
+    if (((state->flags2E4 & 0x80) != 0) && (state->rootMotionFlags != 0)) {
         mode = 1;
-    }
-    else if ((state->flags2E4 & 0x100) != 0)
-    {
+    } else if ((state->flags2E4 & 0x100) != 0) {
         mode = 2;
-    }
-    else if ((state->flags2E4 & 0x10) != 0)
-    {
+    } else if ((state->flags2E4 & 0x10) != 0) {
         mode = 3;
     }
-    if (((state->flags2E4 & 0x200) != 0) && ((state->controlFlags & 0x4010) != 0))
-    {
+    if (((state->flags2E4 & 0x200) != 0) && ((state->controlFlags & 0x4010) != 0)) {
         mode = 3;
     }
-    if (mode == 1)
-    {
+    if (mode == 1) {
         f32 zero;
         dx = (dz = 0.0f);
         dy = dz;
-        if ((state->rootMotionFlags & 2) != 0)
-        {
+        if ((state->rootMotionFlags & 2) != 0) {
             dx = res.dx * oneOverTimeDelta;
         }
-        if ((state->rootMotionFlags & 4) != 0)
-        {
+        if ((state->rootMotionFlags & 4) != 0) {
             dy = res.dy * oneOverTimeDelta;
         }
-        if ((state->rootMotionFlags & 1) != 0)
-        {
+        if ((state->rootMotionFlags & 1) != 0) {
             dz = -res.dz * oneOverTimeDelta;
         }
-        if ((state->rootMotionFlags & 8) != 0)
-        {
-            ((GameObject*)obj)->anim.rotX += res.dAngle;
+        if ((state->rootMotionFlags & 8) != 0) {
+            obj->anim.rotX += res.dAngle;
         }
-        rec.rotX = ((GameObject*)obj)->anim.rotX;
-        rec.rotY = ((GameObject*)obj)->anim.rotY;
-        rec.rotZ = ((GameObject*)obj)->anim.rotZ;
+        rec.rotX = obj->anim.rotX;
+        rec.rotY = obj->anim.rotY;
+        rec.rotZ = obj->anim.rotZ;
         rec.scale = 1.0f;
         zero = 0.0f;
         rec.x = zero;
         rec.y = zero;
         rec.z = zero;
         setMatrixFromObjectPos(mtx, &rec);
-        if ((state->rootMotionFlags & 4) != 0)
-        {
-            Matrix_TransformPoint(mtx, dx, dy, -dz, (f32*)(obj + 0x12), (f32*)(obj + 0x14), (f32*)(obj + 0x16));
+        if ((state->rootMotionFlags & 4) != 0) {
+            Matrix_TransformPoint(mtx, dx, dy, -dz, &obj->anim.velocityX, &obj->anim.velocityY, &obj->anim.velocityZ);
+        } else {
+            Matrix_TransformPoint(mtx, dx, 0.0f, -dz, &obj->anim.velocityX, &outY, &obj->anim.velocityZ);
         }
-        else
-        {
-            Matrix_TransformPoint(mtx, dx, 0.0f, -dz, (f32*)(obj + 0x12), &outY, (f32*)(obj + 0x16));
-        }
-    }
-    else if (mode == 2)
-    {
-        if (ObjAnim_SampleRootCurvePhase((ObjAnimComponent*)obj,
-                                         sqrtf(((GameObject*)obj)->anim.velocityX * ((GameObject*)obj)->anim.velocityX +
-                                               ((GameObject*)obj)->anim.velocityZ * ((GameObject*)obj)->anim.velocityZ),
-                                         &phase) != 0)
-        {
+    } else if (mode == 2) {
+        if (ObjAnim_SampleRootCurvePhase(obj,
+                                         sqrtf(obj->anim.velocityX * obj->anim.velocityX +
+                                               obj->anim.velocityZ * obj->anim.velocityZ),
+                                         &phase) != 0) {
             state->animPlaySpeed = phase;
         }
-    }
-    else if (mode == 3)
-    {
-        if ((state->flags2F1 & 0x80) == 0)
-        {
-            ((GameObject*)obj)->anim.velocityX =
-                ((GameObject*)obj)->anim.velocityX * powfBitEstimate(state->drag, timeDelta);
-            ((GameObject*)obj)->anim.velocityY =
-                ((GameObject*)obj)->anim.velocityY * powfBitEstimate(state->drag, timeDelta);
-            ((GameObject*)obj)->anim.velocityZ =
-                ((GameObject*)obj)->anim.velocityZ * powfBitEstimate(state->drag, timeDelta);
+    } else if (mode == 3) {
+        if ((state->flags2F1 & 0x80) == 0) {
+            obj->anim.velocityX =
+                obj->anim.velocityX * powfBitEstimate(state->drag, timeDelta);
+            obj->anim.velocityY =
+                obj->anim.velocityY * powfBitEstimate(state->drag, timeDelta);
+            obj->anim.velocityZ =
+                obj->anim.velocityZ * powfBitEstimate(state->drag, timeDelta);
         }
     }
-    Tricky_applyFloorResponse((GameObject*)(obj), state);
-    if (((state->flags2E4 & 0x400000) != 0) || ((state->controlFlags & 0x8100000) != 0))
-    {
-        if ((state->flags2F1 & 0x80) == 0)
-        {
-            objMove((GameObject*)obj, ((GameObject*)obj)->anim.velocityX * timeDelta, ((GameObject*)obj)->anim.velocityY * timeDelta,
-                    ((GameObject*)obj)->anim.velocityZ * timeDelta);
+    enemy_applyFloorResponse(obj, state);
+    if (((state->flags2E4 & 0x400000) != 0) || ((state->controlFlags & 0x8100000) != 0)) {
+        if ((state->flags2F1 & 0x80) == 0) {
+            objMove(obj, obj->anim.velocityX * timeDelta,
+                    obj->anim.velocityY * timeDelta, obj->anim.velocityZ * timeDelta);
         }
-    }
-    else if ((state->flags2E4 & 0x20) != 0)
-    {
-        f32 newY = (((GameObject*)obj)->anim.velocityY * timeDelta + ((GameObject*)obj)->anim.localPosY) -
+    } else if ((state->flags2E4 & 0x20) != 0) {
+        f32 newY = (obj->anim.velocityY * timeDelta + obj->anim.localPosY) -
                    0.5f * (state->gravity * (timeDelta * timeDelta));
-        if ((state->flags2F1 & 0x80) == 0)
-        {
-            objMove((GameObject*)obj, ((GameObject*)obj)->anim.velocityX * timeDelta, newY - ((GameObject*)obj)->anim.localPosY,
-                    ((GameObject*)obj)->anim.velocityZ * timeDelta);
-            ((GameObject*)obj)->anim.velocityY = vy;
+        if ((state->flags2F1 & 0x80) == 0) {
+            objMove(obj, obj->anim.velocityX * timeDelta,
+                    newY - obj->anim.localPosY, obj->anim.velocityZ * timeDelta);
+            obj->anim.velocityY = vy;
         }
-    }
-    else if ((state->flags2F1 & 0x80) == 0)
-    {
-        objMove((GameObject*)obj, ((GameObject*)obj)->anim.velocityX * timeDelta, ((GameObject*)obj)->anim.velocityY * timeDelta,
-                ((GameObject*)obj)->anim.velocityZ * timeDelta);
+    } else if ((state->flags2F1 & 0x80) == 0) {
+        objMove(obj, obj->anim.velocityX * timeDelta,
+                obj->anim.velocityY * timeDelta, obj->anim.velocityZ * timeDelta);
     }
 }
 
-void baddie_updateEngagementState(GameObject* obj, EnemyState* sub)
-{
+void baddie_updateEngagementState(GameObject* obj, EnemyState* sub) {
     GameObject* player;
     int* tricky;
     GameObject* target;
@@ -1629,132 +1334,100 @@ void baddie_updateEngagementState(GameObject* obj, EnemyState* sub)
     tricky = (int*)getTrickyObject();
     target = sub->trackedObj;
     if (target != NULL && (sub->flags2E4 & 0x10000) == 0 &&
-        (target != player || (player->objectFlags & OBJECT_OBJFLAG_PARENT_SLACK) == 0))
-    {
-        sub->controlFlags &= ~0x800000LL;
+        (target != player || (player->objectFlags & OBJECT_OBJFLAG_PARENT_SLACK) == 0)) {
+        sub->controlFlags &= ~0x800000;
         camTarget = (GameObject*)(*gCameraInterface)->getOverrideTarget();
-        if (camTarget == obj)
-        {
-            sub->controlFlags |= 0x800200LL;
+        if (camTarget == obj) {
+            sub->controlFlags |= 0x800200;
         }
         {
             u16 dist = sub->targetDist;
             u16 near = (u16)(int)sub->sightRange;
-            if (dist < near)
-            {
-                sub->controlFlags |= 0x400LL;
-                sub->controlFlags &= ~0x200LL;
-            }
-            else
-            {
+            if (dist < near) {
+                sub->controlFlags |= 0x400;
+                sub->controlFlags &= ~0x200;
+            } else {
                 f32 midf = sub->aggroRange;
                 u16 mid = (u16)(int)midf;
-                if (dist < mid)
-                {
-                    sub->controlFlags |= 0x200LL;
-                    sub->controlFlags &= ~0x400LL;
-                }
-                else
-                {
+                if (dist < mid) {
+                    sub->controlFlags |= 0x200;
+                    sub->controlFlags &= ~0x400;
+                } else {
                     u16 far = (u16)(int)(1.39f * midf);
-                    if (dist > far)
-                    {
-                        sub->controlFlags &= ~0x20000600LL;
+                    if (dist > far) {
+                        sub->controlFlags &= ~0x20000600;
                     }
                 }
             }
         }
-    }
-    else
-    {
-        sub->controlFlags &= ~0x800600LL;
+    } else {
+        sub->controlFlags &= ~0x800600;
         if ((sub->flags2E4 & 0x10000) != 0 ||
-            (sub->trackedObj == player &&
-             (player->objectFlags & OBJECT_OBJFLAG_PARENT_SLACK) != 0))
-        {
-            sub->controlFlags &= ~0x20000000LL;
+            (sub->trackedObj == player && (player->objectFlags & OBJECT_OBJFLAG_PARENT_SLACK) != 0)) {
+            sub->controlFlags &= ~0x20000000;
         }
     }
-    sub->controlFlags &= ~0x76f0008LL;
-    if (tricky != NULL)
-    {
+    sub->controlFlags &= ~0x76f0008;
+    if (tricky != NULL) {
         u8 r = TRICKY_INTERFACE(tricky)->isPlayingBall((GameObject*)tricky);
-        if (r != 0)
-            sub->controlFlags |= 0x200000LL;
+        if (r != 0) {
+            sub->controlFlags |= 0x200000;
+        }
     }
-    if (sub->trackedObj == player)
-    {
-        if (playerIsDisguised(player) != 0)
-        {
-            sub->controlFlags |= 8LL;
-            if ((sub->flags2E4 & BADDIE_CONTROL_PATH_FOLLOW) != 0)
-            {
-                sub->controlFlags &= ~0x800600LL;
+    if (sub->trackedObj == player) {
+        if (playerIsDisguised(player) != 0) {
+            sub->controlFlags |= 8;
+            if ((sub->flags2E4 & BADDIE_CONTROL_PATH_FOLLOW) != 0) {
+                sub->controlFlags &= ~0x800600;
             }
         }
     }
-    if ((sub->controlFlags & 0x20000600) != 0)
-    {
-        if ((sub->flags2E4 & 0x1000) != 0)
-        {
-            u8 r = baddie_canSeeTarget(obj, sub, &obj->anim.worldPosX,
-                                           (u8*)sub->trackedObj + 0x18);
-            if (r != 0)
-                sub->controlFlags |= 0x1000000LL;
-            if ((sub->controlFlags & 0x1000000) == 0)
-            {
-                sub->controlFlags &= ~0x20000000LL;
+    if ((sub->controlFlags & 0x20000600) != 0) {
+        if ((sub->flags2E4 & 0x1000) != 0) {
+            u8 r = baddie_canSeeTarget(obj, sub, &obj->anim.worldPosX, (u8*)sub->trackedObj + 0x18);
+            if (r != 0) {
+                sub->controlFlags |= 0x1000000;
             }
-        }
-        else
-        {
-            sub->controlFlags |= 0x1000000LL;
+            if ((sub->controlFlags & 0x1000000) == 0) {
+                sub->controlFlags &= ~0x20000000;
+            }
+        } else {
+            sub->controlFlags |= 0x1000000;
         }
         {
             u16 mode = sub->turnOctant;
-            if (mode < 2 || mode > 5)
-            {
-                sub->controlFlags |= 0x400000LL;
-            }
-            else if ((sub->controlFlags & 0x1000000) != 0)
-            {
-                sub->controlFlags |= 0x2000000LL;
+            if (mode < 2 || mode > 5) {
+                sub->controlFlags |= 0x400000;
+            } else if ((sub->controlFlags & 0x1000000) != 0) {
+                sub->controlFlags |= 0x2000000;
             }
         }
-        if ((sub->flags2E4 & 0x4000) == 0)
-        {
+        if ((sub->flags2E4 & 0x4000) == 0) {
             f32* t = (f32*)sub->trackedObj;
             f32 mag = sqrtf(t[11] * t[11] + (t[9] * t[9] + t[10] * t[10]));
-            if (mag > 0.5f)
-                sub->controlFlags |= 0x4000000LL;
+            if (mag > 0.5f) {
+                sub->controlFlags |= 0x4000000;
+            }
         }
         if ((sub->controlFlags & 0x600) != 0 && (sub->controlFlags & 0x6800000) != 0 &&
-            (sub->controlFlags & 0x1000000) != 0)
-        {
-            sub->controlFlags |= 0x20000000LL;
+            (sub->controlFlags & 0x1000000) != 0) {
+            sub->controlFlags |= 0x20000000;
         }
-        if ((sub->controlFlags & 0x20000000) != 0)
-        {
-            if ((sub->flags2E4 & 0x40) != 0)
-            {
+        if ((sub->controlFlags & 0x20000000) != 0) {
+            if ((sub->flags2E4 & 0x40) != 0) {
                 baddie_updateSightQuadrants(obj, sub, sub->sightRange);
-            }
-            else
-            {
-                sub->controlFlags |= 0xf0000LL;
+            } else {
+                sub->controlFlags |= 0xf0000;
             }
         }
     }
-    if (sub->current == 0)
-    {
-        sub->controlFlags |= 0x800LL;
+    if (sub->current == 0) {
+        sub->controlFlags |= 0x800;
     }
 }
-void baddieTurnTowardTarget(GameObject* node, EnemyState* sub)
-{
+void baddieTurnTowardTarget(GameObject* node, EnemyState* sub) {
     GameObject* target = sub->trackedObj;
-    if (target != NULL)
-    {
+    if (target != NULL) {
         f32 d[3];
         f32* dp = d;
         int raw;
@@ -1762,32 +1435,28 @@ void baddieTurnTowardTarget(GameObject* node, EnemyState* sub)
         f32 dist;
         u16 ua;
 
-        if ((sub->flags2E4 & 0x8000) != 0)
-        {
+        if ((sub->flags2E4 & 0x8000) != 0) {
             dp[0] = node->anim.worldPosX - target->anim.worldPosX;
             dp[1] = 0.0f;
             dp[2] = node->anim.worldPosZ - target->anim.worldPosZ;
-        }
-        else
-        {
+        } else {
             dp[0] = node->anim.worldPosX - target->anim.worldPosX;
             dp[1] = node->anim.worldPosY - target->anim.worldPosY;
             dp[2] = node->anim.worldPosZ - target->anim.worldPosZ;
         }
         ua = getAngle(-dp[0], -dp[2]);
-        if ((int*)node->anim.parent != NULL)
-        {
+        if ((int*)node->anim.parent != NULL) {
             raw = (s16)(node->anim.rotX + *(s16*)node->anim.parent);
-        }
-        else
-        {
+        } else {
             raw = node->anim.rotX;
         }
         delta = ua - (u16)(s16)raw;
-        if (delta > 0x8000)
+        if (delta > 0x8000) {
             delta -= 0xFFFF;
-        if (delta < -0x8000)
+        }
+        if (delta < -0x8000) {
             delta += 0xFFFF;
+        }
         sub->turnAngleDelta = delta;
         sub->turnOctant = (u32)(u16)delta >> 13;
 
@@ -1808,8 +1477,7 @@ void baddieTurnTowardTarget(GameObject* node, EnemyState* sub)
 
         {
             GameObject* targetObj = sub->trackedObj;
-            *(s16*)&sub->targetHeightDelta =
-                (s16)(targetObj->anim.worldPosY - node->anim.worldPosY);
+            *(s16*)&sub->targetHeightDelta = (s16)(targetObj->anim.worldPosY - node->anim.worldPosY);
         }
     }
 }
@@ -1822,84 +1490,104 @@ u32 gEnemyTargetAngleFlagClearMask[] = {
     0x10000, 0x20000, 0x20000, 0x40000, 0x40000, 0x80000, 0x80000, 0x10000,
 };
 
-static void enemy_initFromDescriptor(GameObject* obj, u8* setup)
-{
+static void enemy_initFromDescriptor(GameObject* obj, u8* setup) {
     enemy_init(obj, setup, 0);
 }
 
+OBJECT_INIT_ADAPTER(gBaddieObjDescriptorInitAdapter, enemy_initFromDescriptor, obj, placement)
+OBJECT_TYPE_ID_ADAPTER(gBaddieObjDescriptorTypeIdAdapter, enemy_getObjectTypeId)
+OBJECT_EXTRA_SIZE_ADAPTER(gBaddieObjDescriptorExtraSizeAdapter, enemy_getExtraSize)
 
+RESOURCE_ACQUIRE_ADAPTER(gBaddieObjDescriptorAcquire, enemy_initialise)
 
-int enemy_SeqFn(GameObject* node, int unused, ObjSeqState* animUpdate)
-{
+ObjectDescriptor gBaddieObjDescriptor = {
+    {
+        {
+            0,
+            0,
+            0,
+            OBJECT_DESCRIPTOR_FLAGS_10_SLOTS,
+        },
+        gBaddieObjDescriptorAcquire,
+        enemy_release,
+    },
+    0,
+    gBaddieObjDescriptorInitAdapter,
+    enemy_update,
+    enemy_hitDetect,
+    enemy_render,
+    enemy_free,
+    gBaddieObjDescriptorTypeIdAdapter,
+    gBaddieObjDescriptorExtraSizeAdapter,
+};
+
+int enemy_SeqFn(GameObject* node, int unused, ObjSeqState* animUpdate) {
     char* sub = (char*)node->extra;
-    s8* n29 = (s8*)node->anim.placementData;
+    EnemyState* enemyState = (EnemyState*)sub;
+    EnemyPlacement* placement = (EnemyPlacement*)node->anim.placementData;
     int i;
     GameObject* obj;
 
-    if (node->userData1 != 0)
+    if (node->userData1 != 0) {
         return 0;
-    ((EnemyState*)sub)->controlFlags |= 0x8000LL;
-    memcpy(&((EnemyState*)sub)->prevLookDirX, &((EnemyState*)sub)->lookDirX, 0xc);
-    memcpy(&((EnemyState*)sub)->lookDirX, &node->anim.velocityX, 0xc);
-    for (i = 0; i < animUpdate->eventCount; i++)
-    {
-        switch (animUpdate->eventIds[i])
-        {
+    }
+    enemyState->controlFlags |= 0x8000;
+    memcpy(&enemyState->prevLookDirX, &enemyState->lookDirX, sizeof(Vec));
+    memcpy(&enemyState->lookDirX, &node->anim.velocityX, sizeof(Vec));
+    for (i = 0; i < animUpdate->eventCount; i++) {
+        switch (animUpdate->eventIds[i]) {
         case 1:
             obj = getTrickyObject();
-            if (obj != NULL)
-            {
+            if (obj != NULL) {
                 TRICKY_INTERFACE(obj)->commandPlayBall(obj, 1, node);
-                ((EnemyState*)sub)->controlFlags |= 0x200000LL;
-                ((EnemyState*)sub)->trackedObj = obj;
+                enemyState->controlFlags |= 0x200000;
+                enemyState->trackedObj = obj;
             }
             break;
         case 4:
             obj = Obj_GetPlayerObject();
-            if (obj != NULL)
-            {
-                ((EnemyState*)sub)->controlFlags &= ~0x200000LL;
-                ((EnemyState*)sub)->trackedObj = obj;
+            if (obj != NULL) {
+                enemyState->controlFlags &= ~0x200000;
+                enemyState->trackedObj = obj;
             }
             break;
         case 2:
-            if (node->anim.romDefNo == ENEMY_BOSSGENERAL_OBJ)
-                ((EnemyState*)sub)->weaponRomDefNo = 0x7a5;
-            else
-                ((EnemyState*)sub)->weaponRomDefNo = 0x33;
+            if (node->anim.romDefNo == ENEMY_BOSSGENERAL_OBJ) {
+                enemyState->weaponRomDefNo = 0x7a5;
+            } else {
+                enemyState->weaponRomDefNo = 0x33;
+            }
             break;
         case 3:
-            (*gObjectTriggerInterface)
-                ->setCamVars(CAMERA_MODE_COMBAT_RESOURCE_ID, sizeof(node), (uintptr_t)node, 0x3c);
+            (*gObjectTriggerInterface)->setCamVars(CAMERA_MODE_COMBAT_RESOURCE_ID, sizeof(node), (uintptr_t)node, 0x3c);
             break;
         case 6:
-            if (((EnemyState*)sub)->tailSimHandle != NULL)
-                ObjModelChain_SetEnabled(((EnemyState*)sub)->tailSimHandle, 1);
+            if (enemyState->tailSimHandle != NULL) {
+                ObjModelChain_SetEnabled(enemyState->tailSimHandle, 1);
+            }
             break;
         case 7:
-            if (((EnemyState*)sub)->tailSimHandle != NULL)
-                ObjModelChain_SetEnabled(((EnemyState*)sub)->tailSimHandle, 0);
+            if (enemyState->tailSimHandle != NULL) {
+                ObjModelChain_SetEnabled(enemyState->tailSimHandle, 0);
+            }
             break;
         }
     }
     baddieInstantiateWeapon(node, (EnemyState*)sub);
-    if (node->seqIndex == -1)
-    {
-        ((EnemyState*)sub)->flags2E8 &= ~3LL;
+    if (node->seqIndex == -1) {
+        enemyState->flags2E8 &= ~3;
         ObjHits_DisableObject(node);
         return 0;
     }
-    if ((((EnemyState*)sub)->controlFlags & 0x1800) == 0)
-    {
+    if ((enemyState->controlFlags & 0x1800) == 0) {
         baddieTurnTowardTarget(node, (EnemyState*)sub);
         baddie_updateEngagementState(node, (EnemyState*)sub);
     }
-    if (n29[0x2e] != -1)
-    {
-        if ((((EnemyState*)sub)->controlFlags & 0x600) != 0)
-        {
-            if (animUpdate->slot == node->seqIndex)
+    if (placement->triggerSequenceId != -1) {
+        if ((enemyState->controlFlags & 0x600) != 0) {
+            if (animUpdate->slot == node->seqIndex) {
                 return 4;
+            }
         }
     }
     return 0;
@@ -1910,30 +1598,22 @@ int enemy_SeqFn(GameObject* node, int unused, ObjSeqState* animUpdate)
  * locked on; on hit, leave controlFlags alone. Otherwise initialise the rom-curve walker with
  * (data, obj, 700.0f, &lbl_803DBC58, -1) and toggle
  * the 0x2000 bit based on the u8 result. */
-void sidekickToy_updateCurveTargetLatch(GameObject* obj)
-{
+void sidekickToy_updateCurveTargetLatch(GameObject* obj) {
     EnemyState* state = obj->extra;
     u8* data = *(u8**)state;
-    if ((state->controlFlags & BADDIE_CONTROL_PATH_FOLLOW) != 0)
-    {
-        if (baddie_canSeeTarget(obj, (EnemyState*)state, &obj->anim.worldPosX, data + 0x68) != 0)
-        {
+    if ((state->controlFlags & BADDIE_CONTROL_PATH_FOLLOW) != 0) {
+        if (baddie_canSeeTarget(obj, state, &obj->anim.worldPosX, data + 0x68) != 0) {
             return;
         }
     }
-    if ((*gRomCurveInterface)->initCurve(*(u8**)state, (void*)obj, 700.0f, (int*)&lbl_803DBC58, -1) != 0)
-    {
-        state->controlFlags &= ~(u64)BADDIE_CONTROL_PATH_FOLLOW;
-    }
-    else
-    {
-        state->controlFlags = state->controlFlags | BADDIE_CONTROL_PATH_FOLLOW;
+    if ((*gRomCurveInterface)->initCurve(*(u8**)state, (void*)obj, 700.0f, (int*)&lbl_803DBC58, -1) != 0) {
+        state->controlFlags &= ~BADDIE_CONTROL_PATH_FOLLOW;
+    } else {
+        state->controlFlags |= BADDIE_CONTROL_PATH_FOLLOW;
     }
 }
 
-int enemy_findNearbyEnemies(GameObject* obj, f32 radius, u8 flags, int max, EnemyTargetSearchResult* out)
-{
-    EnemyTargetSearchResult* cur[1];
+int enemy_findNearbyEnemies(GameObject* obj, f32 radius, u8 flags, int max, EnemyTargetSearchResult* out) {
     EnemyState* state;
     int resultCount;
     GameObject** arr;
@@ -1946,118 +1626,87 @@ int enemy_findNearbyEnemies(GameObject* obj, f32 radius, u8 flags, int max, Enem
     Vec d;
     void* dp = &d;
 
-    cur[0] = 0;
     state = obj->extra;
     count = 0;
     resultCount = 0;
-    if ((flags & 1) != 0)
-    {
+    if ((flags & 1) != 0) {
         tgt = objGetNearestTypeTo(ENEMY_OBJGROUP, obj, &radius);
         out->obj = tgt;
-        if (tgt != 0)
-        {
+        if (tgt != 0) {
             out->dist = radius;
             resultCount = 1;
-            if ((flags & 2) != 0)
-            {
-                if ((state->flags2E4 & 0x8000) != 0)
-                {
+            if ((flags & 2) != 0) {
+                if ((state->flags2E4 & 0x8000) != 0) {
                     d.x = obj->anim.worldPosX - out->obj->anim.worldPosX;
                     d.y = 0.0f;
                     d.z = obj->anim.worldPosZ - out->obj->anim.worldPosZ;
-                }
-                else
-                {
+                } else {
                     d.x = obj->anim.worldPosX - out->obj->anim.worldPosX;
                     d.y = obj->anim.worldPosY - out->obj->anim.worldPosY;
                     d.z = obj->anim.worldPosZ - out->obj->anim.worldPosZ;
                 }
                 diff = getAngle(-d.x, -d.z) & 0xffff;
-                if (obj->anim.parent != 0)
-                {
+                if (obj->anim.parent != 0) {
                     ang = (s16)(obj->anim.rotX + *(s16*)obj->anim.parent);
-                }
-                else
-                {
+                } else {
                     ang = obj->anim.rotX;
                 }
                 diff = diff - ((int)ang & 0xffffU);
-                if (0x8000 < (int)diff)
-                {
-                    diff = diff - 0xffff;
+                if ((int)diff > 0x8000) {
+                    diff -= 0xffff;
                 }
-                if ((int)diff < -0x8000)
-                {
-                    diff = diff + 0xffff;
+                if ((int)diff < -0x8000) {
+                    diff += 0xffff;
                 }
                 ang = (short)((diff & 0xffff) >> 0xd);
-                state->controlFlags = state->controlFlags & ~gEnemySelfAngleFlagClearMask[ang];
-                if ((flags & 4) != 0)
-                {
+                state->controlFlags &= ~gEnemySelfAngleFlagClearMask[ang];
+                if ((flags & 4) != 0) {
                     ((EnemyState*)out->obj->extra)->controlFlags &= ~gEnemyTargetAngleFlagClearMask[ang];
                 }
             }
         }
-    }
-    else
-    {
-        radius = radius * radius;
+    } else {
+        radius *= radius;
         arr = (GameObject**)objGetAllOfType(ENEMY_OBJGROUP, &count);
-        if (count != 0)
-        {
+        if (count != 0) {
             i = 0;
-            cur[0] = out;
-            for (; i < count; i++)
-            {
+            for (; i < count; i++) {
                 distSquared = vec3f_distanceSquared(&obj->anim.worldPosX, &arr[i]->anim.worldPosX);
-                if ((distSquared < radius) && (arr[i] != obj))
-                {
-                    cur[0]->obj = arr[i];
-                    cur[0]->dist = sqrtf(distSquared);
-                    if ((flags & 2) != 0)
-                    {
-                        if ((state->flags2E4 & 0x8000) != 0)
-                        {
-                            d.x = obj->anim.worldPosX - cur[0]->obj->anim.worldPosX;
+                if ((distSquared < radius) && (arr[i] != obj)) {
+                    out[resultCount].obj = arr[i];
+                    out[resultCount].dist = sqrtf(distSquared);
+                    if ((flags & 2) != 0) {
+                        if ((state->flags2E4 & 0x8000) != 0) {
+                            d.x = obj->anim.worldPosX - out[resultCount].obj->anim.worldPosX;
                             d.y = 0.0f;
-                            d.z = obj->anim.worldPosZ - cur[0]->obj->anim.worldPosZ;
-                        }
-                        else
-                        {
-                            d.x = obj->anim.worldPosX - cur[0]->obj->anim.worldPosX;
-                            d.y = obj->anim.worldPosY - cur[0]->obj->anim.worldPosY;
-                            d.z = obj->anim.worldPosZ - cur[0]->obj->anim.worldPosZ;
+                            d.z = obj->anim.worldPosZ - out[resultCount].obj->anim.worldPosZ;
+                        } else {
+                            d.x = obj->anim.worldPosX - out[resultCount].obj->anim.worldPosX;
+                            d.y = obj->anim.worldPosY - out[resultCount].obj->anim.worldPosY;
+                            d.z = obj->anim.worldPosZ - out[resultCount].obj->anim.worldPosZ;
                         }
                         diff = getAngle(-d.x, -d.z) & 0xffff;
-                        if (obj->anim.parent != 0)
-                        {
+                        if (obj->anim.parent != 0) {
                             ang = (s16)(obj->anim.rotX + *(s16*)obj->anim.parent);
-                        }
-                        else
-                        {
+                        } else {
                             ang = obj->anim.rotX;
                         }
                         diff = diff - ((int)ang & 0xffffU);
-                        if (0x8000 < (int)diff)
-                        {
-                            diff = diff - 0xffff;
+                        if ((int)diff > 0x8000) {
+                            diff -= 0xffff;
                         }
-                        if ((int)diff < -0x8000)
-                        {
-                            diff = diff + 0xffff;
+                        if ((int)diff < -0x8000) {
+                            diff += 0xffff;
                         }
                         ang = (short)((diff & 0xffff) >> 0xd);
-                        state->controlFlags =
-                            state->controlFlags & ~gEnemySelfAngleFlagClearMask[ang];
-                        if ((flags & 4) != 0)
-                        {
-                            ((EnemyState*)cur[0]->obj->extra)->controlFlags &= ~gEnemyTargetAngleFlagClearMask[ang];
+                        state->controlFlags &= ~gEnemySelfAngleFlagClearMask[ang];
+                        if ((flags & 4) != 0) {
+                            ((EnemyState*)out[resultCount].obj->extra)->controlFlags &=
+                                ~gEnemyTargetAngleFlagClearMask[ang];
                         }
                     }
-                    cur[0]++;
                     resultCount++;
-                    if (resultCount >= max)
-                    {
+                    if (resultCount >= max) {
                         i = count;
                     }
                 }
@@ -2067,46 +1716,35 @@ int enemy_findNearbyEnemies(GameObject* obj, f32 radius, u8 flags, int max, Enem
     return resultCount;
 }
 
-u8 enemy_getFreezeRecoverSeconds(GameObject* obj)
-{
+u8 enemy_getFreezeRecoverSeconds(GameObject* obj) {
     EnemyState* state;
     f32 freezeRecoverTimer;
     f32 zero;
-    if (obj != NULL)
-    {
+    if (obj != NULL) {
         state = obj->extra;
-    }
-    else
-    {
+    } else {
         return 0;
     }
-    if (state != NULL)
-    {
+    if (state != NULL) {
         freezeRecoverTimer = state->freezeRecoverTimer;
         zero = 0.0f;
-        if (freezeRecoverTimer != zero)
-        {
+        if (freezeRecoverTimer != zero) {
             return (u8)((s32)(freezeRecoverTimer / 30.0f) + 1);
-        }
-        else
-        {
+        } else {
             return 0;
         }
     }
     return 0;
 }
 
-void enemy_getCurveParams(GameObject* obj, int* outIdx, f32* outA, f32* outB)
-{
+void enemy_getCurveParams(GameObject* obj, int* outIdx, f32* outA, f32* outB) {
     EnemyState* state;
     f32 fz;
-    if (obj != NULL)
-    {
+    if (obj != NULL) {
         state = obj->extra;
-        if (state != NULL)
-        {
-            *outA = (f32)(u32)(state)->curveParamA / 255.0f;
-            *outB = (f32)(u32)(state)->curveParamB;
+        if (state != NULL) {
+            *outA = (f32)(u32)state->curveParamA / 255.0f;
+            *outB = (f32)(u32)state->curveParamB;
             *outIdx = state->curveIndex;
             return;
         }
@@ -2116,77 +1754,67 @@ void enemy_getCurveParams(GameObject* obj, int* outIdx, f32* outA, f32* outB)
     *outB = fz;
     *outIdx = 0;
 }
-void enemy_setHealthZero(GameObject* obj)
-{
+void enemy_setHealthZero(GameObject* obj) {
     EnemyState* state = obj->extra;
     state->current = 0;
 }
 
-f32 enemy_getHealthFraction(register GameObject* obj)
-{
+f32 enemy_getHealthFraction(register GameObject* obj) {
     register u16 maxHealth;
     register EnemyState* state;
     u16 curHealth;
     state = obj->extra;
-    if (state == NULL)
+    if (state == NULL) {
         return 0.0f;
+    }
     maxHealth = state->max;
-    if (maxHealth != 0)
-    {
+    if (maxHealth != 0) {
         curHealth = state->current;
-        if (curHealth != 0)
-        {
+        if (curHealth != 0) {
             return (f32)(u32)curHealth / (f32)(u32)maxHealth;
         }
     }
     return 0.0f;
 }
 
-void enemy_trackPlayer(GameObject* obj)
-{
+void enemy_trackPlayer(GameObject* obj) {
     EnemyState* state = obj->extra;
     state->trackedObj = Obj_GetPlayerObject();
 }
 
-void enemy_setTrackedObj(GameObject* obj, GameObject* target)
-{
+void enemy_setTrackedObj(GameObject* obj, GameObject* target) {
     ((EnemyState*)obj->extra)->trackedObj = target;
 }
 
-void enemy_steerVelocityToward(GameObject* obj, void* state, f32* desiredVec, f32 maxSpeed, f32 speedBand, f32 maxTurnRad, u8 clampToGround)
-{
+void enemy_steerVelocityToward(GameObject* obj, void* state, f32* desiredVec, f32 maxSpeed, f32 speedBand,
+                               f32 maxTurnRad, u8 clampToGround) {
+    EnemyState* enemyState = (EnemyState*)state;
     f32 curMag, targetMag, axisMag, speed, speedScale;
     Vec curDir;
     Vec targetDir;
     Vec turnAxis;
     Mtx rotMtx;
 
-    curMag = PSVECMag((Vec*)&((EnemyState*)state)->lookDirX);
-    if (curMag > 0.0f)
-    {
+    curMag = PSVECMag((Vec*)&enemyState->lookDirX);
+    if (curMag > 0.0f) {
         f32 inv = 1.0f / curMag;
-        curDir.x = ((EnemyState*)state)->lookDirX * inv;
-        curDir.y = ((EnemyState*)state)->lookDirY * inv;
-        curDir.z = ((EnemyState*)state)->lookDirZ * inv;
+        curDir.x = enemyState->lookDirX * inv;
+        curDir.y = enemyState->lookDirY * inv;
+        curDir.z = enemyState->lookDirZ * inv;
         PSVECNormalize(&curDir, &curDir);
-    }
-    else
-    {
+    } else {
         curDir.x = 0.0f;
         curDir.y = 0.0f;
         curDir.z = 0.0f;
     }
 
     targetMag = PSVECMag((Vec*)desiredVec);
-    if (targetMag > 0.0f)
-    {
+    if (targetMag > 0.0f) {
         f32 inv = 1.0f / targetMag;
         targetDir.x = desiredVec[0] * inv;
         targetDir.y = desiredVec[1] * inv;
         targetDir.z = desiredVec[2] * inv;
-    }
-    else
-    {
+    } else {
         targetDir.x = 0.0f;
         targetDir.y = 0.0f;
         targetDir.z = 0.0f;
@@ -2194,8 +1822,7 @@ void enemy_steerVelocityToward(GameObject* obj, void* state, f32* desiredVec, f3
 
     PSVECCrossProduct(&curDir, &targetDir, &turnAxis);
     axisMag = PSVECMag(&turnAxis);
-    if (axisMag > 0.0f)
-    {
+    if (axisMag > 0.0f) {
         f32 angle;
         int gt;
         f64 gtf;
@@ -2204,8 +1831,7 @@ void enemy_steerVelocityToward(GameObject* obj, void* state, f32* desiredVec, f3
         gt = (angle > maxTurnRad);
         zero = 0.0f;
         gtf = __fabs((f32)gt);
-        if (gtf != zero)
-        {
+        if (gtf != zero) {
             f32 rot = maxTurnRad * ((angle > 0.0f) ? 1.0f : -1.0f);
             PSMTXRotAxisRad(rotMtx, &turnAxis, rot);
             PSMTXMultVecSR(rotMtx, &curDir, &targetDir);
@@ -2216,34 +1842,30 @@ void enemy_steerVelocityToward(GameObject* obj, void* state, f32* desiredVec, f3
     speed = targetMag * speedScale;
     {
         f32 cap_high = curMag + speedBand;
-        if (speed > cap_high)
-        {
+        if (speed > cap_high) {
             speed = cap_high;
-        }
-        else
-        {
+        } else {
             f32 cap_low = curMag - speedBand;
-            if (speed < cap_low)
+            if (speed < cap_low) {
                 speed = cap_low;
+            }
         }
-        if (speed > maxSpeed)
+        if (speed > maxSpeed) {
             speed = maxSpeed;
+        }
     }
 
     obj->anim.velocityX = targetDir.x * speed;
     obj->anim.velocityY = targetDir.y * speed;
     obj->anim.velocityZ = targetDir.z * speed;
 
-    if (clampToGround != 0)
-    {
+    if (clampToGround != 0) {
         f32 y = obj->anim.velocityY;
-        if (y < 0.0f)
-        {
+        if (y < 0.0f) {
             f32 floor_height = obj->anim.localPosY;
-            GameObject* target = ((EnemyState*)state)->trackedObj;
+            GameObject* target = enemyState->trackedObj;
             f32 ground = 10.0f + target->anim.localPosY;
-            if (floor_height < ground)
-            {
+            if (floor_height < ground) {
                 f32 t = (ground - floor_height) / 10.0f;
                 obj->anim.velocityY = y * (1.0f - t);
             }
@@ -2256,53 +1878,39 @@ void enemy_steerVelocityToward(GameObject* obj, void* state, f32* desiredVec, f3
  * the y-axis velocity at obj+0x28. Returns the y-delta. */
 
 f32 sidekickToy_accelerateTowardTarget3D(GameObject* obj, f32 tx, f32 ty, f32 tz, f32 accel, f32 speedScale, f32 maxVel,
-                                         f32 drag)
-{
+                                         f32 drag) {
     f32 dx = tx - obj->anim.worldPosX;
     f32 dy = ty - obj->anim.worldPosY;
     f32 dz = tz - obj->anim.worldPosZ;
     f32 dist = sqrtf(dx * dx + dy * dy + dz * dz);
-    if (dist > accel)
-    {
+    if (dist > accel) {
         obj->anim.velocityX = obj->anim.velocityX + timeDelta * (speedScale * (dx / dist));
         obj->anim.velocityY = obj->anim.velocityY + timeDelta * (speedScale * (dy / dist));
         obj->anim.velocityZ = obj->anim.velocityZ + timeDelta * (speedScale * (dz / dist));
-    }
-    else if (dist > 0.0f)
-    {
+    } else if (dist > 0.0f) {
         obj->anim.velocityX = obj->anim.velocityX + timeDelta * (speedScale * (dx / accel));
         obj->anim.velocityY = obj->anim.velocityY + timeDelta * (speedScale * (dy / accel));
         obj->anim.velocityZ = obj->anim.velocityZ + timeDelta * (speedScale * (dz / accel));
     }
-    if (obj->anim.velocityX < -maxVel)
-    {
+    if (obj->anim.velocityX < -maxVel) {
         obj->anim.velocityX = -maxVel;
-    }
-    else if (obj->anim.velocityX > maxVel)
-    {
+    } else if (obj->anim.velocityX > maxVel) {
         obj->anim.velocityX = maxVel;
     }
-    if (obj->anim.velocityY < -maxVel)
-    {
+    if (obj->anim.velocityY < -maxVel) {
         obj->anim.velocityY = -maxVel;
-    }
-    else if (obj->anim.velocityY > maxVel)
-    {
+    } else if (obj->anim.velocityY > maxVel) {
         obj->anim.velocityY = maxVel;
     }
-    if (obj->anim.velocityZ < -maxVel)
-    {
+    if (obj->anim.velocityZ < -maxVel) {
         obj->anim.velocityZ = -maxVel;
-    }
-    else if (obj->anim.velocityZ > maxVel)
-    {
+    } else if (obj->anim.velocityZ > maxVel) {
         obj->anim.velocityZ = maxVel;
     }
-    if (drag != 0.0f)
-    {
-        obj->anim.velocityX = obj->anim.velocityX * powfBitEstimate(drag, timeDelta);
-        obj->anim.velocityY = obj->anim.velocityY * powfBitEstimate(drag, timeDelta);
-        obj->anim.velocityZ = obj->anim.velocityZ * powfBitEstimate(drag, timeDelta);
+    if (drag != 0.0f) {
+        obj->anim.velocityX *= powfBitEstimate(drag, timeDelta);
+        obj->anim.velocityY *= powfBitEstimate(drag, timeDelta);
+        obj->anim.velocityZ *= powfBitEstimate(drag, timeDelta);
     }
     return dy;
 }
@@ -2312,48 +1920,37 @@ f32 sidekickToy_accelerateTowardTarget3D(GameObject* obj, f32 tx, f32 ty, f32 tz
  * 0x2c) by timeDelta * speedScale * unitDir, clamped at +/-maxVel, with an
  * optional drag pass. Returns the y-delta. */
 f32 sidekickToy_accelerateTowardTargetXZ(GameObject* obj, f32 tx, f32 ty, f32 tz, f32 accel, f32 speedScale, f32 maxVel,
-                                         f32 drag)
-{
+                                         f32 drag) {
     f32 dx = tx - obj->anim.worldPosX;
     f32 dy = ty - obj->anim.worldPosY;
     f32 dz = tz - obj->anim.worldPosZ;
     f32 dist = sqrtf(dx * dx + dz * dz);
-    if (dist > accel)
-    {
+    if (dist > accel) {
         obj->anim.velocityX = obj->anim.velocityX + timeDelta * (speedScale * (dx / dist));
         obj->anim.velocityZ = obj->anim.velocityZ + timeDelta * (speedScale * (dz / dist));
-    }
-    else if (dist > 0.0f)
-    {
+    } else if (dist > 0.0f) {
         obj->anim.velocityX = obj->anim.velocityX + timeDelta * (speedScale * (dx / accel));
         obj->anim.velocityZ = obj->anim.velocityZ + timeDelta * (speedScale * (dz / accel));
     }
-    if (obj->anim.velocityX < -maxVel)
-    {
+    if (obj->anim.velocityX < -maxVel) {
         obj->anim.velocityX = -maxVel;
-    }
-    else if (obj->anim.velocityX > maxVel)
-    {
+    } else if (obj->anim.velocityX > maxVel) {
         obj->anim.velocityX = maxVel;
     }
-    if (obj->anim.velocityZ < -maxVel)
-    {
+    if (obj->anim.velocityZ < -maxVel) {
         obj->anim.velocityZ = -maxVel;
-    }
-    else if (obj->anim.velocityZ > maxVel)
-    {
+    } else if (obj->anim.velocityZ > maxVel) {
         obj->anim.velocityZ = maxVel;
     }
-    if (drag != 0.0f)
-    {
-        obj->anim.velocityX = obj->anim.velocityX * powfBitEstimate(drag, timeDelta);
-        obj->anim.velocityZ = obj->anim.velocityZ * powfBitEstimate(drag, timeDelta);
+    if (drag != 0.0f) {
+        obj->anim.velocityX *= powfBitEstimate(drag, timeDelta);
+        obj->anim.velocityZ *= powfBitEstimate(drag, timeDelta);
     }
     return dy;
 }
 
-void baddieTurnTowardLookDir(GameObject* node, void* sub, int divisor, f32 fa, f32 fb, u8 useScaledRoll)
-{
+void baddieTurnTowardLookDir(GameObject* node, void* sub, int divisor, f32 fa, f32 fb, u8 useScaledRoll) {
+    EnemyState* enemyState = (EnemyState*)sub;
     f32 dt;
     int angle;
     s32 delta;
@@ -2362,60 +1959,60 @@ void baddieTurnTowardLookDir(GameObject* node, void* sub, int divisor, f32 fa, f
     f32 zero;
 
     dt = timeDelta / (f32)(u32)(u16)divisor;
-    if (dt > 1.0f)
+    if (dt > 1.0f) {
         dt = 1.0f;
+    }
 
-    angle = (u16)getAngle(-((EnemyState*)sub)->lookDirX, -((EnemyState*)sub)->lookDirZ);
+    angle = (u16)getAngle(-enemyState->lookDirX, -enemyState->lookDirZ);
     delta = angle - (u16)node->anim.rotX;
     delta_f = delta;
-    if (delta_f > 32768.0f)
+    if (delta_f > 32768.0f) {
         delta_f = -65535.0f + delta_f;
-    if (delta_f < -32768.0f)
+    }
+    if (delta_f < -32768.0f) {
         delta_f = 65535.0f + delta_f;
+    }
     delta_f *= dt;
     newVal = (s16)(node->anim.rotX + (s32)delta_f);
     node->anim.rotX = newVal;
 
     zero = 0.0f;
-    if (fa != zero)
-    {
-        if (useScaledRoll != 0)
-        {
+    if (fa != zero) {
+        if (useScaledRoll != 0) {
             node->anim.rotZ = (s16)(node->anim.rotZ + (s32)(fa * (delta_f * dt)));
-        }
-        else
-        {
+        } else {
             node->anim.rotZ = (s16)(oneOverTimeDelta * (delta_f * fa));
             {
                 s16 v = node->anim.rotZ;
-                if (v > 0x2000)
+                if (v > 0x2000) {
                     node->anim.rotZ = 0x2000;
-                else if (v < -0x2000)
+                } else if (v < -0x2000) {
                     node->anim.rotZ = -0x2000;
+                }
             }
         }
     }
 
-    if (fb != 0.0f)
-    {
-        f32 dz2 = ((EnemyState*)sub)->lookDirZ * ((EnemyState*)sub)->lookDirZ;
-        f32 dx2 = ((EnemyState*)sub)->lookDirX * ((EnemyState*)sub)->lookDirX;
+    if (fb != 0.0f) {
+        f32 dz2 = enemyState->lookDirZ * enemyState->lookDirZ;
+        f32 dx2 = enemyState->lookDirX * enemyState->lookDirX;
         f32 hyp = sqrtf(dz2 + dx2);
-        int angle2 = (u16)getAngle(((EnemyState*)sub)->lookDirY * fb, hyp);
+        int angle2 = (u16)getAngle(enemyState->lookDirY * fb, hyp);
         s32 d2 = angle2 - (u16)node->anim.rotY;
         f32 d2f = d2;
         s16 newVal2;
-        if (d2f > 32768.0f)
+        if (d2f > 32768.0f) {
             d2f = -65535.0f + d2f;
-        if (d2f < -32768.0f)
+        }
+        if (d2f < -32768.0f) {
             d2f = 65535.0f + d2f;
+        }
         newVal2 = (s16)(node->anim.rotY + (s32)(d2f * dt));
         node->anim.rotY = newVal2;
     }
 }
 
-void baddieTurnTowardPoint(GameObject* node, void* state, f32 targetX, f32 targetZ, int divisor, int angleBias)
-{
+void baddieTurnTowardPoint(GameObject* node, void* state, f32 targetX, f32 targetZ, int divisor, int angleBias) {
     s32 delta;
     f32 dt;
     s16 newVal;
@@ -2423,45 +2020,42 @@ void baddieTurnTowardPoint(GameObject* node, void* state, f32 targetX, f32 targe
     f32 t1 = node->anim.localPosZ - targetZ;
     delta = getAngle(t0, t1);
     delta = (s16)(delta - (u16)node->anim.rotX);
-    if (delta > 0x8000)
+    if (delta > 0x8000) {
         delta = (s16)(delta - 0xFFFF);
-    if ((s16)delta < -0x8000)
+    }
+    if ((s16)delta < -0x8000) {
         delta = (s16)(delta + 0xFFFF);
+    }
     delta += angleBias;
     dt = timeDelta / (f32)(u32)(u16)divisor;
-    if (dt > 1.0f)
+    if (dt > 1.0f) {
         dt = 1.0f;
+    }
     newVal = (s16)(*(s16*)node + (s32)((f32)(s16)delta * dt));
     node->anim.rotX = newVal;
 }
 
-void baddieSetMove(GameObject* obj, void* state, u8 moveId, f32 rateScale, u8 moveControlFlags, u8 stateByte)
-{
+void baddieSetMove(GameObject* obj, void* state, u8 moveId, f32 rateScale, u8 moveControlFlags, u8 stateByte) {
+    EnemyState* enemyState = (EnemyState*)state;
     ObjHitsPriorityState* hitState;
 
-    if (fhConfigRevision() == 1 && rateScale == 0.0f)
-    {
-        ((EnemyState*)state)->animPlaySpeed = 0.0f;
+    if (fhConfigRevision() == 1 && rateScale == 0.0f) {
+        enemyState->animPlaySpeed = 0.0f;
+    } else {
+        enemyState->animPlaySpeed = 1.0f / (60.0f * rateScale);
     }
-    else
-    {
-        ((EnemyState*)state)->animPlaySpeed = 1.0f / (60.0f * rateScale);
-    }
-    ((EnemyState*)state)->rootMotionFlags = stateByte;
+    enemyState->rootMotionFlags = stateByte;
     ObjAnim_SetCurrentMove(obj, moveId, 0.0f, moveControlFlags);
-    hitState = (ObjHitsPriorityState*)(obj)->anim.hitReactState;
-    if (hitState != NULL)
-    {
+    hitState = (ObjHitsPriorityState*)obj->anim.hitReactState;
+    if (hitState != NULL) {
         hitState->suppressOutgoingHits = 0;
     }
 }
 
-void baddieAfterUpdateBonesCb(GameObject* obj, ObjModel* model)
-{
+void baddieAfterUpdateBonesCb(GameObject* obj, ObjModel* model) {
     EnemyState* state = obj->extra;
     ModelFileHeader* v = model->file;
-    switch (obj->anim.romDefNo)
-    {
+    switch (obj->anim.romDefNo) {
     case ENEMY_HAGABONMK2_OBJ:
         ObjModelChain_Update(model, v, state->tailSimHandle, crawler_rotateVectorYaw);
         break;
@@ -2471,17 +2065,14 @@ void baddieAfterUpdateBonesCb(GameObject* obj, ObjModel* model)
     }
 }
 
-int enemy_getExtraSize(void)
-{
+int enemy_getExtraSize(void) {
     return sizeof(EnemyState);
 }
-int enemy_getObjectTypeId(void)
-{
+int enemy_getObjectTypeId(void) {
     return 0x14b;
 }
 
-void enemy_free(GameObject* obj, int flag)
-{
+void enemy_free(GameObject* obj, int flag) {
     GameObject* child;
     int i;
     int n;
@@ -2489,96 +2080,75 @@ void enemy_free(GameObject* obj, int flag)
 
     state = obj->extra;
 
-    if (state->tailSimHandle != NULL)
-    {
+    if (state->tailSimHandle != NULL) {
         ObjModelChain_Free(state->tailSimHandle);
     }
-    if (state->modelLight != NULL)
-    {
+    if (state->modelLight != NULL) {
         ModelLightStruct_free(state->modelLight);
         state->modelLight = NULL;
     }
-    if (state->pathWalker != NULL)
-    {
+    if (state->pathWalker != NULL) {
         mm_free(state->pathWalker);
         state->pathWalker = NULL;
     }
-    switch (obj->anim.romDefNo)
-    {
+    switch (obj->anim.romDefNo) {
     case ENEMY_HAGABONMK2_OBJ:
         hagabonMK2_stopLoopSfx(obj, (u8*)state);
         break;
     case ENEMY_WHIRLPOOL_OBJ:
-        if (objIsObjectType(obj, ENEMY_OBJGROUP_SECONDARY) != 0)
-        {
-            objFreeObjectType(obj, ENEMY_OBJGROUP_SECONDARY);
+        if (objIsObjectType(obj, BADDIE_WHIRLPOOL_OBJECT_GROUP) != 0) {
+            objFreeObjectType(obj, BADDIE_WHIRLPOOL_OBJECT_GROUP);
         }
         break;
     }
     n = obj->childCount;
-    for (i = 0; i < n; i++)
-    {
+    for (i = 0; i < n; i++) {
         child = obj->childObjs[0];
-        if (child != NULL)
-        {
-            ObjLink_DetachChild(obj, (GameObject*)child);
-            if (flag == 0 || (child->objectFlags & 0x10) == 0)
-            {
-                Obj_FreeObject((GameObject*)child);
+        if (child != NULL) {
+            ObjLink_DetachChild(obj, child);
+            if (flag == 0 || (child->objectFlags & 0x10) == 0) {
+                Obj_FreeObject(child);
             }
         }
     }
-    (*gExpgfxInterface)->freeSource((uintptr_t)obj);
+    (*gExpgfxInterface)->freeSource(obj);
     objFreeObjectType(obj, ENEMY_OBJGROUP);
 }
 
-void enemy_render(GameObject* obj, int p2, int p3, int p4, int p5, s8 visible)
-{
+void enemy_render(GameObject* obj, int p2, int p3, int p4, int p5, s8 visible) {
     EnemyState* state = obj->extra;
-    if (visible != 0)
-    {
-        switch (obj->userData1)
-        {
+    if (visible != 0) {
+        switch (obj->userData1) {
         case 0:
             objRenderModelAndHitVolumes(obj, p2, p3, p4, p5, 1.0f);
             {
                 u32 flags = state->flags2E8;
-                if ((flags & 3) != 0)
-                {
-                    if ((flags & 1) != 0)
-                    {
-                        state->flags2E8 = flags & ~1LL;
-                        state->flags2E8 = state->flags2E8 | 2;
+                if ((flags & 3) != 0) {
+                    if ((flags & 1) != 0) {
+                        state->flags2E8 &= ~1;
+                        state->flags2E8 |= 2;
                     }
-                    if (state->modelLight == NULL)
-                    {
+                    if (state->modelLight == NULL) {
                         state->modelLight = objCreateLight(0, 1);
                     }
-                    objDoParticleFx(obj, 1.0f, 3, state->particleScale,
-                                           state->modelLight);
+                    objDoParticleFx(obj, 1.0f, 3, state->particleScale, state->modelLight);
                 }
             }
-            if ((state->flags2E8 & 4) != 0)
-            {
-                if (state->modelLight == NULL)
-                {
+            if ((state->flags2E8 & 4) != 0) {
+                if (state->modelLight == NULL) {
                     state->modelLight = objCreateLight(0, 1);
                 }
-                objDoParticleFx(obj, 1.0f, 4, state->particleScale,
-                                       state->modelLight);
+                objDoParticleFx(obj, 1.0f, 4, state->particleScale, state->modelLight);
             }
-            if ((state->flags2E8 & 0x40) != 0)
-            {
+            if ((state->flags2E8 & 0x40) != 0) {
                 Sfx_KeepAliveLoopedObjectSound(obj, SFXTRIG_forcecryslp11);
                 objDoParticleFx(obj, 1.0f, 5, state->particleScale, 0);
             }
-            if ((state->flags2E8 & 0x80) != 0)
-            {
+            if ((state->flags2E8 & 0x80) != 0) {
                 Sfx_KeepAliveLoopedObjectSound(obj, SFXTRIG_forcecryslp11);
                 objDoParticleFx(obj, 1.5f, 6, state->particleScale, 0);
             }
-            if ((state->flags2E8 & 0x100) != 0)
-            {
+            if ((state->flags2E8 & 0x100) != 0) {
                 objDoParticleFx(obj, 0.75f, 7, state->particleScale, 0);
             }
             break;
@@ -2586,36 +2156,29 @@ void enemy_render(GameObject* obj, int p2, int p3, int p4, int p5, s8 visible)
     }
 }
 
-
-void enemy_hitDetect(GameObject* obj)
-{
+void enemy_hitDetect(GameObject* obj) {
     EnemyState* state = obj->extra;
     ObjHitsPriorityState* childHitState;
 
-    if (state->modelLight != NULL &&
-        modelLightStruct_getActiveState(state->modelLight) == 0)
-    {
+    if (state->modelLight != NULL && modelLightStruct_getActiveState(state->modelLight) == 0) {
         ModelLightStruct_free(state->modelLight);
         state->modelLight = NULL;
     }
     state->lastHitObject = (GameObject*)((ObjHitsPriorityState*)obj->anim.hitReactState)->lastHitObject;
-    if (((ObjHitsPriorityState*)obj->anim.hitReactState)->lastHitObject != 0)
-    {
+    if (((ObjHitsPriorityState*)obj->anim.hitReactState)->lastHitObject != 0) {
         ((ObjHitsPriorityState*)obj->anim.hitReactState)->suppressOutgoingHits = 1;
     }
     if (obj->childObjs[0] != NULL && ((GameObject*)obj->childObjs[0])->anim.hitReactState != NULL &&
-        (childHitState = (ObjHitsPriorityState*)((GameObject*)obj->childObjs[0])->anim.hitReactState)->lastHitObject != 0)
-    {
+        (childHitState = (ObjHitsPriorityState*)((GameObject*)obj->childObjs[0])->anim.hitReactState)->lastHitObject !=
+            0) {
         ((ObjHitsPriorityState*)obj->anim.hitReactState)->suppressOutgoingHits = 1;
     }
-    if (state->tailSimHandle != NULL)
-    {
+    if (state->tailSimHandle != NULL) {
         ObjModelChain_AdvancePhase((ObjModelChain*)state->tailSimHandle);
     }
 }
 
-void enemy_update(GameObject* obj)
-{
+void enemy_update(GameObject* obj) {
     GameObject* player;
     EnemyState* state;
     u8* setup;
@@ -2635,183 +2198,126 @@ void enemy_update(GameObject* obj)
     gameBit2 = ObjAnim_ReadPlacementS16(&obj->anim, &enemySetup->gameBit2);
     respawnDelay = ObjAnim_ReadPlacementS16(&obj->anim, &enemySetup->respawnDelay);
     tricky = getTrickyObject();
-    if (getCurUiDll() == 4)
-    {
+    if (getCurUiDll() == 4) {
         return;
     }
-    if ((state->flags2E4 & 0x8000006) != 0)
-    {
-        if (objPosToMapBlockIdx(obj->anim.localPosX, obj->anim.localPosY,
-                                obj->anim.localPosZ) == -1)
-        {
+    if ((state->flags2E4 & 0x8000006) != 0) {
+        if (objPosToMapBlockIdx(obj->anim.localPosX, obj->anim.localPosY, obj->anim.localPosZ) == -1) {
+            return;
+        }
+    } else {
+        if (isInBounds(obj->anim.localPosX, obj->anim.localPosZ) == 0) {
             return;
         }
     }
-    else
-    {
-        if (isInBounds(obj->anim.localPosX, obj->anim.localPosZ) == 0)
-        {
-            return;
-        }
-    }
-    if (objIsFrozen(obj) != 0)
-    {
+    if (objIsFrozen(obj) != 0) {
         baddie_updateWhileFrozen(obj, (u8*)state, 1);
         return;
     }
-    if (state->trackedObj == NULL)
-    {
+    if (state->trackedObj == NULL) {
         state->trackedObj = Obj_GetPlayerObject();
-    }
-    else if ((((GameObject*)state->trackedObj)->objectFlags & OBJECT_OBJFLAG_FREED) != 0)
-    {
+    } else if ((((GameObject*)state->trackedObj)->objectFlags & OBJECT_OBJFLAG_FREED) != 0) {
         state->trackedObj = Obj_GetPlayerObject();
     }
     state->prevControlFlags = state->controlFlags;
-    baddieInstantiateWeapon(obj, (EnemyState*)state);
+    baddieInstantiateWeapon(obj, state);
     flags = state->controlFlags;
-    if ((flags & 1) != 0 && (flags & 2) == 0)
-    {
-        if (((EnemyPlacement*)setup)->triggerSequenceId == -1)
-        {
+    if ((flags & 1) != 0 && (flags & 2) == 0) {
+        if (((EnemyPlacement*)setup)->triggerSequenceId == -1) {
             return;
         }
-        if (setup != NULL && (((EnemyPlacement*)setup)->flags & 8) != 0)
-        {
+        if (setup != NULL && (((EnemyPlacement*)setup)->flags & 8) != 0) {
             obj->anim.localPosX = ((ObjPlacement*)setup)->posX;
             obj->anim.localPosY = ((ObjPlacement*)setup)->posY;
             obj->anim.localPosZ = ((ObjPlacement*)setup)->posZ;
         }
         (*gObjectTriggerInterface)->runSequence(((EnemyPlacement*)setup)->triggerSequenceId, obj, -1);
         state->controlFlags |= 2;
-        state->controlFlags = state->controlFlags & ~1LL;
+        state->controlFlags &= ~1;
         return;
     }
-    if (obj->userData1 != 0)
-    {
-        if (gameBit2 != -1)
-        {
-            if (mainGetBit(gameBit2) == 0)
-            {
+    if (obj->userData1 != 0) {
+        if (gameBit2 != -1) {
+            if (mainGetBit(gameBit2) == 0) {
                 return;
             }
-            if ((state->controlFlags & 0x800) != 0)
-            {
+            if ((state->controlFlags & 0x800) != 0) {
                 return;
             }
-            if ((state->controlFlags & 0x1000) == 0)
-            {
+            if ((state->controlFlags & 0x1000) == 0) {
                 return;
             }
             player = Obj_GetPlayerObject();
-            if (gameBit != -1)
-            {
-                if (mainGetBit(gameBit) != 0)
-                {
+            if (gameBit != -1) {
+                if (mainGetBit(gameBit) != 0) {
                     return;
                 }
             }
-            if (player != NULL)
-            {
-                if (vec3f_distanceSquared(&player->anim.worldPosX, &((EnemyPlacement*)setup)->base.posX) >
-                    1600.0f)
-                {
+            if (player != NULL) {
+                if (vec3f_distanceSquared(&player->anim.worldPosX, &((EnemyPlacement*)setup)->base.posX) > 1600.0f) {
                     enemy_init(obj, setup, 0);
                     state->controlFlags |= 0x1000;
-                    state->prevControlFlags &= ~0x1000LL;
-                }
-                else
-                {
+                    state->prevControlFlags &= ~0x1000;
+                } else {
                     return;
                 }
-            }
-            else
-            {
+            } else {
                 return;
             }
-        }
-        else if (gameBit != -1)
-        {
-            if (mainGetBit(gameBit) != 0)
-            {
+        } else if (gameBit != -1) {
+            if (mainGetBit(gameBit) != 0) {
                 return;
             }
-            if ((state->controlFlags & 0x800) != 0)
-            {
+            if ((state->controlFlags & 0x800) != 0) {
                 return;
             }
             player = Obj_GetPlayerObject();
-            if (player != NULL)
-            {
-                if (vec3f_distanceSquared(&player->anim.worldPosX, &((EnemyPlacement*)setup)->base.posX) >
-                    1600.0f)
-                {
+            if (player != NULL) {
+                if (vec3f_distanceSquared(&player->anim.worldPosX, &((EnemyPlacement*)setup)->base.posX) > 1600.0f) {
                     enemy_init(obj, setup, 0);
                     state->controlFlags |= 0x1000;
-                    state->prevControlFlags &= ~0x1000LL;
-                }
-                else
-                {
+                    state->prevControlFlags &= ~0x1000;
+                } else {
                     return;
                 }
-            }
-            else
-            {
+            } else {
                 return;
             }
-        }
-        else
-        {
-            if (*(u32*)&((ObjPlacement*)setup)->ident == 0xFFFFFFFF)
-            {
+        } else {
+            if (*(u32*)&((ObjPlacement*)setup)->ident == 0xFFFFFFFF) {
                 return;
             }
-            if (respawnDelay == 0)
-            {
+            if (respawnDelay == 0) {
                 return;
             }
-            if ((*gMapEventInterface)->shouldNotSaveTime(((ObjPlacement*)setup)->ident) != 0)
-            {
-                if ((state->controlFlags & 0x800) == 0)
-                {
+            if ((*gMapEventInterface)->shouldNotSaveTime(((ObjPlacement*)setup)->ident) != 0) {
+                if ((state->controlFlags & 0x800) == 0) {
                     player = Obj_GetPlayerObject();
-                    if (player != NULL)
-                    {
+                    if (player != NULL) {
                         if (vec3f_distanceSquared(&player->anim.worldPosX, &((EnemyPlacement*)setup)->base.posX) >
-                            1600.0f)
-                        {
+                            1600.0f) {
                             enemy_init(obj, setup, 0);
                             state->controlFlags |= 0x1000;
-                            state->prevControlFlags &= ~0x1000LL;
-                        }
-                        else
-                        {
+                            state->prevControlFlags &= ~0x1000;
+                        } else {
                             return;
                         }
-                    }
-                    else
-                    {
+                    } else {
                         return;
                     }
-                }
-                else
-                {
+                } else {
                     return;
                 }
-            }
-            else
-            {
+            } else {
                 return;
             }
         }
     }
-    if ((state->controlFlags & 0x8000) != 0)
-    {
+    if ((state->controlFlags & 0x8000) != 0) {
         setHudForceShowMask(0);
-        (*gPathControlInterface)->attachObject(obj, &((EnemyState*)state)->pathControl);
+        (*gObjCollisionInterface)->reset(obj, &state->objectCollision);
         state->controlFlags &= ~0x8003;
-        if ((state->flags2E4 & 0x20000) != 0)
-        {
+        if ((state->flags2E4 & 0x20000) != 0) {
             s2 = (EnemyPlacement*)obj->anim.placementData;
             obj->anim.localPosX = s2->base.posX;
             obj->anim.localPosY = s2->base.posY;
@@ -2825,73 +2331,55 @@ void enemy_update(GameObject* obj)
             obj->anim.velocityZ = fz;
         }
     }
-    if ((state->flags2E4 & 0x80000) != 0)
-    {
-        if (tricky != NULL && mainGetBit(0x9e) != 0)
-        {
+    if ((state->flags2E4 & 0x80000) != 0) {
+        if (tricky != NULL && mainGetBit(GAMEBIT_Tricky_Learned_Distract) != 0) {
             obj->anim.resetHitboxFlags &= ~INTERACT_FLAG_PROMPT_SUPPRESSED;
-        }
-        else
-        {
+        } else {
             obj->anim.resetHitboxFlags |= INTERACT_FLAG_PROMPT_SUPPRESSED;
         }
-        if (tricky != NULL && (obj->anim.resetHitboxFlags & INTERACT_FLAG_IN_RANGE) != 0)
-        {
-            TRICKY_INTERFACE(tricky)->sideCommandEnable(tricky, obj, 1, 2);
+        if (tricky != NULL && (obj->anim.resetHitboxFlags & INTERACT_FLAG_IN_RANGE) != 0) {
+            TRICKY_INTERFACE(tricky)->sideCommandEnable(tricky, obj, TRICKY_COMMAND_KIND_PRIORITY,
+                                                        TRICKY_COMMAND_TYPE_DISTRACT);
         }
     }
     baddie_updateWhileFrozen(obj, (u8*)state, 0);
-    if ((state->controlFlags & 0x1800) == 0)
-    {
-        baddieTurnTowardTarget(obj, (EnemyState*)state);
-        baddie_updateEngagementState(obj, (EnemyState*)state);
+    if ((state->controlFlags & 0x1800) == 0) {
+        baddieTurnTowardTarget(obj, state);
+        baddie_updateEngagementState(obj, state);
     }
-    enemyObjAnimUpdate((short*)obj, (EnemyState*)state);
+    enemyObjAnimUpdate(obj, state);
 }
 
-void enemy_init(GameObject* obj, u8* setup, int flag)
-{
+void enemy_init(GameObject* obj, u8* setup, int flag) {
     u8* state = obj->extra;
+    EnemyState* enemyState = (EnemyState*)state;
     EnemyPlacement* placement = (EnemyPlacement*)setup;
     f32 fz;
     s16 gameBit = ObjAnim_ReadPlacementS16(&obj->anim, &placement->gameBit);
     s16 gameBit2 = ObjAnim_ReadPlacementS16(&obj->anim, &placement->gameBit2);
-    s16 respawnDelay = ObjAnim_ReadPlacementS16(
-        &obj->anim, &placement->respawnDelay);
+    s16 respawnDelay = ObjAnim_ReadPlacementS16(&obj->anim, &placement->respawnDelay);
     u16 unk34 = ObjAnim_ReadPlacementU16(&obj->anim, &placement->unk34);
 
     obj->userData1 = 0;
-    if (flag == 0)
-    {
-        if (gameBit2 != -1)
-        {
-            if (gameBit != -1)
-            {
-                if (mainGetBit(gameBit) == 0)
-                {
+    if (flag == 0) {
+        if (gameBit2 != -1) {
+            if (gameBit != -1) {
+                if (mainGetBit(gameBit) == 0) {
                     obj->userData1 = mainGetBit(gameBit2) == 0;
                 }
-            }
-            else
-            {
+            } else {
                 obj->userData1 = mainGetBit(gameBit2) == 0;
             }
         }
-        if (*(u32*)&((ObjPlacement*)setup)->ident != 0xFFFFFFFF)
-        {
-            if (obj->userData1 == 0)
-            {
-                if (gameBit != -1)
-                {
+        if (*(u32*)&((ObjPlacement*)setup)->ident != 0xFFFFFFFF) {
+            if (obj->userData1 == 0) {
+                if (gameBit != -1) {
                     obj->userData1 = mainGetBit(gameBit);
                 }
-                if (obj->userData1 == 0)
-                {
-                    if (respawnDelay != 0)
-                    {
+                if (obj->userData1 == 0) {
+                    if (respawnDelay != 0) {
                         int snst = (*gMapEventInterface)->shouldNotSaveTime(((ObjPlacement*)setup)->ident);
-                        if (snst == 0)
-                        {
+                        if (snst == 0) {
                             obj->userData1 = 1;
                         }
                     }
@@ -2899,58 +2387,53 @@ void enemy_init(GameObject* obj, u8* setup, int flag)
             }
         }
     }
-    if (obj->userData1 != 0)
-    {
+    if (obj->userData1 != 0) {
         obj->anim.flags |= OBJANIM_FLAG_HIDDEN;
         obj->anim.alpha = 0;
-    }
-    else
-    {
+    } else {
         obj->anim.flags &= ~OBJANIM_FLAG_HIDDEN;
         obj->anim.alpha = 255;
     }
-    ((EnemyState*)state)->pathStep = ((EnemyPlacement*)setup)->pathStepByte / 255.0f;
-    ((EnemyState*)state)->aggroRange = (f32)(u32)(((EnemyPlacement*)setup)->aggroRangeByte << 3);
-    ((EnemyState*)state)->controlFlags = 0;
-    ((EnemyState*)state)->prevControlFlags = ((EnemyState*)state)->controlFlags;
+    enemyState->pathStep = ((EnemyPlacement*)setup)->pathStepByte / 255.0f;
+    enemyState->aggroRange = (f32)(u32)(((EnemyPlacement*)setup)->aggroRangeByte << 3);
+    enemyState->controlFlags = 0;
+    enemyState->prevControlFlags = enemyState->controlFlags;
     obj->anim.rotX = ((EnemyPlacement*)setup)->initialYaw << 8;
     obj->anim.localPosX = ((ObjPlacement*)setup)->posX;
     obj->anim.localPosY = ((ObjPlacement*)setup)->posY;
     obj->anim.localPosZ = ((ObjPlacement*)setup)->posZ;
     obj->anim.resetHitboxFlags &= ~INTERACT_FLAG_DISABLED;
-    if (flag == 0)
-    {
-        ((EnemyState*)state)->flags2E4 = 0;
-        ((EnemyState*)state)->flags2E8 = 0;
-        ((EnemyState*)state)->flags2F1 = 0;
-        ((EnemyState*)state)->curveIndex = 0;
-        ((EnemyState*)state)->hitStunFrames = 0;
-        ((EnemyState*)state)->spawnBits = 0;
+    if (flag == 0) {
+        enemyState->flags2E4 = 0;
+        enemyState->flags2E8 = 0;
+        enemyState->flags2F1 = 0;
+        enemyState->curveIndex = 0;
+        enemyState->hitStunFrames = 0;
+        enemyState->spawnBits = 0;
         fz = 0.0f;
-        ((EnemyState*)state)->gravity = fz;
-        ((EnemyState*)state)->drag = fz;
-        ((EnemyState*)state)->animPlaySpeed = fz;
-        ((EnemyState*)state)->particleScale = fz;
-        ((EnemyState*)state)->rootMotionFlags = 0;
-        ((EnemyState*)state)->pathSpeed = fz;
-        ((EnemyState*)state)->animEventMask = 0;
-        ((EnemyState*)state)->userData1 = 0;
-        ((EnemyState*)state)->userData2 = 0;
-        ((EnemyState*)state)->phaseAngle = 0;
-        ((EnemyState*)state)->familyData.unk33C[0] = 0;
-        ((EnemyState*)state)->familyData.unk33C[1] = 0;
-        ((EnemyState*)state)->unk324 = fz;
-        ((EnemyState*)state)->unk328 = fz;
-        ((EnemyState*)state)->unk32C = fz;
-        ((EnemyState*)state)->unk330 = fz;
-        ((EnemyState*)state)->intervalTimer = fz;
-        ((EnemyState*)state)->spawnedWeaponRomDefNo = -1;
-        ((EnemyState*)state)->weaponRomDefNo = ((EnemyState*)state)->spawnedWeaponRomDefNo;
+        enemyState->gravity = fz;
+        enemyState->drag = fz;
+        enemyState->animPlaySpeed = fz;
+        enemyState->particleScale = fz;
+        enemyState->rootMotionFlags = 0;
+        enemyState->pathSpeed = fz;
+        enemyState->animEventMask = 0;
+        enemyState->userData1 = 0;
+        enemyState->userData2 = 0;
+        enemyState->phaseAngle = 0;
+        enemyState->familyData.unk33C[0] = 0;
+        enemyState->familyData.unk33C[1] = 0;
+        enemyState->unk324 = fz;
+        enemyState->unk328 = fz;
+        enemyState->unk32C = fz;
+        enemyState->unk330 = fz;
+        enemyState->intervalTimer = fz;
+        enemyState->spawnedWeaponRomDefNo = -1;
+        enemyState->weaponRomDefNo = enemyState->spawnedWeaponRomDefNo;
         obj->objectFlags |= ((EnemyPlacement*)setup)->objectFlagBits & 7;
-        ((EnemyState*)state)->current = ((EnemyPlacement*)setup)->hitPoints;
+        enemyState->current = ((EnemyPlacement*)setup)->hitPoints;
         obj->animEventCallback = enemy_SeqFn;
-        switch (obj->anim.romDefNo)
-        {
+        switch (obj->anim.romDefNo) {
         case ENEMY_SHARPCLAW_GR_OBJ:
         case ENEMY_SHARPCLAW_SN_OBJ:
         case ENEMY_SHARPCLAW_CO_OBJ:
@@ -2996,7 +2479,7 @@ void enemy_init(GameObject* obj, u8* setup, int flag)
             mutatedEbaInit(obj, state);
             break;
         case ENEMY_WHIRLPOOL_OBJ:
-            baddie_initWhirlpoolState(obj, state);
+            baddie_initWhirlpoolState(obj, (EnemyState*)state);
             break;
         case ENEMY_SNOWWORM_OBJ:
         case ENEMY_SNOWWORM_BABY_OBJ:
@@ -3006,7 +2489,7 @@ void enemy_init(GameObject* obj, u8* setup, int flag)
             hoodedZyck_init(obj, (struct EnemyState*)state);
             break;
         case ENEMY_BATTLEDROID_OBJ:
-            battleDroidInit(obj, (EnemyState*)state);
+            battleDroidInit(obj, (char*)state);
             break;
         case ENEMY_FIRECRAWLER_OBJ:
         case ENEMY_REDEYE_OBJ:
@@ -3018,122 +2501,80 @@ void enemy_init(GameObject* obj, u8* setup, int flag)
             hagabonMK2_init(obj, (struct EnemyState*)state);
             break;
         default:
-            battleDroidInit(obj, (EnemyState*)state);
+            battleDroidInit(obj, (char*)state);
             break;
         }
-        ((EnemyState*)state)->max = ((EnemyState*)state)->current;
-        if (unk34 != 0)
-        {
-            ((EnemyState*)state)->flags2E4 = ((EnemyState*)state)->flags2E4 & -39;
+        enemyState->max = enemyState->current;
+        if (unk34 != 0) {
+            enemyState->flags2E4 &= -39;
         }
         objAddObjectType(obj, ENEMY_OBJGROUP);
-        ((EnemyState*)state)->prevActionId = 7;
-        ((EnemyState*)state)->actionId = 2;
-        if (*(void**)state == NULL)
-        {
+        enemyState->prevActionId = 7;
+        enemyState->actionId = 2;
+        if (*(void**)state == NULL) {
             *(void**)state = mmAlloc(sizeof(RomCurveWalker), 26, 0);
         }
-        if (*(void**)state != NULL)
-        {
+        if (*(void**)state != NULL) {
             memset(*(void**)state, 0, sizeof(RomCurveWalker));
         }
-        {
-            int icr = (*gRomCurveInterface)
-                ->initCurve(*(void**)state, (void*)obj, ((EnemyState*)state)->sightRange, (int*)&lbl_803DBC58, -1);
-            if (icr == 0)
-            {
-                ((EnemyState*)state)->controlFlags |= BADDIE_CONTROL_PATH_FOLLOW;
-            }
+        if ((*gRomCurveInterface)
+                ->initCurve(*(void**)state, (void*)obj, enemyState->sightRange, (int*)&lbl_803DBC58, -1) == 0) {
+            enemyState->controlFlags |= BADDIE_CONTROL_PATH_FOLLOW;
         }
-        (*gPathControlInterface)->init(&((EnemyState*)state)->pathControl, 0, 422, 1);
-        if ((((EnemyState*)state)->flags2E4 & 8) != 0)
-        {
-            (*gPathControlInterface)->setLocalPointCollision(&((EnemyState*)state)->pathControl, 1, lbl_8031DBE4, &lbl_803DBC64, 4);
+        (*gObjCollisionInterface)->init(&enemyState->objectCollision, 0, 422, 1);
+        if ((enemyState->flags2E4 & 8) != 0) {
+            (*gObjCollisionInterface)
+                ->setLocalPoints(&enemyState->objectCollision, 1, gBaddieLocalCollisionPoint,
+                                 &gBaddieLocalCollisionRadius, 4);
         }
-        if ((((EnemyState*)state)->flags2E4 & 4) != 0)
-        {
-            (*gPathControlInterface)->setup(&((EnemyState*)state)->pathControl, 1, lbl_8031DBD8, &lbl_803DBC60, &lbl_803DBC68);
+        if ((enemyState->flags2E4 & 4) != 0) {
+            (*gObjCollisionInterface)
+                ->setSegments(&enemyState->objectCollision, 1, gBaddieTerrainCollisionPoint,
+                              &gBaddieTerrainCollisionRadius, &gBaddieTerrainCollisionSetup.queryType);
         }
-        (*gPathControlInterface)->attachObject(obj, &((EnemyState*)state)->pathControl);
-        if ((((EnemyState*)state)->flags2E4 & 0xc) != 0)
-        {
-            ((EnemyState*)state)->pathControl.subtype = 1;
+        (*gObjCollisionInterface)->reset(obj, &enemyState->objectCollision);
+        if ((enemyState->flags2E4 & 0xc) != 0) {
+            enemyState->physicsActive = 1;
         }
-        if ((((EnemyState*)state)->flags2E4 & 0x8000022) != 0 || unk34 != 0 ||
-            obj->anim.romDefNo == ENEMY_VAMBAT_OBJ || obj->anim.romDefNo == ENEMY_FIREBAT_OBJ)
-        {
-            ((EnemyState*)state)->pathControl.flags |= 0x40000;
+        if ((enemyState->flags2E4 & 0x8000022) != 0 || unk34 != 0 ||
+            obj->anim.romDefNo == ENEMY_VAMBAT_OBJ || obj->anim.romDefNo == ENEMY_FIREBAT_OBJ) {
+            enemyState->flags |= 0x40000u;
+        } else {
+            enemyState->flags &= ~0x40000u;
         }
-        else
-        {
-            ((EnemyState*)state)->pathControl.flags &= ~0x40000;
+        if ((enemyState->flags2E4 & 4) == 0 && (enemyState->flags2E4 & 8) != 0) {
+            enemyState->flags &= ~0x3800u;
         }
-        if ((((EnemyState*)state)->flags2E4 & 4) == 0 && (((EnemyState*)state)->flags2E4 & 8) != 0)
-        {
-            ((EnemyState*)state)->pathControl.flags &= ~0x3800;
-        }
-        if (obj->userData1 != 0)
-        {
-            ((EnemyState*)state)->controlFlags |= 0x1000;
-            ((EnemyState*)state)->prevControlFlags = ((EnemyState*)state)->prevControlFlags & ~0x1000LL;
+        if (obj->userData1 != 0) {
+            enemyState->controlFlags |= 0x1000;
+            enemyState->prevControlFlags &= ~0x1000;
             ObjHits_DisableObject(obj);
-        }
-        else if ((((EnemyState*)state)->flags2E4 & 1) != 0)
-        {
+        } else if ((enemyState->flags2E4 & 1) != 0) {
             ObjHits_EnableObject(obj);
         }
     }
-    ((EnemyState*)state)->freezeRecoverTimer = 0.0f;
-    if (((EnemyState*)state)->aggroRange > 1905.0f)
-    {
-        ((EnemyState*)state)->aggroRange = 1905.0f;
+    enemyState->freezeRecoverTimer = 0.0f;
+    if (enemyState->aggroRange > 1905.0f) {
+        enemyState->aggroRange = 1905.0f;
     }
-    if (((EnemyState*)state)->sightRange > 1905.0f)
-    {
-        ((EnemyState*)state)->sightRange = 1905.0f;
+    if (enemyState->sightRange > 1905.0f) {
+        enemyState->sightRange = 1905.0f;
     }
 }
 
-void enemy_release(void)
-{
-    if (gBaddieStaffCollisionInterface != NULL)
-    {
+void enemy_release(void) {
+    if (gBaddieStaffCollisionInterface != NULL) {
         Resource_Release(gBaddieStaffCollisionInterface);
         gBaddieStaffCollisionInterface = NULL;
     }
 }
 
-void enemy_initialise(void)
-{
-    if (gBaddieStaffCollisionInterface == NULL)
+void enemy_initialise(void) {
+    if (gBaddieStaffCollisionInterface == NULL) {
         gBaddieStaffCollisionInterface = Resource_Acquire(0x5a, 1);
+    }
 }
 
+#if !defined(VERSION_GSAE01_rev1) && !defined(VERSION_GSAP01_rev1)
 const f32 lbl_803E2604 = 0.0f;
-
-OBJECT_INIT_ADAPTER(gBaddieObjDescriptorInitAdapter, enemy_initFromDescriptor, obj, placement)
-OBJECT_TYPE_ID_ADAPTER(gBaddieObjDescriptorTypeIdAdapter, enemy_getObjectTypeId)
-OBJECT_EXTRA_SIZE_ADAPTER(gBaddieObjDescriptorExtraSizeAdapter, enemy_getExtraSize)
-
-RESOURCE_ACQUIRE_ADAPTER(gBaddieObjDescriptorAcquire, enemy_initialise)
-
-ObjectDescriptor gBaddieObjDescriptor = {
-    {
-        {
-            0,
-            0,
-            0,
-            OBJECT_DESCRIPTOR_FLAGS_10_SLOTS,
-        },
-        gBaddieObjDescriptorAcquire,
-        enemy_release,
-    },
-    0,
-    gBaddieObjDescriptorInitAdapter,
-    enemy_update,
-    enemy_hitDetect,
-    enemy_render,
-    enemy_free,
-    gBaddieObjDescriptorTypeIdAdapter,
-    gBaddieObjDescriptorExtraSizeAdapter,
-};
+#endif

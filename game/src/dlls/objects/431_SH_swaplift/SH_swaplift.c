@@ -17,14 +17,14 @@ typedef enum WarpStoneLiftStateId {
 
 struct WarpStoneLiftPlacement {
     ObjPlacement base;
-    s8 rotationX;
+    s8 rotXByte;
 };
 
 typedef struct WarpStoneLiftState {
     u8 stateId;
 } WarpStoneLiftState;
 
-STATIC_ASSERT(offsetof(WarpStoneLiftPlacement, rotationX) == 0x18);
+STATIC_ASSERT(offsetof(WarpStoneLiftPlacement, rotXByte) == 0x18);
 STATIC_ASSERT(sizeof(WarpStoneLiftState) == 1);
 
 static const enum GameBitId sWarpStoneLiftStateGameBits[] = {
@@ -104,7 +104,7 @@ void warpstonelift_update(GameObject* obj) {
 void warpstonelift_init(GameObject* obj, const WarpStoneLiftPlacement* placement) {
     WarpStoneLiftState* stateStorage = obj->extra;
 
-    obj->anim.rotX = placement->rotationX * 256;
+    obj->anim.rotX = placement->rotXByte * 256;
     obj->userData1 = 0;
     for (s32 gameBitIndex = 0; gameBitIndex < ARRAY_COUNT(sWarpStoneLiftStateGameBits); gameBitIndex++) {
         if (mainGetBit(sWarpStoneLiftStateGameBits[gameBitIndex]) != 0) {

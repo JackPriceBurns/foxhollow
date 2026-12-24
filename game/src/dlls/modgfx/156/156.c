@@ -30,116 +30,116 @@ extern u16 gDll9CEffectResourceData[sizeof(Dll9CEffectResourceView) / sizeof(u16
 
 void dll_9C_spawnEffect(GameObject* sourceObj, int variant, PartFxSpawnParams* spawnParams, u32 spawnFlags) {
     ModgfxSpawnPacket packet;
-    GfxCmd* commandCursor;
+    ModgfxCommand* commandCursor;
     u8* resourceData = (u8*)gDll9CEffectResourceData;
-    GfxCmd* commands = packet.entries;
+    ModgfxCommand* commands = packet.entries;
     int idx;
     u8* q;
 
     commandCursor = commands;
-    commandCursor[0].layer = 0;
-    commandCursor[0].flags = 0x15;
-    commandCursor[0].tex = &resourceData[offsetof(Dll9CEffectResourceView, allVertexIndices)];
-    commandCursor[0].mode = 4;
-    commandCursor[0].x = 0.0f;
-    commandCursor[0].y = 0.0f;
-    commandCursor[0].z = 0.0f;
-    commandCursor[1].layer = 0;
-    commandCursor[1].flags = 0x15;
-    commandCursor[1].tex = &resourceData[offsetof(Dll9CEffectResourceView, allVertexIndices)];
-    commandCursor[1].mode = 2;
-    commandCursor[1].x = 0.01f;
-    commandCursor[1].y = 2.0f;
-    commandCursor[1].z = 0.01f;
+    commandCursor[0].stageIndex = 0;
+    commandCursor[0].parameter = 0x15;
+    commandCursor[0].vertexIndices = (s16*)&resourceData[offsetof(Dll9CEffectResourceView, allVertexIndices)];
+    commandCursor[0].flags = 4;
+    commandCursor[0].valueX = 0.0f;
+    commandCursor[0].valueY = 0.0f;
+    commandCursor[0].valueZ = 0.0f;
+    commandCursor[1].stageIndex = 0;
+    commandCursor[1].parameter = 0x15;
+    commandCursor[1].vertexIndices = (s16*)&resourceData[offsetof(Dll9CEffectResourceView, allVertexIndices)];
+    commandCursor[1].flags = 2;
+    commandCursor[1].valueX = 0.01f;
+    commandCursor[1].valueY = 2.0f;
+    commandCursor[1].valueZ = 0.01f;
     commandCursor += 2;
     if (variant != 1) {
-        commandCursor->layer = 0;
-        commandCursor->flags = 0;
-        commandCursor->tex = NULL;
-        commandCursor->mode = 0x400000;
-        commandCursor->x = 0.0f;
-        commandCursor->y = 0.0f;
-        commandCursor->z = 0.0f;
+        commandCursor->stageIndex = 0;
+        commandCursor->parameter = 0;
+        commandCursor->vertexIndices = NULL;
+        commandCursor->flags = 0x400000;
+        commandCursor->valueX = 0.0f;
+        commandCursor->valueY = 0.0f;
+        commandCursor->valueZ = 0.0f;
         commandCursor++;
     }
     if (variant == 1) {
-        commandCursor->layer = 0;
-        commandCursor->flags = 0;
-        commandCursor->tex = NULL;
-        commandCursor->mode = 0x80;
-        commandCursor->x = (f32)spawnParams->arg2;
-        commandCursor->y = (f32)spawnParams->arg1;
-        commandCursor->z = (f32)spawnParams->arg0;
+        commandCursor->stageIndex = 0;
+        commandCursor->parameter = 0;
+        commandCursor->vertexIndices = NULL;
+        commandCursor->flags = 0x80;
+        commandCursor->valueX = (f32)spawnParams->arg2;
+        commandCursor->valueY = (f32)spawnParams->arg1;
+        commandCursor->valueZ = (f32)spawnParams->arg0;
         commandCursor++;
     }
     if (variant == 1) {
-        commandCursor->layer = 1;
-        commandCursor->flags = 0x15;
-        commandCursor->tex = &resourceData[offsetof(Dll9CEffectResourceView, allVertexIndices)];
-        commandCursor->mode = 2;
-        commandCursor->x = 30.0f;
-        commandCursor->y = spawnParams->posY / 30.0f;
-        commandCursor->z = 30.0f;
+        commandCursor->stageIndex = 1;
+        commandCursor->parameter = 0x15;
+        commandCursor->vertexIndices = (s16*)&resourceData[offsetof(Dll9CEffectResourceView, allVertexIndices)];
+        commandCursor->flags = 2;
+        commandCursor->valueX = 30.0f;
+        commandCursor->valueY = spawnParams->posY / 30.0f;
+        commandCursor->valueZ = 30.0f;
     } else {
-        commandCursor->layer = 1;
-        commandCursor->flags = 0x15;
-        commandCursor->tex = &resourceData[offsetof(Dll9CEffectResourceView, allVertexIndices)];
-        commandCursor->mode = 2;
-        commandCursor->x = 30.0f;
-        commandCursor->y = 1.2f;
-        commandCursor->z = 30.0f;
+        commandCursor->stageIndex = 1;
+        commandCursor->parameter = 0x15;
+        commandCursor->vertexIndices = (s16*)&resourceData[offsetof(Dll9CEffectResourceView, allVertexIndices)];
+        commandCursor->flags = 2;
+        commandCursor->valueX = 30.0f;
+        commandCursor->valueY = 1.2f;
+        commandCursor->valueZ = 30.0f;
     }
-    commandCursor[1].layer = 1;
-    commandCursor[1].flags = 0xe;
-    commandCursor[1].tex = &resourceData[offsetof(Dll9CEffectResourceView, lastFourteenVertexIndices)];
-    commandCursor[1].mode = 4;
-    commandCursor[1].x = 155.0f;
-    commandCursor[1].y = 0.0f;
-    commandCursor[1].z = 0.0f;
-    commandCursor[2].layer = 1;
-    commandCursor[2].flags = 0x15;
-    commandCursor[2].tex = &resourceData[offsetof(Dll9CEffectResourceView, allVertexIndices)];
-    commandCursor[2].mode = 0x4000;
-    commandCursor[2].x = 2.0f;
-    commandCursor[2].y = -4.0f;
-    commandCursor[2].z = 0.0f;
+    commandCursor[1].stageIndex = 1;
+    commandCursor[1].parameter = 0xe;
+    commandCursor[1].vertexIndices = (s16*)&resourceData[offsetof(Dll9CEffectResourceView, lastFourteenVertexIndices)];
+    commandCursor[1].flags = 4;
+    commandCursor[1].valueX = 155.0f;
+    commandCursor[1].valueY = 0.0f;
+    commandCursor[1].valueZ = 0.0f;
+    commandCursor[2].stageIndex = 1;
+    commandCursor[2].parameter = 0x15;
+    commandCursor[2].vertexIndices = (s16*)&resourceData[offsetof(Dll9CEffectResourceView, allVertexIndices)];
+    commandCursor[2].flags = 0x4000;
+    commandCursor[2].valueX = 2.0f;
+    commandCursor[2].valueY = -4.0f;
+    commandCursor[2].valueZ = 0.0f;
     commandCursor += 3;
     if (variant != 1) {
-        commandCursor->layer = 1;
-        commandCursor->flags = 0;
-        commandCursor->tex = NULL;
-        commandCursor->mode = 0x100;
-        commandCursor->x = 0.0f;
-        commandCursor->y = 0.0f;
-        commandCursor->z = -150.0f;
+        commandCursor->stageIndex = 1;
+        commandCursor->parameter = 0;
+        commandCursor->vertexIndices = NULL;
+        commandCursor->flags = 0x100;
+        commandCursor->valueX = 0.0f;
+        commandCursor->valueY = 0.0f;
+        commandCursor->valueZ = -150.0f;
         commandCursor++;
     }
-    commandCursor[0].layer = 2;
-    commandCursor[0].flags = 0x15;
-    commandCursor[0].tex = &resourceData[offsetof(Dll9CEffectResourceView, allVertexIndices)];
-    commandCursor[0].mode = 0x4000;
-    commandCursor[0].x = 2.0f;
-    commandCursor[0].y = -4.0f;
-    commandCursor[0].z = 0.0f;
-    commandCursor[1].layer = 3;
-    commandCursor[1].flags = 0x15;
-    commandCursor[1].tex = &resourceData[offsetof(Dll9CEffectResourceView, allVertexIndices)];
-    commandCursor[1].mode = 0x4000;
-    commandCursor[1].x = 2.0f;
-    commandCursor[1].y = -4.0f;
-    commandCursor[1].z = 0.0f;
-    commandCursor[2].layer = 3;
-    commandCursor[2].flags = 0xe;
-    commandCursor[2].tex = &resourceData[offsetof(Dll9CEffectResourceView, lastFourteenVertexIndices)];
-    commandCursor[2].mode = 4;
-    commandCursor[2].x = 0.0f;
-    commandCursor[2].y = 0.0f;
-    commandCursor[2].z = 0.0f;
-    commandCursor[3].layer = 1;
+    commandCursor[0].stageIndex = 2;
+    commandCursor[0].parameter = 0x15;
+    commandCursor[0].vertexIndices = (s16*)&resourceData[offsetof(Dll9CEffectResourceView, allVertexIndices)];
+    commandCursor[0].flags = 0x4000;
+    commandCursor[0].valueX = 2.0f;
+    commandCursor[0].valueY = -4.0f;
+    commandCursor[0].valueZ = 0.0f;
+    commandCursor[1].stageIndex = 3;
+    commandCursor[1].parameter = 0x15;
+    commandCursor[1].vertexIndices = (s16*)&resourceData[offsetof(Dll9CEffectResourceView, allVertexIndices)];
+    commandCursor[1].flags = 0x4000;
+    commandCursor[1].valueX = 2.0f;
+    commandCursor[1].valueY = -4.0f;
+    commandCursor[1].valueZ = 0.0f;
+    commandCursor[2].stageIndex = 3;
+    commandCursor[2].parameter = 0xe;
+    commandCursor[2].vertexIndices = (s16*)&resourceData[offsetof(Dll9CEffectResourceView, lastFourteenVertexIndices)];
+    commandCursor[2].flags = 4;
+    commandCursor[2].valueX = 0.0f;
+    commandCursor[2].valueY = 0.0f;
+    commandCursor[2].valueZ = 0.0f;
+    commandCursor[3].stageIndex = 1;
 
     packet.context.modeByte = 0;
-    packet.context.attachedSource = sourceObj;
-    packet.context.sourceMode = variant;
+    packet.context.sourceObject = sourceObj;
+    packet.context.variant = variant;
     packet.context.position[0] = 0.0f;
     packet.context.position[1] = 0.0f;
     packet.context.position[2] = 0.0f;
@@ -152,39 +152,39 @@ void dll_9C_spawnEffect(GameObject* sourceObj, int variant, PartFxSpawnParams* s
     packet.context.initialStateByte = 0xe;
     packet.context.byte5A = 0;
     packet.context.textureFrameTimer = 0x1e;
-    packet.context.commandCount = (s8)(((u8*)(commandCursor + 3) - (u8*)commands) / (int)sizeof(GfxCmd));
+    packet.context.commandCount = (s8)(((u8*)(commandCursor + 3) - (u8*)commands) / (int)sizeof(ModgfxCommand));
     idx = variant * 7;
     q = resourceData + idx * 2;
-    packet.context.sequenceParams[0] = *(s16*)&q[offsetof(Dll9CEffectResourceView, sequenceParams)];
+    packet.context.stageDurations[0] = *(s16*)&q[offsetof(Dll9CEffectResourceView, sequenceParams)];
     q = resourceData + (idx + 1) * 2;
-    packet.context.sequenceParams[1] = *(s16*)&q[offsetof(Dll9CEffectResourceView, sequenceParams)];
+    packet.context.stageDurations[1] = *(s16*)&q[offsetof(Dll9CEffectResourceView, sequenceParams)];
     q = resourceData + (idx + 2) * 2;
-    packet.context.sequenceParams[2] = *(s16*)&q[offsetof(Dll9CEffectResourceView, sequenceParams)];
+    packet.context.stageDurations[2] = *(s16*)&q[offsetof(Dll9CEffectResourceView, sequenceParams)];
     q = resourceData + (idx + 3) * 2;
-    packet.context.sequenceParams[3] = *(s16*)&q[offsetof(Dll9CEffectResourceView, sequenceParams)];
+    packet.context.stageDurations[3] = *(s16*)&q[offsetof(Dll9CEffectResourceView, sequenceParams)];
     q = resourceData + (idx + 4) * 2;
-    packet.context.sequenceParams[4] = *(s16*)&q[offsetof(Dll9CEffectResourceView, sequenceParams)];
+    packet.context.stageDurations[4] = *(s16*)&q[offsetof(Dll9CEffectResourceView, sequenceParams)];
     q = resourceData + (idx + 5) * 2;
-    packet.context.sequenceParams[5] = *(s16*)&q[offsetof(Dll9CEffectResourceView, sequenceParams)];
+    packet.context.stageDurations[5] = *(s16*)&q[offsetof(Dll9CEffectResourceView, sequenceParams)];
     q = resourceData + (idx + 6) * 2;
-    packet.context.sequenceParams[6] = *(s16*)&q[offsetof(Dll9CEffectResourceView, sequenceParams)];
+    packet.context.stageDurations[6] = *(s16*)&q[offsetof(Dll9CEffectResourceView, sequenceParams)];
     packet.context.commands = packet.entries;
     packet.context.flags = 0xc010480;
     packet.context.flags |= spawnFlags;
     if ((packet.context.flags & 1) != 0) {
         if ((void*)sourceObj != NULL) {
-            packet.context.position[0] = packet.context.position[0] + sourceObj->anim.worldPosX;
-            packet.context.position[1] = packet.context.position[1] + sourceObj->anim.worldPosY;
-            packet.context.position[2] = packet.context.position[2] + sourceObj->anim.worldPosZ;
+            packet.context.position[0] += sourceObj->anim.worldPosX;
+            packet.context.position[1] += sourceObj->anim.worldPosY;
+            packet.context.position[2] += sourceObj->anim.worldPosZ;
         } else {
-            packet.context.position[0] = packet.context.position[0] + spawnParams->posX;
-            packet.context.position[1] = packet.context.position[1] + spawnParams->posY;
-            packet.context.position[2] = packet.context.position[2] + spawnParams->posZ;
+            packet.context.position[0] += spawnParams->posX;
+            packet.context.position[1] += spawnParams->posY;
+            packet.context.position[2] += spawnParams->posZ;
         }
     }
     (*gModgfxInterface)
-        ->spawnEffect(&packet.context, 0, 0x15, (u8*)gDll9CEffectResourceData, 0x18,
-                      &resourceData[offsetof(Dll9CEffectResourceView, triangles)], 0x154, 0);
+        ->spawnEffect(&packet.context, 0, 0x15, (ModgfxEffectVertex*)gDll9CEffectResourceData, 0x18,
+                      (s16*)(&resourceData[offsetof(Dll9CEffectResourceView, triangles)]), 0x154, 0);
 }
 
 void dll_9C_release(void) {

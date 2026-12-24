@@ -1,16 +1,36 @@
+/*
+ * WCTempleDia (DLL 662). The dials guarding the Sun and Moon Stones spin
+ * in opposite directions. Shoot through the opening as it passes over each
+ * projectile switch (DLL 249). From the bridge, the order in both temples
+ * is left, top, then right.
+ *
+ * The first two hits each double the target speed. Hitting a switch out
+ * of order clears all three switches and resets the target speed.
+ */
+#include "dlls/objects/662_WCTempleDia.h"
+
 #include "main/audio/sfx.h"
 #include "main/frame_timing.h"
 #include "main/gamebits.h"
 #include "main/lightmap.h"
-#include "main/dll/WC/dll_0296_wctempledia.h"
 #include "main/audio/sfx_trigger_ids.h"
 #include "main/object_render.h"
 #include "main/shader.h"
 #include "main/model.h"
 #include "main/objseq.h"
 
-s16 gWcTempleDiaGameBitsA[4] = {0x2F8, 0x2D1, 0x2D2, 0};
-s16 gWcTempleDiaGameBitsB[4] = {0x203, 0x2EC, 0x2EF, 0};
+s16 gWcSunTempleDialStageBits[4] = {
+    GAMEBIT_WC_SunDialLeftSwitch,
+    GAMEBIT_WC_SunDialTopSwitch,
+    GAMEBIT_WC_SunDialRightSwitch,
+    0,
+};
+s16 gWcMoonTempleDialStageBits[4] = {
+    GAMEBIT_WC_MoonDialLeftSwitch,
+    GAMEBIT_WC_MoonDialTopSwitch,
+    GAMEBIT_WC_MoonDialRightSwitch,
+    0,
+};
 
 #define WCTEMPLE_DIA_EXTRA_SIZE       0x14
 #define WCTEMPLE_DIA_STAGE_COUNT      3
@@ -54,7 +74,7 @@ int wctempledia_interactCallback(GameObject* obj, int unused, ObjSeqState* animU
     {
         f32 scaled = 0.01f;
         f32 cs = state->currentSpeed;
-        scaled = scaled * -cs;
+        scaled *= -cs;
         state->currentSpeed = scaled * timeDelta + cs;
     }
     obj->anim.rotZ = (s16)(timeDelta * state->currentSpeed + (f32)obj->anim.rotZ);
@@ -88,7 +108,7 @@ void wctempledia_update(GameObject* obj) {
     int i;
     WCTempleDiaState* state;
     WCTempleDiaSetup* setup;
-    GameObject* go = (GameObject*)obj;
+    GameObject* go = obj;
     int j;
     int k;
 
@@ -96,35 +116,36 @@ void wctempledia_update(GameObject* obj) {
     setup = (WCTempleDiaSetup*)go->anim.placementData;
 
     if (state->flags & WCTEMPLE_DIA_FLAG_SOLVED) {
-        wctempledia_syncPartVisibility(go, state->stageMask);
+        wctempledia_syncPartVisibility(go, state->acceptedSwitchMask);
         return;
     }
     state->currentSpeed += timeDelta * (0.01f * (state->targetSpeed - state->currentSpeed));
     go->anim.rotZ = (s16)(timeDelta * state->currentSpeed + (f32)go->anim.rotZ);
-    Sfx_KeepAliveLoopedObjectSound(obj, SFXTRIG_en_treedrum16);
+    Sfx_KeepAliveLoopedObjectSound(go, SFXTRIG_en_treedrum16);
     {
         f32 ratio = state->currentSpeed / state->targetTable[2];
-        Sfx_SetObjectSfxVolume(go, SFXTRIG_en_treedrum16, (u8)(18.0f * ratio + 109.0f), 0.75f * ratio + 0.25f);
+        Sfx_SetObjectSfxVolume(go, SFXTRIG_en_treedrum16, ((s32)(18.0f * ratio + 109.0f) & 0xff),
+                               0.75f * ratio + 0.25f);
     }
     for (i = 0; i < WCTEMPLE_DIA_STAGE_COUNT; i++) {
-        if ((state->stageMask & (1 << i)) == 0 && mainGetBit(state->gamebits[i]) != 0) {
-            int found = 0;
+        if ((state->acceptedSwitchMask & (1 << i)) == 0 && mainGetBit(state->switchBits[i]) != 0) {
+            int skippedSwitch = 0;
             for (j = 0; j < i; j++) {
-                if ((state->stageMask & (1 << j)) == 0) {
-                    found = 1;
+                if ((state->acceptedSwitchMask & (1 << j)) == 0) {
+                    skippedSwitch = 1;
                     break;
                 }
             }
-            if (found) {
+            if (skippedSwitch) {
                 for (k = 0; k < WCTEMPLE_DIA_STAGE_COUNT; k++) {
-                    mainSetBits(state->gamebits[k], 0);
+                    mainSetBits(state->switchBits[k], 0);
                 }
                 Sfx_PlayFromObject(0, WCTEMPLE_DIA_RESET_SFX);
-                state->stageMask = 0;
+                state->acceptedSwitchMask = 0;
                 state->targetSpeed = state->targetTable[0];
                 break;
             }
-            state->stageMask |= (1 << i);
+            state->acceptedSwitchMask |= (1 << i);
             if (i == 0) {
                 state->targetSpeed = state->targetTable[1];
                 Sfx_PlayFromObject(0, WCTEMPLE_DIA_STAGE_SFX);
@@ -134,9 +155,9 @@ void wctempledia_update(GameObject* obj) {
             }
         }
     }
-    wctempledia_syncPartVisibility(go, state->stageMask);
-    if (state->stageMask == WCTEMPLE_DIA_ALL_STAGES_MASK) {
-        mainSetBits(ObjAnim_ReadPlacementS16(&obj->anim, &(setup->solvedBit)), 1);
+    wctempledia_syncPartVisibility(go, state->acceptedSwitchMask);
+    if (state->acceptedSwitchMask == WCTEMPLE_DIA_ALL_STAGES_MASK) {
+        mainSetBits(ObjAnim_ReadPlacementS16(&go->anim, &setup->solvedBit), 1);
         Sfx_PlayFromObject(0, SFXTRIG_mpick1_b);
         state->flags |= WCTEMPLE_DIA_FLAG_SOLVED;
     }
@@ -153,31 +174,31 @@ void wctempledia_init(GameObject* obj, WCTempleDiaSetup* setup) {
         objAnim->bankIndex = 0;
     }
     if (objAnim->bankIndex == 0) {
-        state->gamebits = gWcTempleDiaGameBitsA;
-        state->targetTable = gWcTempleDiaTargetSpeedTableA;
+        state->switchBits = gWcSunTempleDialStageBits;
+        state->targetTable = gWcSunTempleDialTargetSpeeds;
     } else {
-        state->gamebits = gWcTempleDiaGameBitsB;
-        state->targetTable = gWcTempleDiaTargetSpeedTableB;
+        state->switchBits = gWcMoonTempleDialStageBits;
+        state->targetTable = gWcMoonTempleDialTargetSpeeds;
     }
     for (i = 0; i < WCTEMPLE_DIA_STAGE_COUNT; i++) {
-        if (mainGetBit(state->gamebits[i]) != 0) {
-            state->stageMask |= (1 << i);
+        if (mainGetBit(state->switchBits[i]) != 0) {
+            state->acceptedSwitchMask |= (1 << i);
         }
     }
-    if (mainGetBit(ObjAnim_ReadPlacementS16(&obj->anim, &(setup->solvedBit))) != 0) {
-        state->stageMask = WCTEMPLE_DIA_ALL_STAGES_MASK;
+    if (mainGetBit(ObjAnim_ReadPlacementS16(&obj->anim, &setup->solvedBit)) != 0) {
+        state->acceptedSwitchMask = WCTEMPLE_DIA_ALL_STAGES_MASK;
         state->flags |= WCTEMPLE_DIA_FLAG_SOLVED;
     }
-    if (state->stageMask & 2) {
+    if (state->acceptedSwitchMask & 2) {
         state->currentSpeed = state->targetTable[2];
-    } else if (state->stageMask & 1) {
+    } else if (state->acceptedSwitchMask & 1) {
         state->currentSpeed = state->targetTable[1];
     } else {
         state->currentSpeed = state->targetTable[0];
     }
     state->targetSpeed = state->currentSpeed;
     obj->animEventCallback = wctempledia_interactCallback;
-    wctempledia_syncPartVisibility(obj, state->stageMask);
+    wctempledia_syncPartVisibility(obj, state->acceptedSwitchMask);
 }
 
 void wctempledia_release(void) {
@@ -186,8 +207,8 @@ void wctempledia_release(void) {
 void wctempledia_initialise(void) {
 }
 
-f32 gWcTempleDiaTargetSpeedTableA[] = {64.0f, 128.0f, 256.0f};
-f32 gWcTempleDiaTargetSpeedTableB[] = {-64.0f, -128.0f, -256.0f};
+f32 gWcSunTempleDialTargetSpeeds[] = {64.0f, 128.0f, 256.0f};
+f32 gWcMoonTempleDialTargetSpeeds[] = {-64.0f, -128.0f, -256.0f};
 
 OBJECT_INIT_ADAPTER(gWCTempleDiaObjDescriptorInitAdapter, wctempledia_init, obj, placement)
 OBJECT_HIT_DETECT_ADAPTER(gWCTempleDiaObjDescriptorHitDetectAdapter, wctempledia_hitDetect)

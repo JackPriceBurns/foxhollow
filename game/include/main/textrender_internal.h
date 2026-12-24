@@ -5,13 +5,11 @@
 #include "dolphin/gx/GXStruct.h"
 #include "main/gametext_box.h"
 #include "main/gametext_internal.h"
+#include "main/subtitle.h"
 #include "main/textrender.h"
 #include "main/texture.h"
 
-STATIC_ASSERT(offsetof(GameTextBox, style) == 0x13);
-STATIC_ASSERT(offsetof(GameTextBox, alpha) == 0x1E);
 STATIC_ASSERT(sizeof(TextFont) == 0x28);
-STATIC_ASSERT(sizeof(GameTextDef) == 0xc);
 STATIC_ASSERT(offsetof(TextFont, status) == 0x1c);
 
 typedef struct {
@@ -32,44 +30,13 @@ STATIC_ASSERT(offsetof(GameTextLoadSlot, dirId) == 0x48);
 STATIC_ASSERT(offsetof(GameTextLoadSlot, sourceId) == 0x4b);
 
 typedef struct {
-    f32 fadeElapsed[8];
-    f32 fadeTimers[8];
-    GameTextDef fallbackDefs[8];
-    char* fallbackBufPtrs[8];
-    char fallbackBufs[8][0x40];
-    u8 pad02c0[0xc0];
-    char path[0x40];
-    char commandStringBuffer[0x800];
-    GameTextSlot commands[0x80];
-    TextFont fonts[4];
-    GameTextLoadSlot loadSlots[8];
-} GameTextRuntime;
-
-extern GameTextRuntime gGameTextRuntime;
-STATIC_ASSERT(offsetof(GameTextRuntime, fallbackDefs) == 0x40);
-STATIC_ASSERT(offsetof(GameTextRuntime, fallbackBufPtrs) == 0xa0);
-STATIC_ASSERT(offsetof(GameTextRuntime, fallbackBufs) == 0xc0);
-STATIC_ASSERT(offsetof(GameTextRuntime, path) == 0x380);
-STATIC_ASSERT(offsetof(GameTextRuntime, commandStringBuffer) == 0x3c0);
-STATIC_ASSERT(offsetof(GameTextRuntime, commands) == 0xbc0);
-STATIC_ASSERT(offsetof(GameTextRuntime, fonts) == 0x15c0);
-STATIC_ASSERT(offsetof(GameTextRuntime, loadSlots) == 0x1660);
-
-typedef struct {
     u32 code;
     u16 r, g, b, a;
 } SubtitleCmd;
 
-typedef struct GameTextParserMessages {
-    char uninitialised[16];
-    char loading[12];
-    char fileEmpty[16];
-    char noFile[12];
-    char notInFile[20];
-    char noPhrase[32];
-} GameTextParserMessages;
-
-extern GameTextParserMessages sGameTextParserMessages;
+#define SUBTITLE_CONTROL_COMMAND_COUNT 16
+STATIC_ASSERT(sizeof(SubtitleCmd) == 0xc);
+extern SubtitleCmd sSubtitleCtrlCmdScratch[SUBTITLE_CONTROL_COMMAND_COUNT];
 
 /*
  * In-string formatting control codes (Unicode PUA, 0xe000..0xf8ff) and the
@@ -92,49 +59,38 @@ extern GameTextParserMessages sGameTextParserMessages;
 #define TEXT_ALIGN_CENTER  2
 #define TEXT_ALIGN_JUSTIFY 3
 
-/* Per-glyph font id stored in TextGlyph.lang (characterStruct.font). Id 1 is unused. */
+/* Per-glyph font id stored in TextGlyph.font. Id 1 is unused. */
 #define GAMETEXT_FONT_JAPANESE 0
 #define GAMETEXT_FONT_ICON     2
 #define GAMETEXT_FONT_FLAG     3
 #define GAMETEXT_FONT_LATIN    4
 #define GAMETEXT_FONT_FACE     5
+#define GAMETEXT_FONT_SYSTEM   6
 
-/* Loaded font slot: gGameTextRuntime.fonts[] index, one per load purpose/directory. */
+/* Loaded font slot: gGameTextCharsets[] index, one per load purpose/directory. */
 #define GAMETEXT_SLOT_DIALOGUE 0 /* various directories */
 #define GAMETEXT_SLOT_CUTSCENE 1 /* Sequences */
 #define GAMETEXT_SLOT_ERROR    2 /* Boot */
 #define GAMETEXT_SLOT_HUD      3 /* Link */
 
-#define GAMETEXT_PATH_BUFFER_OFFSET           0x380
-#define GAMETEXT_COMMAND_STRING_BUFFER_OFFSET 0x3c0
-#define GAMETEXT_FONT_SLOT_OFFSET             0x1610
-#define GAMETEXT_LOAD_SLOTS_OFFSET            0x1660
-#define GAMETEXT_LOAD_SLOT_COUNT              8
-#define GAMETEXT_PENDING_SOURCE_COUNT         4
-#define GAMETEXT_INVALID_DIR                  0xff
-#define GAMETEXT_INVALID_LANGUAGE             6
-#define GAMETEXT_MAP_DIR_COUNT                0x49
-#define GAMETEXT_LANGUAGE_COUNT               6
-#define GAMETEXT_SEQUENCE_SOURCE_ID           1
+#define GAMETEXT_LOAD_SLOT_COUNT      8
+#define GAMETEXT_PENDING_SOURCE_COUNT 4
+#define GAMETEXT_INVALID_DIR          0xff
+#define GAMETEXT_INVALID_LANGUAGE     6
+#define GAMETEXT_MAP_DIR_COUNT        0x49
+#define GAMETEXT_LANGUAGE_COUNT       6
+#define GAMETEXT_SEQUENCE_SOURCE_ID   1
 
 extern s16 gGameTextBoxTexAssets;
-extern u16 gGameTextBoxCornerTexSrc[256];
-extern u16 gGameTextBoxEdgeTexSrc[400];
+extern u16 gGameTextBoxCornerTexSrc[16][16];
+extern u16 gGameTextBoxEdgeTexSrc[20][20];
 extern Texture* gGameTextBoxCornerTexture;
 extern Texture* gGameTextBoxBgTexture;
 extern Texture* gGameTextBoxEdgeTexture;
 
-#define SUBTITLE_LINE_COUNT 256
-
 #define TEXTRENDER_TEXTURE_SUBTITLE_BOX_LEFT  0x43b
 #define TEXTRENDER_TEXTURE_SUBTITLE_BOX_MID   0x43e
 #define TEXTRENDER_TEXTURE_SUBTITLE_BOX_RIGHT 0x43d
-
-typedef struct SubtitleLineTable {
-    void* blocks[SUBTITLE_LINE_COUNT];
-    char* lines[SUBTITLE_LINE_COUNT];
-    f32 times[SUBTITLE_LINE_COUNT];
-} SubtitleLineTable;
 
 extern int gGameTextSequenceMode;
 extern int gSubtitleActive;
@@ -149,7 +105,6 @@ extern int gSubtitleBlockCount;
 extern int gSubtitleLineIndex;
 extern int gSubtitleElapsedFrames;
 extern int gSubtitleLineCount;
-extern SubtitleLineTable gSubtitleLines;
 extern int gGameTextSavedDir;
 extern s16 gGameTextTaskTextAllowList[12];
 extern int gGameTextBoxCornerInset;
@@ -163,37 +118,20 @@ extern Texture* gGameTextBoxFrameTextures[];
 extern int curGameTextDir;
 extern int gGameTextShadowOffsetX;
 extern int gGameTextShadowOffsetY;
-extern GameTextDef* gGameTextLastEntry;
 extern char* gCurTextBuffer;
 extern int gGameTextBufferIndex;
-extern const f32 gGameTextFadeLimit;
-extern char gGameTextFontData[];
-
-struct JapaneseDiscStatusResource {
-    char loadingMessage[16];
-    GameTextDef messages[7];
-    TextGlyph glyphs[43];
-};
-
-struct EnglishDiscStatusResource {
-    char loadingMessage[12];
-    GameTextDef messages[7];
-};
-
-extern struct JapaneseDiscStatusResource sJpDiscStatusMessageTable;
-extern struct EnglishDiscStatusResource sDiscStatusMessageTable;
-
 extern char sGameTextBlankFormat[5];
-extern char sGameTextSequencePathFormat[];
+extern GameTextLoadSlot curGameTexts[GAMETEXT_LOAD_SLOT_COUNT];
 
 int GameText_CountPrintableChars(u8* str);
+SubtitleCmd* subtitleParseControlCmds(char* str, int* count);
 int GameText_FindControlCodeArgs(u8* str, u32 target, int* out);
 void loadGameTextSequence(int sequenceSlotDir, int sequenceId);
 
 extern f32 gSubtitleCurTime;
 extern u16 gGameTextSjisGlyphTable[];
-extern char sGameTextMapPathFormat[];
 extern int gGameTextFontTexRowPitch;
+extern TextFont gGameTextCharsets[];
 extern GXColor gGameTextClearColor;
 
 #endif /* MAIN_TEXTRENDER_INTERNAL_H_ */

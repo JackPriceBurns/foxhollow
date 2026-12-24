@@ -2,7 +2,14 @@
 #define DLLS_OBJECTS_437_H_
 
 #include "dlls/object_descriptor.h"
+#include "game/objects/object_fwd.h"
 #include "game/objects/object_setup.h"
+
+#define DLL1B5_STATE_HANDLER_COUNT                   5
+#define DLL1B5_SUBSTATE_HANDLER_COUNT                3
+#define DLL1B5_SEQUENCE_ID_SC_LIGHTFOOT              0x27B
+#define DLL1B5_SEQUENCE_ID_SC_BABY_LIGHTFOOT         0x27C
+#define DLL1B5_COMPLETION_GAMEBIT_SC_TOTEM_BOND      0x64C
 
 enum LightfootObjectId {
     LIGHTFOOT_OBJECT_NPC = 0x27B,
@@ -45,4 +52,4 @@ STATIC_ASSERT(offsetof(LightfootPlacement, hitPoints) == 0x32);
 
 extern ObjectDescriptor gLightfootObjDescriptor;
 
-#endif
+#endif /* DLLS_OBJECTS_437_H_ */

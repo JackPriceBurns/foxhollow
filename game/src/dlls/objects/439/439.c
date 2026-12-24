@@ -104,8 +104,9 @@ static AppleOnTreeInterface* sc_musictree_getAmbientEffectInterface(GameObject* 
 static void sc_musictree_spawnAmbientEffect(GameObject* obj, ScMusicTreeState* state, int index) {
     const ScMusicTreePlacement* placement = (const ScMusicTreePlacement*)obj->anim.placementData;
     AppleOnTreePlacement* effectPlacement;
+    u8 canSetupObject;
 
-    if (Obj_IsLoadingLocked() != 0) {
+    if (Obj_CanSetupObject() != 0) {
         effectPlacement = (AppleOnTreePlacement*)Obj_AllocObjectSetup(sizeof(*effectPlacement), APPLE_ON_TREE_OBJECT_ID);
         effectPlacement->base.color[0] = placement->base.color[0];
         effectPlacement->base.color[2] = placement->base.color[2];
@@ -133,31 +134,31 @@ static void sc_musictree_handleHitObject(GameObject* obj, ScMusicTreeState* stat
     case SC_MUSIC_TREE_MAP_TOTEM_1:
         Sfx_PlayFromObject(obj, SFXTRIG_sdrstp_c);
         Sfx_PlayFromObject(obj, SFXTRIG_gland2_c);
-        mainSetBits(GAMEBIT_SC_TotemTreeHit1, 1);
+        mainSetBits(GAMEBIT_SC_LevelControlTotemCombo1, 1);
         break;
     case SC_MUSIC_TREE_MAP_TOTEM_2:
         Sfx_PlayFromObject(obj, SFXTRIG_en_sdrstp_c);
         Sfx_PlayFromObject(obj, SFXTRIG_gland2_c);
-        mainSetBits(GAMEBIT_SC_TotemTreeHit2, 1);
+        mainSetBits(GAMEBIT_SC_LevelControlTotemCombo2, 1);
         break;
     case SC_MUSIC_TREE_MAP_TOTEM_3:
         Sfx_PlayFromObject(obj, SFXTRIG_en_sdrstp_c_12d);
         Sfx_PlayFromObject(obj, SFXTRIG_gland2_c);
-        mainSetBits(GAMEBIT_SC_TotemTreeHit3, 1);
+        mainSetBits(GAMEBIT_SC_LevelControlTotemCombo3, 1);
         break;
     case SC_MUSIC_TREE_MAP_GATE_1:
-        if (mainGetBit(GAMEBIT_SC_MusicTreeActive) != 0) {
-            mainSetBits(GAMEBIT_SC_MusicTreeTarget1Hit, 1);
+        if (mainGetBit(GAMEBIT_LV_ChallengeGate1BabiesActive) != 0) {
+            mainSetBits(GAMEBIT_SC_MusicTreeGate1, 1);
         }
         break;
     case SC_MUSIC_TREE_MAP_GATE_2:
-        if (mainGetBit(GAMEBIT_SC_MusicTreeActive) != 0) {
-            mainSetBits(GAMEBIT_SC_MusicTreeTarget2Hit, 1);
+        if (mainGetBit(GAMEBIT_LV_ChallengeGate1BabiesActive) != 0) {
+            mainSetBits(GAMEBIT_SC_MusicTreeGate2, 1);
         }
         break;
     case SC_MUSIC_TREE_MAP_GATE_3:
-        if (mainGetBit(GAMEBIT_SC_MusicTreeActive) != 0) {
-            mainSetBits(GAMEBIT_SC_MusicTreeTarget3Hit, 1);
+        if (mainGetBit(GAMEBIT_LV_ChallengeGate1BabiesActive) != 0) {
+            mainSetBits(GAMEBIT_SC_MusicTreeGate3, 1);
         }
         break;
     }

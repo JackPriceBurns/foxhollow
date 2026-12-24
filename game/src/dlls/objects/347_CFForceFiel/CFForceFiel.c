@@ -90,10 +90,10 @@ void cfforcefield_update(GameObject* obj) {
             phaseSpeedPtr = &emitter->spiralPhaseSpeed;
             angleStepPtr = &emitter->spiralAngleStep;
             for (; angle < 0x7fff; angle += *angleStepPtr) {
-                localPosition[0] = (f32)randomGetRange(-gCfForceFieldRingJitter, gCfForceFieldRingJitter) +
+                localPosition[0] = randomGetRange(-gCfForceFieldRingJitter, gCfForceFieldRingJitter) +
                                    10.0f * (collapseScale * gCfForceFieldRingRadiusScale) *
                                        mathCosf(3.1415927f * (f32)(angle + (int)(100.0f * *phaseSpeedPtr)) / 32768.0f);
-                localPosition[1] = (f32)randomGetRange(-gCfForceFieldRingJitter, gCfForceFieldRingJitter) +
+                localPosition[1] = randomGetRange(-gCfForceFieldRingJitter, gCfForceFieldRingJitter) +
                                    10.0f * (collapseScale * gCfForceFieldRingRadiusScale) *
                                        mathSinf(3.1415927f * (f32)(angle + (int)(100.0f * *phaseSpeedPtr)) / 32768.0f);
                 localPosition[2] = 0.0f;
@@ -102,14 +102,14 @@ void cfforcefield_update(GameObject* obj) {
                 particleParams.posY = localPosition[1] + obj->anim.localPosY;
                 particleParams.posZ = localPosition[2] + obj->anim.localPosZ;
                 (*gPartfxInterface)
-                    ->spawnObject(obj, emitter->spiralEffectId, &particleParams, CFFORCEFIELD_PARTFX_FLAGS,
-                                  CFFORCEFIELD_PARTFX_MODEL_NONE, (Vec3f*)&obj->anim.velocityX);
+                    ->spawnEffect(obj, emitter->spiralEffectId, &particleParams, CFFORCEFIELD_PARTFX_FLAGS,
+                                  CFFORCEFIELD_PARTFX_MODEL_NONE, &obj->anim.velocity);
                 (*gPartfxInterface)
-                    ->spawnObject(obj, emitter->spiralEffectId, &particleParams, CFFORCEFIELD_PARTFX_FLAGS,
-                                  CFFORCEFIELD_PARTFX_MODEL_NONE, (Vec3f*)&obj->anim.velocityX);
+                    ->spawnEffect(obj, emitter->spiralEffectId, &particleParams, CFFORCEFIELD_PARTFX_FLAGS,
+                                  CFFORCEFIELD_PARTFX_MODEL_NONE, &obj->anim.velocity);
                 (*gPartfxInterface)
-                    ->spawnObject(obj, emitter->spiralEffectId, &particleParams, CFFORCEFIELD_PARTFX_FLAGS,
-                                  CFFORCEFIELD_PARTFX_MODEL_NONE, (Vec3f*)&obj->anim.velocityX);
+                    ->spawnEffect(obj, emitter->spiralEffectId, &particleParams, CFFORCEFIELD_PARTFX_FLAGS,
+                                  CFFORCEFIELD_PARTFX_MODEL_NONE, &obj->anim.velocity);
             }
 
             if (timerIsActive(&state->collapseTimer) != 0) {

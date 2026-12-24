@@ -111,6 +111,7 @@ void MikaBomb_update(GameObject* obj) {
 void MikaBomb_init(GameObject* obj) {
     MikaBombState* state = obj->extra;
     f32 groundDistance;
+    u8 canSetupObject;
 
     ObjHits_DisableObject(obj);
     obj->anim.alpha = 0xff;
@@ -122,7 +123,8 @@ void MikaBomb_init(GameObject* obj) {
     obj->anim.rotZ = 0;
     trackGetHeightAboveGround(obj, obj->anim.localPosX, obj->anim.localPosY, obj->anim.localPosZ, &groundDistance, 0);
     state->groundY = obj->anim.localPosY - groundDistance;
-    if (Obj_IsLoadingLocked() != 0) {
+    canSetupObject = Obj_CanSetupObject();
+    if (canSetupObject > 0) {
         MikaBombShadowPlacement* shadowSetup =
             (MikaBombShadowPlacement*)Obj_AllocObjectSetup(sizeof(*shadowSetup), MIKA_BOMB_SHADOW_OBJECT_ID);
         shadowSetup->base.posX = obj->anim.localPosX;

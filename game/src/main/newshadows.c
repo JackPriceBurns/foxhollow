@@ -1,3 +1,6 @@
+#include "main/newshadows_internal.h"
+#include "main/shadow_volume.h"
+#include "main/newshadows.h"
 #include "main/map_block.h"
 #include "main/texture.h"
 #include "track/intersect_depth_state.h"
@@ -7,8 +10,8 @@
 #include "main/lightmap.h"
 #include "main/shader.h"
 #include "main/debug.h"
-#include "dolphin/MSL_C/PPCEABI/bare/H/math_float_helpers.h"
-#include "dolphin/math.h"
+#include "MSL_C/PPCEABI/bare/H/math_float_helpers.h"
+#include "MSL_C/PPCEABI/bare/H/math_api.h"
 #include "main/frustum.h"
 #include "main/asset_load.h"
 #include "game/objects/object.h"
@@ -37,7 +40,9 @@
 #include "main/track_dolphin_shadow.h"
 #include "main/newshadows_shadow.h"
 #include "dolphin/mtx/vec.h"
+#define TRACK_BBOX_FLAGS_S8
 #include "main/track_bbox.h"
+#undef TRACK_BBOX_FLAGS_S8
 #include "main/dll/player.h"
 #include "main/pause_menu.h"
 #include "main/pi_dolphin.h"
@@ -46,10 +51,9 @@
 #include "track/intersect.h"
 #include "main/rcp_dolphin.h"
 #include "main/objmodel.h"
-#include "main/newshadows.h"
 #include "main/sky.h"
 #include "main/newshadows_texture.h"
-#include "main/acosf.h"
+#include "MSL_C/PPCEABI/bare/H/inverse_trig.h"
 #include "main/tex_dolphin.h"
 #include "string.h"
 #include "track/intersect_hud.h"
@@ -64,200 +68,8 @@
 #include "main/shader_dolphin.h"
 #include "main/dll/modgfx.h"
 #include "dolphin/gx/GXFrameBuffer.h"
-#include "main/newshadows_internal.h"
 extern Texture* gNewShadowHeavyFogTexture;
 extern u8 gNewShadowHeavyFogIntensity;
-
-#define READ_TEXTURE_U16(address) fhReadBE16(address)
-#define WRITE_TEXTURE_U16(address, value)                                                                                  \
-    do                                                                                                                     \
-    {                                                                                                                      \
-        u16 textureValue = (u16)(value);                                                                                   \
-        ((u8*)(address))[0] = (u8)(textureValue >> 8);                                                                     \
-        ((u8*)(address))[1] = (u8)textureValue;                                                                            \
-    } while (0)
-
-void blendTextures(Texture* src1, Texture* src2, f32 blend, Texture* dst)
-{
-    u32 fmt;
-    u32 w;
-    u32 h;
-    u8 wA;
-    u8 wB;
-    int pixelB;
-    int pixelA;
-    int redB;
-    int redA;
-    int blue;
-    int red;
-    int green;
-    u16 outputPixel;
-
-    if (src1 == NULL)
-        return;
-    if (src2 == NULL)
-        return;
-    if (dst == NULL)
-        return;
-    fmt = src1->format;
-    if (fmt != GX_TF_RGB565 && fmt != GX_TF_RGBA8)
-        return;
-    if (src2->format != fmt)
-        return;
-    if (dst->format != fmt)
-        return;
-    w = src1->width;
-    if (w != src2->width)
-        return;
-    h = src1->height;
-    if (h != src2->height)
-        return;
-    if (w != dst->width || h != dst->height)
-    {
-        return;
-    }
-    {
-        wA = (int)(255.0f * blend) & 0xff;
-        wB = (0xff - wA) & 0xff;
-        if (fmt == GX_TF_RGB565)
-        {
-            int i, j;
-            for (i = 0; i < src1->height; i++)
-            {
-                u8* pa;
-                u8* pb;
-                u8* pc;
-                u32 wd;
-                int rowDataOffset;
-                int tileColumnOffset;
-                int pixelColumnOffset;
-                j = 0;
-                w = i & 0xfffffffc;
-                h = (i & 3) * 8;
-                for (; j < (int)(wd = src1->width); j++)
-                {
-                    pixelColumnOffset = (j & 3) * 2;
-                    pa = (u8*)src1 + pixelColumnOffset;
-                    tileColumnOffset = (j >> 2) * 0x20;
-                    pa += h;
-                    pa += tileColumnOffset;
-                    rowDataOffset = w * (int)wd * 2;
-                    pa += rowDataOffset;
-                    pixelA = READ_TEXTURE_U16(pa + sizeof(Texture));
-                    redA = (pixelA & 0xf800) >> 8;
-                    redA = (u8)(redA | ((pixelA & 0xe000) >> 13));
-                    pb = (u8*)src2 + pixelColumnOffset;
-                    pb += h;
-                    pb += tileColumnOffset;
-                    pb += rowDataOffset;
-                    pixelB = READ_TEXTURE_U16(pb + sizeof(Texture));
-                    redB = (pixelB & 0xf800) >> 8;
-                    redB = (u8)(redB | ((pixelB & 0xe000) >> 13));
-                    blue = ((u8)(((int)(wA * (u8)(((pixelA & 0x1f) << 3) | ((pixelA & 0x1c) >> 2))) >> 8) +
-                               ((int)(wB * (u8)(((pixelB & 0x1f) << 3) | ((pixelB & 0x1c) >> 2))) >> 8)) &
-                           0xf8) >>
-                          3;
-                    red = ((u8)(((int)(redB * wB) >> 8) + ((int)(redA * wA) >> 8)) & 0xf8) << 8;
-                    green = ((u8)(((int)(wA * (u8)(((pixelA & 0x7e0) >> 3) | ((pixelA & 0x600) >> 9))) >> 8) +
-                               ((int)(wB * (u8)(((pixelB & 0x7e0) >> 3) | ((pixelB & 0x600) >> 9))) >> 8)) &
-                            0xfc)
-                           << 3;
-                    outputPixel = blue | (red | green);
-                    pc = (u8*)dst + pixelColumnOffset + tileColumnOffset + h + rowDataOffset;
-                    WRITE_TEXTURE_U16(pc + sizeof(Texture), outputPixel);
-                }
-            }
-        }
-        else
-        {
-            int i, j;
-            for (i = 0; i < src1->height; i++)
-            {
-                u32 wd;
-                j = 0;
-                w = (i >> 2) * 8;
-                h = (i & 3) * 8;
-                for (; j < (int)(wd = src1->width); j++)
-                {
-                    int rowDataOffset;
-                    int pixelColumnOffset = (j & 3) * 2;
-                    int tileColumnOffset;
-                    int pixelA, pixelB;
-                    u8 *ad, *bd, *ct, *cd;
-                    int aLo, bLo, aHi, bHi;
-                    ad = (u8*)src1 + pixelColumnOffset;
-                    tileColumnOffset = (j >> 2) * 0x40;
-                    ad += tileColumnOffset;
-                    ad += h;
-                    rowDataOffset = (int)wd * w * 2;
-                    ad += rowDataOffset;
-                    bd = (u8*)src2 + pixelColumnOffset;
-                    bd += tileColumnOffset;
-                    bd += h;
-                    bd += rowDataOffset;
-                    aLo = READ_TEXTURE_U16(ad + sizeof(Texture));
-                    aLo = (u8)aLo;
-                    bLo = READ_TEXTURE_U16(bd + sizeof(Texture));
-                    bLo = (u8)bLo;
-                    pixelA = READ_TEXTURE_U16(ad + sizeof(Texture) + 0x20);
-                    aHi = (pixelA & 0xff00) >> 8;
-                    aHi = (u8)aHi;
-                    pixelB = READ_TEXTURE_U16(bd + sizeof(Texture) + 0x20);
-                    bHi = (pixelB & 0xff00) >> 8;
-                    bHi = (u8)bHi;
-                    ct = (u8*)dst + pixelColumnOffset;
-                    ct += tileColumnOffset;
-                    ct += h;
-                    cd = ct + sizeof(Texture);
-                    WRITE_TEXTURE_U16(cd + rowDataOffset,
-                                      (u8)(((int)(aLo * wA) >> 8) + ((int)(bLo * wB) >> 8)));
-                    WRITE_TEXTURE_U16(cd + src1->width * w * 2 + 0x20,
-                                      ((u8)(((int)(aHi * wA) >> 8) + ((int)(bHi * wB) >> 8)) << 8) |
-                                          (u8)(((int)(wA * (u8)pixelA) >> 8) +
-                                               ((int)(wB * (u8)pixelB) >> 8)));
-                }
-            }
-        }
-        DCStoreRange((u8*)dst + sizeof(Texture), dst->dataSize);
-    }
-}
-
-#undef READ_TEXTURE_U16
-#undef WRITE_TEXTURE_U16
-
-void updateHeavyFogTexture(int intensity)
-{
-    u8* cache;
-    u32 hi, mid;
-    u32 scaled;
-    u32 j;
-    int row;
-
-    cache = getCache();
-    for (row = 0; (u32)row < 0x40; row++)
-    {
-        j = 0;
-        hi = ((u32)row >> 2) << 8;
-        mid = (row & 3) << 3;
-        scaled = (row + intensity) * 0xff;
-        for (; j < 0x40; j++)
-        {
-            int idx;
-            u32 s;
-            s = (j & 7) + ((j >> 3) << 5);
-            s += mid;
-            idx = s + hi;
-            s = scaled;
-            if (s > 0x3fc0)
-            {
-                s = 0x3fc0;
-            }
-            cache[idx] = (s * j) >> 12;
-        }
-    }
-    memcpyToCache((u8*)gNewShadowHeavyFogTexture + sizeof(Texture), cache, 0);
-    gNewShadowHeavyFogIntensity = intensity;
-}
 
 Camera* gNewShadowCurrentViewSlot;
 Texture* gNewShadowReflectionSmallTexture;
@@ -292,326 +104,1091 @@ u8 gNewShadowCasterCount;
 u8 gShadowCastModeTable[8] = {0xFF, 7, 6, 5, 4, 3, 2, 1};
 f32 gStandardAspectRatio = 1.3333334f;
 
-
-/* Linear search by pointer identity through the shadow entry table.
- * Clears the active flag when the entry matches the needle. */
-
 extern Texture* gNewShadowFrameTextures[NEW_SHADOW_FRAME_COUNT];
 extern Texture* gNewShadowCastTextures[NEW_SHADOW_MAX_CAST_TEXTURES];
 extern NewShadowCastSlot gNewShadowCastSlots[NEW_SHADOW_MAX_CASTERS];
 extern NewShadowCaster gNewShadowCasterTable[NEW_SHADOW_MAX_QUEUED_CASTERS];
-extern Texture* gNewShadowNoiseTexFrames[0x10];
-extern f32 gNewShadowPlacements[0x112];
-u8 gSurfaceSfxTable[0xD8] = {
-    0x03, 0x46, 0x03, 0x46, 0x03, 0x46, 0x03, 0x47, 0x03, 0x48, 0x03, 0x49, 0x03, 0x4A, 0x03, 0x4B,
-    0x03, 0x46, 0x03, 0x4C, 0x00, 0x01, 0x00, 0x01, 0x00, 0x01, 0x00, 0x02, 0x00, 0x03, 0x00, 0x04,
-    0x00, 0x05, 0x00, 0x06, 0x00, 0x01, 0x03, 0x3A, 0x01, 0x2E, 0x01, 0x2E, 0x01, 0x2E, 0x01, 0x2E,
-    0x01, 0x2E, 0x01, 0x2E, 0x01, 0x2E, 0x01, 0x2E, 0x01, 0x2E, 0x01, 0x2E, 0x00, 0x07, 0x00, 0x07,
-    0x00, 0x07, 0x00, 0x08, 0x00, 0x09, 0x00, 0x0A, 0x00, 0x0B, 0x00, 0x0C, 0x00, 0x07, 0x03, 0x3B,
-    0x03, 0x21, 0x03, 0x21, 0x03, 0x21, 0x03, 0x22, 0x03, 0x23, 0x03, 0x25, 0x03, 0x24, 0x03, 0x26,
-    0x03, 0x21, 0x03, 0x3C, 0x02, 0x1D, 0x02, 0x1D, 0x02, 0x1D, 0x02, 0x1E, 0x02, 0x1F, 0x02, 0x20,
-    0x02, 0x21, 0x02, 0x22, 0x02, 0x1D, 0x03, 0x3D, 0x03, 0x85, 0x03, 0x85, 0x03, 0x85, 0x03, 0x84,
-    0x03, 0x85, 0x00, 0x0A, 0x03, 0x85, 0x03, 0x84, 0x03, 0x85, 0x03, 0x85, 0x03, 0x85, 0x03, 0x85,
-    0x03, 0x85, 0x03, 0x84, 0x03, 0x85, 0x00, 0x0A, 0x03, 0x85, 0x03, 0x84, 0x03, 0x85, 0x03, 0x85,
-    0x03, 0x84, 0x04, 0x4A, 0x04, 0x4A, 0x03, 0x84, 0x03, 0xA4, 0x04, 0x4A, 0x04, 0x4A, 0x03, 0x84,
-    0x03, 0x84, 0x04, 0x4A, 0x00, 0x01, 0x02, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00,
-    0x00, 0x07, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x05, 0x00, 0x04, 0x06, 0x00, 0x07,
-    0x00, 0x00, 0x00, 0x00, 0x08, 0x00, 0x09, 0x00,
+extern Texture* gNewShadowNoiseTexFrames[NEW_SHADOW_NOISE_FRAME_COUNT];
+extern NewShadowNoiseData gNewShadowNoiseData;
+SurfaceSfxTable gSurfaceSfxTable = {
+    {
+        {0x0346, 0x0346, 0x0346, 0x0347, 0x0348, 0x0349, 0x034A, 0x034B, 0x0346, 0x034C},
+        {0x0001, 0x0001, 0x0001, 0x0002, 0x0003, 0x0004, 0x0005, 0x0006, 0x0001, 0x033A},
+        {0x012E, 0x012E, 0x012E, 0x012E, 0x012E, 0x012E, 0x012E, 0x012E, 0x012E, 0x012E},
+        {0x0007, 0x0007, 0x0007, 0x0008, 0x0009, 0x000A, 0x000B, 0x000C, 0x0007, 0x033B},
+        {0x0321, 0x0321, 0x0321, 0x0322, 0x0323, 0x0325, 0x0324, 0x0326, 0x0321, 0x033C},
+        {0x021D, 0x021D, 0x021D, 0x021E, 0x021F, 0x0220, 0x0221, 0x0222, 0x021D, 0x033D},
+        {0x0385, 0x0385, 0x0385, 0x0384, 0x0385, 0x000A, 0x0385, 0x0384, 0x0385, 0x0385},
+        {0x0385, 0x0385, 0x0385, 0x0384, 0x0385, 0x000A, 0x0385, 0x0384, 0x0385, 0x0385},
+        {0x0384, 0x044A, 0x044A, 0x0384, 0x03A4, 0x044A, 0x044A, 0x0384, 0x0384, 0x044A},
+    },
+    {0, 1, 2, 3, 0, 0, 0, 0, 0, 3, 0, 0, 0, 7, 5, 0, 0, 0, 0, 0, 0, 3, 5, 0, 4, 6, 0, 7, 0, 0, 0, 0, 8, 0, 9},
 };
 
+static inline void boxBlurRow(u8* row, u8* blurred, int size, int window);
 
-extern const f32 lbl_803DED38;
-extern const f32 lbl_803DED40;
-extern const f32 lbl_803DEDC0;
-extern const f32 lbl_803DEDD0;
-extern const f32 lbl_803DEDE0;
-extern const f32 lbl_803DEDF0;
-extern const f32 lbl_803DEDF4;
-extern const f32 lbl_803DEDFC;
-extern const f32 lbl_803DEE14;
-extern const f32 lbl_803DEE18;
-extern const f32 lbl_803DEE1C;
-
-static inline void boxBlurRow(u8* row, u8* blurred, int size, int window)
-{
-    u32 sum;
-    int k;
-
-    sum = 0;
-    for (k = 0; k < window; k++)
-    {
-        sum += row[k];
-    }
-    for (k = 0; k < size; k++)
-    {
-        blurred[k] = sum / window;
-        sum -= row[k];
-        sum += row[window + k];
-    }
-}
-
-typedef union ShadowBlurOutput
-{
+typedef union ShadowBlurOutput {
     u8 bytes[128];
     u16 halfwords[64];
     u32 words[32];
 } ShadowBlurOutput;
 
-typedef union ShadowBlurRow
-{
+typedef union ShadowBlurRow {
     u8 bytes[152];
     u16 halfwords[76];
     u32 words[38];
 } ShadowBlurRow;
 
-static void boxBlurTexture(u8* texData, int size, int window, u32 fill) {
-    ShadowBlurOutput blurred;
-    ShadowBlurRow row;
-    u8* data;
-    u32 i;
+static void boxBlurTexture(Texture* texture, int size, int window, u32 fill);
 
-    data = texData + sizeof(Texture);
-    if (window % 8 == 0) {
-        u32 y = 0;
+static void sortShadowEntriesDescending(NewShadowCaster* arr, int count);
 
-        for (; y < size; y++) {
-            u32* tile = (u32*)(data + (y & 3) * 8 + (y >> 2) * 4 * size);
-            u32* dst = row.words;
-            u32* src;
-            u32* tileDst;
-            u32 x;
+extern NewShadowEntry gNewShadowEntries[NEW_SHADOW_ENTRY_CAPACITY];
 
-            for (i = 0; i < (window >> 3); i++) {
-                dst[0] = fill;
-                dst++;
-            }
-            src = tile;
-            for (x = 0; x < size; x += 8) {
-                dst[0] = src[0];
-                dst[1] = src[1];
-                dst += 2;
-                src += 8;
-            }
-            for (i = 0; i < (window >> 3); i++) {
-                dst[0] = fill;
-                dst++;
-            }
-            boxBlurRow(row.bytes, blurred.bytes, size, window);
-            src = blurred.words;
-            tileDst = tile;
-            for (x = 0; x < size; x += 8) {
-                tileDst[0] = src[0];
-                tileDst[1] = src[1];
-                src += 2;
-                tileDst += 8;
-            }
+extern NewShadowCaster gNewShadowCasterTable[NEW_SHADOW_MAX_QUEUED_CASTERS];
+
+extern Texture* gNewShadowTextureTable[8][4];
+
+/* Sample the animated noise field built from gNewShadowNoiseData: sums the
+   contribution of every active placement at texel (sampleX,sampleZ) for animation frame
+   `frame`. outIntensity = sparkle intensity (0..1), outShift = accumulated shift term. */
+static void evalNoisePlacements(f32 sampleX, f32 sampleZ, f32 frame, const NewShadowNoisePlacement* placements,
+                                int count, f32* outShift, f32* outIntensity);
+
+NewShadowNoiseData gNewShadowNoiseData;
+Texture* gNewShadowCastTextures[NEW_SHADOW_MAX_CAST_TEXTURES];
+NewShadowCastSlot gNewShadowCastSlots[NEW_SHADOW_MAX_CASTERS];
+NewShadowCaster gNewShadowCasterTable[NEW_SHADOW_MAX_QUEUED_CASTERS];
+Texture* gNewShadowNoiseTexFrames[NEW_SHADOW_NOISE_FRAME_COUNT];
+Texture* gNewShadowTextureTable[8][4];
+Texture* gNewShadowFrameTextures[NEW_SHADOW_FRAME_COUNT];
+NewShadowEntry gNewShadowEntries[NEW_SHADOW_ENTRY_CAPACITY];
+STATIC_ASSERT(sizeof(gNewShadowEntries) == 0x294);
+
+void objAudioDispatchEventMask(GameObject* obj, int eventMask, u8 type, void* points, ObjCollisionState* collision,
+                               f32 speed, f32 scale) {
+    ObjAnimEventList events;
+    int bit;
+    memset(&events, 0, sizeof(events));
+    for (bit = 0; bit < 32; bit++) {
+        if ((eventMask >> bit) & 1) {
+            events.triggeredIds[events.triggerCount] = bit;
+            events.triggerCount++;
         }
-        {
-            u32 x;
+    }
+    objAudioDispatchAnimEvents(obj, &events, type, points, collision, speed, scale);
+}
 
-            for (x = 0; x < size; x++) {
-                u8* col = data + (x & 7) + (x >> 3) * 32;
-                u32* dst = row.words;
-                u8* texturePtr;
-                u8* bufferPtr;
-                u32 yOffset;
-                u32 paddingWord;
-
-                for (paddingWord = 0; paddingWord < (window >> 3); paddingWord++) {
-                    dst[0] = fill;
-                    dst++;
-                }
-                bufferPtr = row.bytes + (window >> 1);
-                texturePtr = col;
-                for (yOffset = 0; yOffset < size; yOffset += 4) {
-                    bufferPtr[0] = texturePtr[0];
-                    bufferPtr[1] = texturePtr[8];
-                    bufferPtr[2] = texturePtr[16];
-                    bufferPtr[3] = texturePtr[24];
-                    bufferPtr += 4;
-                    texturePtr += (size >> 3) * 32;
-                }
-                dst = (u32*)(row.bytes + (size + (window >> 1)));
-                for (paddingWord = 0; paddingWord < (window >> 3); paddingWord++) {
-                    dst[0] = fill;
-                    dst++;
-                }
-                boxBlurRow(row.bytes, blurred.bytes, size, window);
-                bufferPtr = blurred.bytes;
-                for (yOffset = 0; yOffset < size; yOffset += 4) {
-                    col[0] = bufferPtr[0];
-                    col[8] = bufferPtr[1];
-                    col[16] = bufferPtr[2];
-                    col[24] = bufferPtr[3];
-                    bufferPtr += 4;
-                    col += (size >> 3) * 32;
-                }
-            }
-        }
+int surfaceSfxSelectTrigger(u8 surfaceType, u8 soundId) {
+    SurfaceSfxTable* table = &gSurfaceSfxTable;
+    u16* soundBank = table->triggers[0];
+    int surfaceIndex = (u8)surfaceType;
+    int surfaceEntry;
+    u8 triggerIndex;
+    if (surfaceIndex < 0 || surfaceIndex >= SURFACE_SFX_SURFACE_TYPE_COUNT) {
+        surfaceEntry = 0;
     } else {
-        u32 y = 0;
-        u16 fillHalfword = fill;
+        surfaceEntry = table->surfaceColumns[surfaceIndex];
+    }
+    triggerIndex = surfaceEntry;
+    switch (soundId) {
+    case 1:
+        triggerIndex = surfaceEntry;
+        break;
+    case 3:
+        soundBank = table->triggers[1];
+        break;
+    case 4:
+        soundBank = table->triggers[3];
+        break;
+    case 5:
+        soundBank = table->triggers[5];
+        break;
+    case 6:
+        soundBank = table->triggers[4];
+        break;
+    case 8:
+        soundBank = table->triggers[6];
+        break;
+    case 0xa:
+        soundBank = table->triggers[7];
+        break;
+    case 9:
+        soundBank = table->triggers[8];
+        break;
+    case 7:
+        soundBank = table->triggers[2];
+        break;
+    default:
+        soundBank = table->triggers[2];
+        break;
+    }
+    return soundBank[triggerIndex];
+}
 
-        for (; y < size; y++) {
-            u16* tile = (u16*)(data + (y & 3) * 8 + (y >> 2) * 4 * size);
-            u16* src;
-            u16* dst = row.halfwords;
-            u32 x;
+static inline void newshadows_initEntries(NewShadowEntry* entries) {
+    int i;
+    for (i = 0; i < NEW_SHADOW_ENTRY_CAPACITY; i++) {
+        entries[i].isActive = 0;
+        entries[i].state = 1;
+    }
+}
 
-            for (i = 0; i < (window >> 2); i++) {
-                dst[0] = fillHalfword;
-                dst++;
+static inline void shadowScaleDiskCoordinates(f32* x, f32* y, f32 scale) {
+    *x *= scale;
+    *y *= scale;
+}
+
+/* Scatter periodic noise placements, render their animation, then the caustic texture. */
+
+void allocLotsOfTextures(void) {
+    f32 rc2;
+    Texture* frameTexture;
+    f32 rc;
+    Texture** renderTargets = gNewShadowCastTextures;
+    Texture** frameTextures = gNewShadowFrameTextures;
+    f32 cy;
+    f32 cx;
+    f32 d2;
+    f32 v;
+    int bumpRowOff;
+    int lowoff;
+    int y;
+    int x;
+    u8* dst;
+
+    u8 saved = mmSetForceHeap3Only(1);
+
+    {
+        int i;
+        for (i = 0; i < NEW_SHADOW_MAX_CAST_TEXTURES; i++) {
+            int size;
+            if (i < 3) {
+                size = 0x100;
+            } else if (i < 5) {
+                size = 0x80;
+            } else {
+                size = 0x40;
             }
-            src = tile;
-            for (x = 0; x < size; x += 8) {
-                dst[0] = src[0];
-                dst[1] = src[1];
-                dst[2] = src[2];
-                dst[3] = src[3];
-                dst += 4;
-                src += 16;
+            renderTargets[i] = textureAlloc(size, size, 0, 0, 0, 0, 0, 1, 1);
+            memset(renderTargets[i] + 1, 0, renderTargets[i]->dataSize);
+            DCFlushRange(renderTargets[i] + 1, renderTargets[i]->dataSize);
+        }
+    }
+
+    gNewShadowReflectionTexture = textureAlloc(0x140, 0xf0, 4, 0, 0, 0, 0, 1, 1);
+    gNewShadowReflectionSmallTexture = textureAlloc(0x50, 0x3c, 4, 0, 0, 0, 0, 1, 1);
+    gNewShadowReflectionTexture2 = textureAlloc(0x140, 0xf0, 1, 0, 0, 0, 0, 1, 1);
+
+    gNewShadowDiskTexture = textureAlloc(0x20, 0x20, 1, 0, 0, 0, 0, 1, 1);
+    {
+        int payloadOffset;
+        int texelOffset;
+        int columnOffset;
+        int tileColumnOffset;
+        u8* textureBytes;
+        int x;
+        int y;
+        for (x = 0; x < 0x20; x++) {
+            y = 0;
+            tileColumnOffset = (x >> 3) * 0x20;
+            columnOffset = x & 7;
+            cy = x - 16.0f;
+            columnOffset += tileColumnOffset;
+            for (; y < 0x20; y++) {
+                f32 normalizedX, normalizedY, radiusSquared;
+                textureBytes = (u8*)gNewShadowDiskTexture;
+                texelOffset = columnOffset + (y & 3) * 8;
+                texelOffset += (y >> 2) * 0x80;
+                payloadOffset = texelOffset + sizeof(Texture);
+                normalizedX = cy / 16.0f;
+                normalizedY = (f32)y - 16.0f;
+                normalizedY /= 16.0f;
+                shadowScaleDiskCoordinates(&normalizedX, &normalizedY, 1.1f);
+                radiusSquared = normalizedX * normalizedX + normalizedY * normalizedY;
+                textureBytes[payloadOffset] = 255.0f * ((radiusSquared > 1.0f) ? 0.0f : (1.0f - radiusSquared));
             }
-            for (i = 0; i < (window >> 2); i++) {
-                dst[0] = fillHalfword;
-                dst++;
+        }
+    }
+    DCFlushRange(gNewShadowDiskTexture + 1, gNewShadowDiskTexture->dataSize);
+
+    gNewShadowSmallDiskTexture = textureAlloc(0x10, 0x10, 1, 0, 0, 0, 0, 1, 1);
+    {
+        int payloadOffset;
+        int texelOffset;
+        int columnOffset;
+        int tileColumnOffset;
+        u8* textureBytes;
+        int x;
+        int y;
+        for (x = 0; x < 0x10; x++) {
+            y = 0;
+            tileColumnOffset = (x >> 3) * 0x20;
+            columnOffset = x & 7;
+            cy = x - 8.0f;
+            columnOffset += tileColumnOffset;
+            for (; y < 0x10; y++) {
+                f32 normalizedX, normalizedY, radialValue;
+                textureBytes = (u8*)gNewShadowSmallDiskTexture;
+                texelOffset = columnOffset + (y & 3) * 8;
+                texelOffset += (y >> 2) * 0x40;
+                payloadOffset = texelOffset + sizeof(Texture);
+                normalizedX = cy / 8.0f;
+                normalizedY = (f32)y - 8.0f;
+                normalizedY /= 8.0f;
+                shadowScaleDiskCoordinates(&normalizedX, &normalizedY, 1.2f);
+                radialValue = normalizedX * normalizedX + normalizedY * normalizedY;
+                if (radialValue > 1.0f) {
+                    radialValue = 0.0f;
+                } else {
+                    radialValue = sqrtf(1.0f - radialValue);
+                }
+                textureBytes[payloadOffset] = 255.0f * radialValue;
             }
-            boxBlurRow(row.bytes, blurred.bytes, size, window);
-            src = blurred.halfwords;
-            for (x = 0; x < size; x += 8) {
-                tile[0] = src[0];
-                tile[1] = src[1];
-                tile[2] = src[2];
-                tile[3] = src[3];
-                src += 4;
-                tile += 16;
+        }
+    }
+    DCFlushRange(gNewShadowSmallDiskTexture + 1, gNewShadowSmallDiskTexture->dataSize);
+
+    gNewShadowBumpTexture = textureAlloc(0x40, 0x40, 5, 0, 0, 0, 0, 1, 1);
+    {
+        int i;
+        int j;
+        f32 cc, d1, d2, cc2, d3, b;
+        f64 n2, n3;
+        f32 a, n1, mx;
+        f32 fi, fi2;
+        mx = 0.0f;
+        for (i = 0; i < 0x40; i++) {
+            j = 0;
+            fi = i - 32.0f;
+            fi2 = (f32)(i + 1) - 32.0f;
+            for (; j < 0x40; j++) {
+                rc = fi / 32.0f;
+                rc2 = fi2 / 32.0f;
+                cc = ((f32)j - 32.0f) / 32.0f;
+                d1 = sqrtf(rc * rc + cc * cc);
+                d2 = sqrtf(rc2 * rc2 + cc * cc);
+                cc2 = (f32)(j + 1) - 32.0f;
+                cc2 /= 32.0f;
+                cc2 *= cc2;
+                rc = fi / 32.0f;
+                d3 = sqrtf(rc * rc + cc2);
+                n1 = -mathCosfHighPrecision(18.852f * d1);
+                n2 = __fabs(mathCosfHighPrecision(18.852f * d2));
+                n3 = __fabs(mathCosfHighPrecision(18.852f * d3));
+                a = n1 - (f32)n2;
+                b = n1 - (f32)n3;
+                if (a > mx) {
+                    mx = a;
+                }
+                if (b > mx) {
+                    mx = b;
+                }
             }
         }
         {
-            u32 x;
-
-            for (x = 0; x < size; x++) {
-                u8* col = data + (x & 7) + (x >> 3) * 32;
-                u16* dst = row.halfwords;
-                u8* texturePtr;
-                u8* bufferPtr;
-                u32 yOffset;
-
-                for (i = 0; i < (window >> 2); i++) {
-                    dst[0] = fillHalfword;
-                    dst++;
-                }
-                bufferPtr = row.bytes + (window >> 1);
-                texturePtr = col;
-                for (yOffset = 0; yOffset < size; yOffset += 4) {
-                    bufferPtr[0] = texturePtr[0];
-                    bufferPtr[1] = texturePtr[8];
-                    bufferPtr[2] = texturePtr[16];
-                    bufferPtr[3] = texturePtr[24];
-                    bufferPtr += 4;
-                    texturePtr += (size >> 3) * 32;
-                }
-                dst = (u16*)(row.bytes + (size + (window >> 1)));
-                for (i = 0; i < (window >> 2); i++) {
-                    dst[0] = fillHalfword;
-                    dst++;
-                }
-                boxBlurRow(row.bytes, blurred.bytes, size, window);
-                bufferPtr = blurred.bytes;
-                for (yOffset = 0; yOffset < size; yOffset += 4) {
-                    col[0] = bufferPtr[0];
-                    col[8] = bufferPtr[1];
-                    col[16] = bufferPtr[2];
-                    col[24] = bufferPtr[3];
-                    bufferPtr += 4;
-                    col += (size >> 3) * 32;
+            f32 inv = 1.0f / mx;
+            for (y = 0; y < 0x40; y++) {
+                f32 fj, fj2;
+                x = 0;
+                bumpRowOff = (y >> 2) * 0x20;
+                lowoff = (y & 3) * 2;
+                fj = y - 32.0f;
+                fj2 = (f32)(y + 1) - 32.0f;
+                for (; x < 0x40; x++) {
+                    f32 cc, d1, d2, cc2, d3, n1, n2, n3, a, b, rowCoord;
+                    f32 c;
+                    int bi, ci, ai;
+                    u8* pixelBase = (u8*)gNewShadowBumpTexture + lowoff;
+                    u8* tileBase;
+                    rowCoord = fj / 32.0f;
+                    rc2 = fj2 / 32.0f;
+                    tileBase = pixelBase + bumpRowOff;
+                    tileBase += (x & 3) * 8;
+                    dst = tileBase + (x >> 2) * 0x200;
+                    cc = (f32)x - 32.0f;
+                    cc /= 32.0f;
+                    d1 = sqrtf(rowCoord * rowCoord + cc * cc);
+                    d2 = sqrtf(rc2 * rc2 + cc * cc);
+                    cc2 = (f32)(x + 1) - 32.0f;
+                    cc2 /= 32.0f;
+                    cc2 *= cc2;
+                    rowCoord = fj / 32.0f;
+                    d3 = sqrtf(rowCoord * rowCoord + cc2);
+                    n1 = -mathCosfHighPrecision(18.852f * d1);
+                    n2 = -mathCosfHighPrecision(18.852f * d2);
+                    n3 = -mathCosfHighPrecision(18.852f * d3);
+                    a = inv * (127.0f * (n1 - n2)) + 127.0f;
+                    b = inv * (127.0f * (n1 - n3)) + 127.0f;
+                    if (d1 < 1.0f) {
+                        d1 = sqrtf(1.0f - d1);
+                    } else {
+                        d1 = 0.0f;
+                    }
+                    c = 32.0f * d1;
+                    if (c > 15.0f) {
+                        c = 15.0f;
+                    }
+                    a /= 32.0f;
+                    b /= 16.0f;
+                    bi = (int)b & 0xf;
+                    ci = ((u16)(int)c & 0xf) << 4;
+                    ai = ((u16)(int)a & 7) << 12;
+                    *(u16*)(dst + sizeof(Texture)) = fhSwap16((u16)(ci | ai | bi));
                 }
             }
         }
     }
-    DCFlushRange(data, size * size);
-}
+    DCFlushRange(gNewShadowBumpTexture + 1, gNewShadowBumpTexture->dataSize);
 
-void renderObjectShadowTexture(GameObject* obj)
-{
-    f32 mtx[12];
-    f32 vA, vB, vC, vD, vE, vF;
-    f32 sc, objScale, saved, nx, ny, m;
-    Obj_BuildWorldTransformMatrix(obj, mtx, 0);
-    Camera_ProjectWorldSphere(obj->anim.localPosX - playerMapOffsetX, obj->anim.localPosY,
-                              obj->anim.localPosZ - playerMapOffsetZ,
-                              1.3f * (obj->anim.hitboxScale * obj->anim.rootMotionScale),
-                              &vA, &vB, &vC, &vD, &vE, &vF);
-    vD = 320.0f * vD + 8.0f;
-    vE = 240.0f * vE + 8.0f;
-    if (vD > vE)
-        m = vD;
-    else
-        m = vE;
-    sc = 64.0f / m;
-    objScale = obj->anim.rootMotionScale * sc;
-    nx = -vA;
-    ny = vB;
-    GXSetViewport(320.0f * nx, 240.0f * ny, 640.0f, 480.0f,
-                  0.0f, 1.0f);
-    if (vC < 0.0f)
-    {
-        ObjModel* model;
-        saved = obj->anim.rootMotionScale;
-        obj->anim.rootMotionScale = objScale;
-        objSetRenderingShadowPass(1);
-        objRender(0, 0, 0, 0, obj, 1);
-        objSetRenderingShadowPass(0);
-        obj->anim.rootMotionScale = saved;
-        model = (ObjModel*)Obj_GetActiveModel(obj);
-        model->bufferFlags &= ~0x8;
-        gxSetZMode_(1, GX_LEQUAL, 1);
-        GXSetTexCopySrc(0x100, 0xb0, 0x80, 0x80);
-        GXSetTexCopyDst(0x80, 0x80, GX_CTF_B8, GX_FALSE);
-        GXCopyTex(gNewShadowFrameTextures[gNewShadowFrameIndex] + 1, GX_TRUE);
-        boxBlurTexture((u8*)gNewShadowFrameTextures[(gNewShadowFrameIndex + 1) % NEW_SHADOW_FRAME_COUNT], 0x80,
-                       0x10, 0);
-        obj->anim.modelState->shadowScale = 1.0f / sc;
-    }
-    else
-    {
-        obj->anim.modelState->shadowScale = 0.0f;
-    }
-    Camera_ApplyFullViewport();
-    obj->anim.modelState->shadowOffsetX = 320.0f * (-nx);
-    obj->anim.modelState->shadowOffsetY = 240.0f * (-ny);
-    obj->anim.modelState->shadowOffsetX += 320.0f;
-    obj->anim.modelState->shadowOffsetY += 240.0f;
-    obj->anim.modelState->shadowOffsetX -= 64.0f * obj->anim.modelState->shadowScale;
-    obj->anim.modelState->shadowOffsetY -= 64.0f * obj->anim.modelState->shadowScale;
-}
+    gNewShadowWhirlpoolTexture = textureLoadAsset(0x5b0);
+    gNewShadowHeatHazeTexture = textureLoadAsset(0x600);
+    gNewShadowSnowFlashTexture = textureLoadAsset(0xc18);
 
-static void sortShadowEntriesDescending(NewShadowCaster* arr, int count) {
-    int gap = 1;
-    int i, j;
-    NewShadowCaster tmp;
-    int limit = (count - 1) / 9;
-    while (gap <= limit) {
-        gap = gap * 3 + 1;
-    }
-    while (gap > 0) {
-        for (i = gap + 1; i <= count; i++) {
-            tmp = arr[i - 1];
-            j = i;
-            while (j > gap && arr[j - gap - 1].scale < tmp.scale) {
-                arr[j - 1] = arr[j - gap - 1];
-                j -= gap;
+    gNewShadowRampTexture = textureAlloc(0x100, 4, 1, 0, 0, 0, 0, 0, 0);
+    {
+        u8* textureBytes;
+        u8* pixelBase;
+        u8* tileBase;
+        u8 value;
+        int tileColumnOffset;
+        int columnOffset;
+        int x;
+        int y;
+        for (x = 0; x < 256; x++) {
+            textureBytes = (u8*)gNewShadowRampTexture;
+            columnOffset = x & 7;
+            pixelBase = textureBytes + columnOffset;
+            tileColumnOffset = (x >> 3) * 32;
+            tileBase = pixelBase + tileColumnOffset;
+            value = x;
+            tileBase[sizeof(Texture)] = value;
+            for (y = 1; y < 4; y++) {
+                textureBytes = (u8*)gNewShadowRampTexture;
+                pixelBase = textureBytes + columnOffset;
+                tileBase = pixelBase + tileColumnOffset;
+                tileBase[(y & 3) * 8 + (y >> 2) * 1024 + sizeof(Texture)] = value;
             }
-            arr[j - 1] = tmp;
         }
-        gap /= 3;
+    }
+    DCFlushRange(gNewShadowRampTexture + 1, gNewShadowRampTexture->dataSize);
+
+    gNewShadowInverseRampTexture = textureAlloc(0x100, 4, 1, 0, 0, 0, 0, 1, 1);
+    {
+        u8* textureBytes;
+        u8* pixelBase;
+        u8* tileBase;
+        u8 value;
+        int tileColumnOffset;
+        int columnOffset;
+        int x;
+        int y;
+        for (x = 0; x < 256; x++) {
+            textureBytes = (u8*)gNewShadowInverseRampTexture;
+            columnOffset = x & 7;
+            pixelBase = textureBytes + columnOffset;
+            tileColumnOffset = (x >> 3) * 32;
+            tileBase = pixelBase + tileColumnOffset;
+            value = 255 - x;
+            tileBase[sizeof(Texture)] = value;
+            for (y = 1; y < 4; y++) {
+                textureBytes = (u8*)gNewShadowInverseRampTexture;
+                pixelBase = textureBytes + columnOffset;
+                tileBase = pixelBase + tileColumnOffset;
+                tileBase[(y & 3) * 8 + (y >> 2) * 1024 + sizeof(Texture)] = value;
+            }
+        }
+    }
+    DCFlushRange(gNewShadowInverseRampTexture + 1, gNewShadowInverseRampTexture->dataSize);
+
+    gNewShadowFalloffTexture = textureAlloc(0x80, 0x80, 1, 0, 0, 0, 0, 1, 1);
+    {
+        int off2;
+        int off;
+        int lowoff;
+        int rowoff;
+        u8* base;
+        int i;
+        int j;
+        for (i = 0; i < 0x80; i++) {
+            j = 0;
+            rowoff = (i >> 3) * 0x20;
+            lowoff = i & 7;
+            cy = i - 64.0f;
+            lowoff += rowoff;
+            for (; j < 0x80; j++) {
+                u8 val;
+                f32 dy;
+                base = (u8*)gNewShadowFalloffTexture;
+                off = lowoff + (j & 3) * 8;
+                off += (j >> 2) * 0x200;
+                off2 = off + sizeof(Texture);
+                dy = cy / 64.0f;
+                cx = ((f32)j - 64.0f) / 64.0f;
+                d2 = sqrtf(dy * dy + cx * cx);
+                if (d2 < 0.5f) {
+                    val = 0xa0;
+                } else if (d2 > 1.0f) {
+                    val = 0;
+                } else {
+                    val = 160.0f * (1.0f - (d2 - 0.5f) / 0.5f);
+                }
+                base[off2] = val;
+            }
+        }
+    }
+    DCFlushRange(gNewShadowFalloffTexture + 1, gNewShadowFalloffTexture->dataSize);
+
+    gNewShadowRadialTexture = textureAlloc(0x80, 0x80, 1, 0, 0, 0, 0, 1, 1);
+    {
+        int off2;
+        int off;
+        int lowoff;
+        int rowoff;
+        u8* base;
+        int i;
+        int j;
+        for (i = 0; i < 0x80; i++) {
+            j = 0;
+            rowoff = (i >> 3) * 0x20;
+            lowoff = i & 7;
+            cy = i - 64.0f;
+            lowoff += rowoff;
+            for (; j < 0x80; j++) {
+                base = (u8*)gNewShadowRadialTexture;
+                off = lowoff + (j & 3) * 8;
+                off += (j >> 2) * 0x200;
+                off2 = off + sizeof(Texture);
+                rc = __fabsf(cy / 64.0f);
+                cx = __fabsf(((f32)j - 64.0f) / 64.0f);
+                d2 = sqrtf(rc * rc + cx * cx);
+                v = 1.0f - d2;
+                if (v < 0.0f) {
+                    v = 0.0f;
+                }
+                base[off2] = 255.0f * v;
+            }
+        }
+    }
+    DCFlushRange((u8*)gNewShadowRadialTexture + sizeof(Texture), gNewShadowRadialTexture->dataSize);
+
+    gNewShadowHeavyFogTexture = textureAlloc(0x40, 0x40, 1, 0, 0, 0, 0, 1, 1);
+    DCInvalidateRange((u8*)gNewShadowHeavyFogTexture + sizeof(Texture), gNewShadowHeavyFogTexture->dataSize);
+    updateHeavyFogTexture(0);
+
+    gNewShadowLightningTexture = textureAlloc(0x20, 4, 1, 0, 0, 0, 0, 1, 1);
+    {
+        u8* dst;
+        int rowoff;
+        int lowoff;
+        int i;
+        int j;
+        for (i = 0; i < 0x20; i++) {
+            j = 0;
+            rowoff = (i >> 3) * 0x20;
+            lowoff = i & 7;
+            cy = i - 16.0f;
+            for (; j < 4; j++) {
+                dst =
+                    (u8*)gNewShadowLightningTexture + lowoff + rowoff + (j & 3) * 8 + (j >> 2) * 0x80 + sizeof(Texture);
+                v = sqrtf(__fabsf(cy / 16.0f));
+                v = sqrtf(v);
+                *dst = 255.0f * (1.0f - v);
+            }
+        }
+    }
+    DCFlushRange((u8*)gNewShadowLightningTexture + sizeof(Texture), gNewShadowLightningTexture->dataSize);
+
+    gNewShadowRingTexture = textureAlloc(0x80, 0x80, 1, 0, 0, 1, 1, 1, 1);
+    {
+        int off2;
+        int off;
+        int lowoff;
+        int rowoff;
+        u8* base;
+        int i;
+        int j;
+        for (i = 0; i < 0x80; i++) {
+            f32 cy2;
+            cy = ((f32)i - 64.0f) / 64.0f;
+            j = 0;
+            rowoff = (i >> 3) * 0x20;
+            off = i & 7;
+            cy2 = cy * cy;
+            lowoff = off + rowoff;
+            for (; j < 0x80; j++) {
+                base = (u8*)gNewShadowRingTexture;
+                off = lowoff + (j & 3) * 8;
+                off += (j >> 2) * 0x200;
+                off2 = off + sizeof(Texture);
+                cx = ((f32)j - 64.0f) / 64.0f;
+                d2 = sqrtf(cx * cx + cy2);
+                if (d2 < 0.25f || d2 > 0.75f) {
+                    d2 = 0.0f;
+                } else {
+                    f32 t = 2.0f * (d2 - 0.25f);
+                    if (t > 0.5f) {
+                        d2 = -(2.0f * (t - 0.5f) - 1.0f);
+                    } else {
+                        d2 = -(2.0f * (0.5f - t) - 1.0f);
+                    }
+                    d2 = sqrtf(d2);
+                }
+                base[off2] = 16.0f * d2;
+            }
+        }
+    }
+    DCFlushRange((u8*)gNewShadowRingTexture + sizeof(Texture), gNewShadowRingTexture->dataSize);
+
+    gNewShadowReflectionGradientTexture = textureAlloc(4, 4, 3, 0, 0, 0, 0, 1, 1);
+    {
+        int value;
+        int tileColumnOffset;
+        int columnOffset;
+        int x;
+        int y;
+        u8* textureBytes;
+        u8* pixelBase;
+        u8* texel;
+        for (x = 0; x < 4; x++) {
+            f32 horizontal = x / 3.0f - 0.5f;
+            textureBytes = (u8*)gNewShadowReflectionGradientTexture;
+            columnOffset = (x & 3) * 2;
+            pixelBase = textureBytes + columnOffset;
+            tileColumnOffset = (x >> 2) * 0x20;
+            texel = pixelBase + tileColumnOffset;
+            value = ((int)(255.0f * horizontal + 128.0f) & 0xff) << 8;
+            for (y = 0; y < 3; y++) {
+                pixelBase = (u8*)gNewShadowReflectionGradientTexture + columnOffset;
+                texel = pixelBase + tileColumnOffset;
+                *(u16*)(texel + y * 8 + sizeof(Texture)) =
+                    fhSwap16((u16)(value | ((int)(255.0f * (y / 3.0f - 0.5f) + 128.0f) & 0xff)));
+            }
+            *(u16*)((texel = (pixelBase = (u8*)gNewShadowReflectionGradientTexture + columnOffset) + tileColumnOffset) +
+                    y * 8 + sizeof(Texture)) = fhSwap16((u16)(value | ((int)(255.0f * (y / 3.0f - 0.5f) + 128.0f) & 0xff)));
+        }
+    }
+    DCFlushRange(gNewShadowReflectionGradientTexture + 1, gNewShadowReflectionGradientTexture->dataSize);
+
+    frameTexture = textureAlloc(0x80, 0x80, 1, 0, 0, 0, 0, 1, 1);
+    memset(frameTexture + 1, 0, frameTexture->dataSize);
+    frameTexture->refCount = 1;
+    DCFlushRange(frameTexture + 1, frameTexture->dataSize);
+    frameTextures[0] = frameTexture;
+    frameTexture = textureAlloc(0x80, 0x80, 1, 0, 0, 0, 0, 1, 1);
+    memset(frameTexture + 1, 0, frameTexture->dataSize);
+    frameTexture->refCount = 1;
+    DCFlushRange(frameTexture + 1, frameTexture->dataSize);
+    frameTextures[1] = frameTexture;
+    frameTexture = textureAlloc(0x80, 0x80, 1, 0, 0, 0, 0, 1, 1);
+    memset(frameTexture + 1, 0, frameTexture->dataSize);
+    frameTexture->refCount = 1;
+    DCFlushRange(frameTexture + 1, frameTexture->dataSize);
+    frameTextures[2] = frameTexture;
+    GXTexModeSync();
+
+    newshadows_initEntries(gNewShadowEntries);
+
+    GXInvalidateTexAll();
+    mmSetForceHeap3Only(saved);
+}
+
+void newshadows_initProceduralTextures(void) {
+    int placementAttempts;
+    u8 overlaps;
+    int i;
+    int y;
+    u8* texel;
+    int placedCount;
+    int x;
+    u8 savedHeap;
+    u32 noisePlacementCount;
+
+    savedHeap = mmSetForceHeap3Only(1);
+    placementAttempts = 0;
+    placedCount = 0;
+    while (placedCount < NEW_SHADOW_MAX_NOISE_PLACEMENTS && placementAttempts < 10000u) {
+        gNewShadowNoiseData.placements[placedCount].frameCount = randomGetRange(8, 0x10);
+        gNewShadowNoiseData.placements[placedCount].startRadius = 0.01f * randomGetRange(5, 10);
+        gNewShadowNoiseData.placements[placedCount].endRadius =
+            gNewShadowNoiseData.placements[placedCount].startRadius * (0.01f * randomGetRange(0x14, 0x32));
+        placementAttempts = 0;
+        do {
+            gNewShadowNoiseData.placements[placedCount].x = 0.001f * randomGetRange(0, 999);
+            gNewShadowNoiseData.placements[placedCount].z = 0.001f * randomGetRange(0, 999);
+            overlaps = 0;
+            for (i = 0; i < placedCount && !overlaps; i++) {
+                f32 xDistance, zDistance, wrappedDistance, distance;
+                xDistance =
+                    __fabsf(gNewShadowNoiseData.placements[placedCount].x - gNewShadowNoiseData.placements[i].x);
+                wrappedDistance = __fabsf((1.0f + gNewShadowNoiseData.placements[placedCount].x) -
+                                          gNewShadowNoiseData.placements[i].x);
+                if (wrappedDistance < xDistance) {
+                    xDistance = wrappedDistance;
+                }
+                wrappedDistance = __fabsf((gNewShadowNoiseData.placements[placedCount].x - 1.0f) -
+                                          gNewShadowNoiseData.placements[i].x);
+                if (wrappedDistance < xDistance) {
+                    xDistance = wrappedDistance;
+                }
+                zDistance =
+                    __fabsf(gNewShadowNoiseData.placements[placedCount].z - gNewShadowNoiseData.placements[i].z);
+                wrappedDistance = __fabsf((1.0f + gNewShadowNoiseData.placements[placedCount].z) -
+                                          gNewShadowNoiseData.placements[i].z);
+                if (wrappedDistance < zDistance) {
+                    zDistance = wrappedDistance;
+                }
+                wrappedDistance = __fabsf((gNewShadowNoiseData.placements[placedCount].z - 1.0f) -
+                                          gNewShadowNoiseData.placements[i].z);
+                if (wrappedDistance < zDistance) {
+                    zDistance = wrappedDistance;
+                }
+                distance = sqrtf(xDistance * xDistance + zDistance * zDistance);
+                if (distance < gNewShadowNoiseData.placements[placedCount].endRadius +
+                                   gNewShadowNoiseData.placements[i].startRadius) {
+                    overlaps = 1;
+                }
+            }
+            placementAttempts++;
+        } while (overlaps && placementAttempts < 10000u);
+        placedCount++;
+    }
+
+    noisePlacementCount = placedCount;
+    for (i = 0; i < NEW_SHADOW_NOISE_FRAME_COUNT; i++) {
+        gNewShadowNoiseTexFrames[i] = textureAlloc(0x40, 0x40, 3, 0, 0, 1, 1, 1, 1);
+        for (x = 0; x < 0x40; x++) {
+            int z;
+            for (z = 0; z < 0x40; z++) {
+                int tileColumnOffset;
+                int pixelInRowOffset;
+                u8* pixelBase;
+                u8* tileBase;
+                f32 shift, intensity;
+                tileColumnOffset = (x >> 2) * 0x20;
+                pixelInRowOffset = (x & 3) * 2;
+                pixelBase = (u8*)gNewShadowNoiseTexFrames[i] + pixelInRowOffset;
+                tileBase = pixelBase + tileColumnOffset;
+                tileBase += (z & 3) * 8;
+                texel = tileBase;
+                texel += (z >> 2) * 0x200;
+                evalNoisePlacements(x / 64.0f, z / 64.0f, i, gNewShadowNoiseData.placements, noisePlacementCount,
+                                    &shift, &intensity);
+                *(u16*)(texel + sizeof(Texture)) =
+                    fhSwap16((u16)((((int)(255.0f * intensity) & 0xffff) << 8) | (int)(255.0f * shift)));
+            }
+        }
+        DCFlushRange(gNewShadowNoiseTexFrames[i] + 1, gNewShadowNoiseTexFrames[i]->dataSize);
+    }
+
+    gNewShadowCausticTexture = textureAlloc(0x40, 0x40, 3, 0, 0, 1, 1, 1, 1);
+    for (x = 0; x < 0x40; x++) {
+        for (y = 0; y < 0x40; y++) {
+            int tileColumnOffset;
+            int pixelInRowOffset;
+            u8* pixelBase;
+            u8* tileBase;
+            f32 xPhase, yPhase, wave, carrier, productValue, waveValue;
+            tileColumnOffset = (x >> 2) * 0x20;
+            pixelInRowOffset = (x & 3) * 2;
+            pixelBase = (u8*)gNewShadowCausticTexture + pixelInRowOffset;
+            tileBase = pixelBase + tileColumnOffset;
+            tileBase += (y & 3) * 8;
+            texel = tileBase;
+            texel += (y >> 2) * 0x200;
+            xPhase = (6.284f / 64.0f) * x;
+            yPhase = (6.284f / 16.0f) * y;
+            wave = mathCosfHighPrecision(0.5f * mathSinfHighPrecision(yPhase) + xPhase);
+            carrier = mathCosfHighPrecision(yPhase);
+            productValue = wave * carrier;
+            productValue = 127.0f * productValue + 127.0f;
+            waveValue = 127.0f * wave + 127.0f;
+            *(u16*)(texel + sizeof(Texture)) = fhSwap16((u16)((int)waveValue | (((int)productValue & 0xffff) << 8)));
+        }
+    }
+    DCFlushRange(gNewShadowCausticTexture + 1, gNewShadowCausticTexture->dataSize);
+
+    gNewShadowReflectionScrollX = 0.0f;
+    gNewShadowReflectionScrollY = 0.0f;
+    mmSetForceHeap3Only(savedHeap);
+}
+
+static void evalNoisePlacements(f32 sampleX, f32 sampleZ, f32 frame, const NewShadowNoisePlacement* placements,
+                                int count, f32* outShift, f32* outIntensity) {
+    const NewShadowNoisePlacement* place;
+    int i;
+    f32 intensity;
+    f32 shift;
+
+    intensity = shift = 0.0f;
+    place = placements;
+    for (i = 0; i < count; i++, place++) {
+        f32 verticalOffset = 0.0f;
+        if (frame < place->frameCount) {
+            f32 distanceX, distanceZ, remainingLife, fade, wrappedDistance, wrappedZ, distance, phase, radiusProgress,
+                radius;
+            remainingLife = 0.25f + (place->frameCount - frame) / place->frameCount;
+            if (remainingLife > 1.0f) {
+                remainingLife = 1.0f;
+            }
+            fade = sqrtf(remainingLife);
+
+            distanceX = __fabsf(place->x - sampleX);
+            wrappedDistance = __fabsf((1.0f + place->x) - sampleX);
+            if (wrappedDistance < distanceX) {
+                distanceX = wrappedDistance;
+            }
+            wrappedDistance = __fabsf((place->x - 1.0f) - sampleX);
+            if (wrappedDistance < distanceX) {
+                distanceX = wrappedDistance;
+            }
+
+            distanceZ = __fabsf(place->z - sampleZ);
+            if (sampleZ > place->z) {
+                verticalOffset = sampleZ - place->z;
+            }
+            wrappedDistance = __fabsf((1.0f + place->z) - sampleZ);
+            if (wrappedDistance < distanceZ) {
+                distanceZ = wrappedDistance;
+                verticalOffset = 0.0f;
+            }
+            wrappedZ = place->z - 1.0f;
+            wrappedDistance = __fabsf(wrappedZ - sampleZ);
+            if (wrappedDistance < distanceZ) {
+                distanceZ = wrappedDistance;
+                if (sampleZ > wrappedZ) {
+                    verticalOffset = sampleZ - wrappedZ;
+                }
+            }
+
+            distance = sqrtf(distanceX * distanceX + distanceZ * distanceZ);
+
+            phase = frame / place->frameCount;
+            radiusProgress = sqrtf(phase);
+            radius = place->startRadius - radiusProgress * (place->startRadius - place->endRadius);
+            if (distance <= radius) {
+                f32 radialWeight = distance / radius;
+                f32 falloff;
+                radialWeight = 1.0f - radialWeight;
+                falloff = sqrtf(radialWeight);
+                intensity = fade * falloff + intensity;
+                verticalOffset /= radius;
+                shift += verticalOffset;
+                shift = 0.5f * (1.0f - frame / 16.0f) + shift;
+            }
+        }
+    }
+    if (intensity > 1.0f) {
+        intensity = 1.0f;
+    }
+    if (shift > 1.0f) {
+        shift = 1.0f;
+    }
+    *outShift = 0.125f * shift + 0.4375f;
+    *outIntensity = intensity;
+}
+
+void newshadows_createDistortionTexture(void) {
+    int tileColumnOffset;
+    int columnPixelOffset;
+    int x, y;
+    f32 directionY, directionX;
+    f32 radius;
+    f32 strength;
+    f32 normalizedX;
+    gNewShadowDistortionTexture = textureAlloc(0x100, 0x100, 3, 0, 0, 0, 0, 1, 1);
+    for (x = 0; x < 0x100; x++) {
+        y = 0;
+        tileColumnOffset = (x >> 2) * 0x20;
+        columnPixelOffset = (x & 3) * 2;
+        for (; y < 0x100; y++) {
+            u8* columnBase;
+            u8* tileBase;
+            u8* texel;
+            columnBase = (u8*)gNewShadowDistortionTexture;
+            columnBase += columnPixelOffset;
+            tileBase = columnBase + tileColumnOffset;
+            tileBase += (y & 3) * 8;
+            texel = tileBase + (y >> 2) * 0x800;
+            directionX = x - 127.5f;
+            directionY = y - 127.5f;
+            radius = sqrtf(directionX * directionX + directionY * directionY);
+            normalizedX = directionX / radius;
+            directionY /= radius;
+            strength = radius <= 112.0f ? (2.0f * (0.9f * 112.0f - 0.9f * radius)) / 256.0f : 0.0f;
+            normalizedX *= strength;
+            directionY *= strength;
+            normalizedX = 127.0f * normalizedX + 128.0f;
+            directionY = 127.0f * directionY + 128.0f;
+            *(u16*)(texel + sizeof(Texture)) = fhSwap16((u16)((int)directionY | (((int)normalizedX & 0xffff) << 8)));
+        }
+    }
+    DCFlushRange(gNewShadowDistortionTexture + 1, gNewShadowDistortionTexture->dataSize);
+}
+
+void newshadows_freeDistortionTexture(void) {
+    mm_free(gNewShadowDistortionTexture);
+    gNewShadowDistortionTexture = 0;
+}
+
+/* Linear search by pointer identity through the shadow entry table.
+ * Clears the active flag when the entry matches the needle. */
+
+void newshadows_releaseTextureEntry(void* textureEntry) {
+    int i;
+    /* Retail's byte scan runs four records past the 33-entry array. The last
+       four flag accesses touch the following texture-pointer table. */
+    for (i = 0; i < 0x25; ++i) {
+        if (gNewShadowEntries[i].isActive != 0 && &gNewShadowEntries[i] == textureEntry) {
+            gNewShadowEntries[i].isActive = 0;
+            return;
+        }
     }
 }
-extern NewShadowEntry gNewShadowEntries[0x294 / sizeof(NewShadowEntry)];
 
-void renderShadows(int unused0, int unused1, int unused2)
-{
+void newshadows_getReflectionScrollOffsets(f32* outScrollX, f32* outScrollY) {
+    *outScrollX = gNewShadowReflectionScrollX;
+    *outScrollY = gNewShadowReflectionScrollY;
+}
+
+void newshadows_beginFrame(void) {
+    f32 hi, lo;
+    if (getHudHiddenFrameCount() == 0) {
+        gNewShadowReflectionScrollX = 0.0084f * timeDelta + gNewShadowReflectionScrollX;
+        gNewShadowReflectionScrollY = 0.003f * timeDelta + gNewShadowReflectionScrollY;
+        if (gNewShadowReflectionScrollX > 256.0f) {
+            gNewShadowReflectionScrollX -= 256.0f;
+        }
+        if (gNewShadowReflectionScrollY > 256.0f) {
+            gNewShadowReflectionScrollY -= 256.0f;
+        }
+    }
+    gNewShadowCasterCount = 0;
+    gNewShadowCurrentViewSlot = Camera_GetCurrent();
+    gNewShadowDistortionWavePhase = gNewShadowDistortionWavePhase + framesThisStep * 0x28a;
+    gNewShadowDistortionWaveOffset =
+        0.2f * mathSinfHighPrecision(6.284f * (f32)(u32)gNewShadowDistortionWavePhase / 65536.0f);
+    mapClearBlockEdgeFlags();
+    gNewShadowFrameIndex = (gNewShadowFrameIndex + 1) % NEW_SHADOW_FRAME_COUNT;
+    if (isHeavyFogEnabled()) {
+        f32 z = Camera_GetInverseViewMatrix()[7];
+        int v;
+        getHeavyFogRange(&hi, &lo);
+        if (z >= hi) {
+            v = 0;
+        } else if (z <= lo) {
+            v = 0x40;
+        } else {
+            v = (int)(64.0f * (hi - z) / (hi - lo));
+        }
+        if ((u8)v != gNewShadowHeavyFogIntensity) {
+            updateHeavyFogTexture((u8)v);
+        }
+    }
+}
+
+void newshadows_captureReflectionTextures(void) {
+    GXSetTexCopySrc(0, 0, 0x280, 0x1e0);
+    GXSetTexCopyDst(0x140, 0xf0, GX_TF_RGB565, GX_TRUE);
+    GXCopyTex((char*)gNewShadowReflectionTexture + sizeof(Texture), GX_FALSE);
+    GXSetTexCopySrc(0, 0, 0x280, 0x1e0);
+    GXSetTexCopyDst(0x140, 0xf0, GX_TF_Z8, GX_TRUE);
+    GXCopyTex((char*)gNewShadowReflectionTexture2 + sizeof(Texture), GX_FALSE);
+    if (gNewShadowReflectionTexture->preloaded != 0) {
+        GXTexObj* obj = textureGetGXTexObj(gNewShadowReflectionTexture);
+        GXPreLoadEntireTexture(obj, textureGetGXTexRegion(gNewShadowReflectionTexture));
+    }
+    if (gNewShadowReflectionTexture2->preloaded != 0) {
+        GXTexObj* obj = textureGetGXTexObj(gNewShadowReflectionTexture2);
+        GXPreLoadEntireTexture(obj, textureGetGXTexRegion(gNewShadowReflectionTexture2));
+    }
+    if (gNewShadowReflectionTexture->preloaded == 0 || gNewShadowReflectionTexture2->preloaded == 0) {
+        GXInvalidateTexAll();
+    }
+    GXPixModeSync();
+}
+
+void newshadows_drawReflectionTexture(void) {
+    char* texture = (char*)gNewShadowReflectionTexture;
+    drawTexture(texture, 0.0f, 0.0f, 0xff, 0x40);
+    GXSetTexCopySrc(0, 0, 0x50, 0x3c);
+    GXSetTexCopyDst(0x50, 0x3c, GX_TF_RGB565, GX_FALSE);
+    GXCopyTex((char*)gNewShadowReflectionSmallTexture + sizeof(Texture), GX_TRUE);
+    if (gNewShadowReflectionSmallTexture->preloaded != 0) {
+        GXTexObj* obj = textureGetGXTexObj(gNewShadowReflectionSmallTexture);
+        GXPreLoadEntireTexture(obj, textureGetGXTexRegion(gNewShadowReflectionSmallTexture));
+    }
+}
+
+void newshadows_loadSmallReflectionTexture(int id) {
+    register int idCopy = id;
+    Texture* p = gNewShadowReflectionSmallTexture;
+    if (p->preloaded != 0) {
+        struct _GXTexObj* obj = textureGetGXTexObj(p);
+        GXLoadTexObjPreLoaded(obj, textureGetGXTexRegion(p), idCopy);
+    } else {
+        GXLoadTexObj(textureGetGXTexObj(p), idCopy);
+    }
+}
+
+Texture* newshadows_getFalloffTexture(void) {
+    return gNewShadowFalloffTexture;
+}
+
+Texture* newshadows_getInverseRampTexture(void) {
+    return gNewShadowInverseRampTexture;
+}
+
+Texture* newshadows_getReflectionGradientTexture(void) {
+    return gNewShadowReflectionGradientTexture;
+}
+
+Texture* newshadows_getReflectionColorTexture(void) {
+    return gNewShadowReflectionTexture;
+}
+
+void newshadows_loadReflectionColorTexture(int id) {
+    register int idCopy = id;
+    Texture* p = gNewShadowReflectionTexture;
+    if (p->preloaded != 0) {
+        struct _GXTexObj* obj = textureGetGXTexObj(p);
+        GXLoadTexObjPreLoaded(obj, textureGetGXTexRegion(p), idCopy);
+    } else {
+        GXLoadTexObj(textureGetGXTexObj(p), idCopy);
+    }
+}
+
+void newshadows_loadWhirlpoolTexture(int id) {
+    register int idCopy = id;
+    Texture* p = gNewShadowWhirlpoolTexture;
+    if (p->preloaded != 0) {
+        struct _GXTexObj* obj = textureGetGXTexObj(p);
+        GXLoadTexObjPreLoaded(obj, textureGetGXTexRegion(p), idCopy);
+    } else {
+        GXLoadTexObj(textureGetGXTexObj(p), idCopy);
+    }
+}
+
+void newshadows_loadBumpTexture(int texMapId) {
+    GXLoadTexObj(textureGetGXTexObj(gNewShadowBumpTexture), texMapId);
+}
+
+f32 newshadows_getDistortionWaveOffset(void) {
+    return gNewShadowDistortionWaveOffset;
+}
+
+void getObjectShadowDrawParams(GameObject* obj, Texture** outTexture, f32* outScale, int* outX, int* outY) {
+    int idx = (gNewShadowFrameIndex + 1) % NEW_SHADOW_FRAME_COUNT;
+    *outTexture = gNewShadowFrameTextures[idx];
+    *outScale = obj->anim.modelState->shadowScale;
+    *outX = (int)obj->anim.modelState->shadowOffsetX;
+    *outY = (int)obj->anim.modelState->shadowOffsetY;
+}
+
+void newshadows_getCausticTexture(Texture** p) {
+    *p = gNewShadowCausticTexture;
+}
+
+void newshadows_getReflectionDepthTexture(Texture** p) {
+    *p = gNewShadowReflectionTexture2;
+}
+
+void newshadows_getDiskTexture(Texture** out) {
+    *out = gNewShadowDiskTexture;
+}
+
+Texture* newshadows_getSmallDiskTexture(void) {
+    return gNewShadowSmallDiskTexture;
+}
+
+void newshadows_getRampTexture(Texture** out) {
+    *out = gNewShadowRampTexture;
+}
+
+void* newshadows_allocTexture512(void) {
+    Texture* tex = (Texture*)textureAlloc(0x200, 0x200, 1, 0, 0, 0, 0, 0, 0);
+    tex->refCount = 1;
+    DCFlushRange((char*)tex + sizeof(Texture), tex->dataSize);
+    return tex;
+}
+
+void newshadows_getRadialTexture(Texture** out) {
+    *out = gNewShadowRadialTexture;
+}
+
+void newshadows_getDistortionTexture(Texture** out) {
+    *out = gNewShadowDistortionTexture;
+}
+
+void newshadows_getHeavyFogTexture(Texture** p) {
+    *p = gNewShadowHeavyFogTexture;
+}
+
+void newshadows_getLightningTexture(Texture** p) {
+    *p = gNewShadowLightningTexture;
+}
+
+void newshadows_getRingTexture(Texture** out) {
+    *out = gNewShadowRingTexture;
+}
+
+void newshadows_getHeatHazeTexture(Texture** p) {
+    *p = gNewShadowHeatHazeTexture;
+}
+
+void newshadows_getSnowFlashTexture(Texture** p) {
+    *p = gNewShadowSnowFlashTexture;
+}
+
+void newshadows_getNoiseTextureFrames(Texture*** tableOut, int* frameCountOut) {
+    *tableOut = gNewShadowNoiseTexFrames;
+    *frameCountOut = NEW_SHADOW_NOISE_FRAME_COUNT;
+}
+
+void newshadows_getShadowTextureTable4x8(Texture*** tableOut, int* columnsOut, int* rowsOut) {
+    *tableOut = &gNewShadowTextureTable[0][0];
+    *columnsOut = 4;
+    *rowsOut = 8;
+}
+
+void queueObjectShadow(GameObject* obj) {
+    f32 dx, dy, dz, dist2;
+    if (gNewShadowCasterCount < NEW_SHADOW_MAX_QUEUED_CASTERS) {
+        gNewShadowCasterTable[gNewShadowCasterCount].obj = obj;
+        dx = obj->anim.worldPosX - gNewShadowCurrentViewSlot->x;
+        dy = obj->anim.worldPosY - gNewShadowCurrentViewSlot->y;
+        dz = obj->anim.worldPosZ - gNewShadowCurrentViewSlot->z;
+        dist2 = dx * dx + dy * dy + dz * dz;
+        if (dist2 > 0.0f) {
+            double guess = __frsqrte((double)dist2);
+            volatile f32 root;
+            guess = 0.5 * guess * (3.0 - guess * guess * dist2);
+            guess = 0.5 * guess * (3.0 - guess * guess * dist2);
+            guess = 0.5 * guess * (3.0 - guess * guess * dist2);
+            root = (f32)(dist2 * guess);
+            dist2 = root;
+        }
+        gNewShadowCasterTable[gNewShadowCasterCount].scale = obj->anim.modelState->shadowScale / dist2;
+        if (obj->anim.modelInstance->shadowType == OBJ_SHADOW_TYPE_MODEL_GEOMETRIC) {
+            gNewShadowCasterTable[gNewShadowCasterCount].flags = 1;
+            if (obj->anim.modelInstance->renderFlags & OBJDEF_RENDERFLAG_PROJECTED_SHADOW) {
+                gNewShadowCasterTable[gNewShadowCasterCount].flags = 2;
+                gNewShadowCasterTable[gNewShadowCasterCount].scale = 3.4028235e+38f;
+            }
+        } else {
+            gNewShadowCasterTable[gNewShadowCasterCount].flags = 0;
+        }
+        gNewShadowCasterCount++;
+    }
+}
+
+static inline f32 shadowSquare(f32 x) {
+    return x * x;
+}
+
+void renderShadows(int unused0, int unused1, int unused2) {
     NewShadowCaster* casterPtr;
-    f32 *mc54p;
+    f32* mc54p;
     f32* vAzp;
     f32* vAyp;
     Texture** texture;
@@ -626,8 +1203,9 @@ void renderShadows(int unused0, int unused1, int unused2)
     Vec dot24, proj;
     Camera* slot;
     void* layerTables;
-    u32 blocks;
+    uintptr_t blocks;
     f32 sCamZ, savedFovY, vAx, vAz, orthoHalf;
+    f32 shadowScale;
     int slotIdx, texIdx;
     s8 casterIdx;
     int w;
@@ -637,8 +1215,9 @@ void renderShadows(int unused0, int unused1, int unused2)
     NewShadowCastSlot* castSlot;
     MtxPtr viewMtx;
 
-    if (gNewShadowCasterCount == 0)
+    if (gNewShadowCasterCount == 0) {
         return;
+    }
     CameraShake_Disable();
     sortShadowEntriesDescending(gNewShadowCasterTable, gNewShadowCasterCount);
     Camera_SetCurrentViewIndex(1);
@@ -656,7 +1235,7 @@ void renderShadows(int unused0, int unused1, int unused2)
     direction.x = 0.0f;
     direction.y = 1.0f;
     direction.z = 0.0f;
-    buildShadowVolumeBox(&direction.x, om100, 2.0f);
+    buildShadowVolumeBox(&direction, (Vec3f*)om100, 2.0f);
     mapGetBlocks(&layerTables, &blocks);
     texIdx = 0;
     slotIdx = 0;
@@ -665,8 +1244,7 @@ void renderShadows(int unused0, int unused1, int unused2)
     mc54p = &mc54[0];
     vAzp = &vA.x + 2;
     vAyp = &vA.x + 1;
-    for (; casterIdx < gNewShadowCasterCount && casterIdx < NEW_SHADOW_MAX_CASTERS; casterPtr++, casterIdx++)
-    {
+    for (; casterIdx < gNewShadowCasterCount && casterIdx < NEW_SHADOW_MAX_CASTERS; casterPtr++, casterIdx++) {
         u8 alpha;
         u8 kind;
         obj = casterPtr->obj;
@@ -674,41 +1252,35 @@ void renderShadows(int unused0, int unused1, int unused2)
         Camera_SetCurrentViewIndex(0);
         alpha = objShadowUpdateAlpha(obj, framesThisStep);
         Camera_SetCurrentViewIndex(1);
-        if (alpha <= 4)
+        if (alpha <= 4) {
             continue;
-        if ((modelState->flags & OBJ_MODEL_STATE_SHADOW_POS_OVERRIDE) != 0)
-        {
-            memcpy(mc48, &obj->anim.localPosX, sizeof(Vec3f));
-            memcpy(mc54p, &obj->anim.worldPosX, sizeof(Vec3f));
-            memcpy(&obj->anim.localPosX, &modelState->overrideWorldPosX, sizeof(Vec3f));
-            memcpy(&obj->anim.worldPosX, &modelState->overrideWorldPosX, sizeof(Vec3f));
+        }
+        if ((modelState->flags & OBJ_MODEL_STATE_SHADOW_POS_OVERRIDE) != 0) {
+            memcpy(mc48, &obj->anim.localPos, sizeof(Vec3f));
+            memcpy(mc54p, &obj->anim.worldPos, sizeof(Vec3f));
+            memcpy(&obj->anim.localPos, &modelState->overrideWorldPosX, sizeof(Vec3f));
+            memcpy(&obj->anim.worldPos, &modelState->overrideWorldPosX, sizeof(Vec3f));
         }
         castSlot = &gNewShadowCastSlots[(u8)slotIdx];
         castSlot->alpha = alpha;
-        if ((u8)texIdx < NEW_SHADOW_MAX_CAST_TEXTURES && (kind = casterPtr->flags) != 0)
-        {
-            int screenW;
-            if ((u8)texIdx < 3)
-            {
+        if ((u8)texIdx < NEW_SHADOW_MAX_CAST_TEXTURES && (kind = casterPtr->flags) != 0) {
+            u32 screenW;
+            if ((u8)texIdx < 3) {
                 w = 0x100;
                 orthoHalf = 0.5f;
-            }
-            else if ((u8)texIdx < 5)
-            {
+            } else if ((u8)texIdx < 5) {
                 w = 0x80;
                 orthoHalf = 0.5f;
-            }
-            else
-            {
+            } else {
                 w = 0x40;
                 orthoHalf = 0.5f;
             }
-            if ((u8)texIdx == 0)
+            if ((u8)texIdx == 0) {
                 screenW = w << 1;
-            else
+            } else {
                 screenW = w;
-            if (kind == 2)
-            {
+            }
+            if (kind == 2) {
                 w = obj->anim.modelState->shadowTexture->width;
                 screenW = w;
             }
@@ -718,22 +1290,19 @@ void renderShadows(int unused0, int unused1, int unused2)
             dot24.z = -modelState->shadowOffsetZ;
             {
                 f32 dot = PSVECDotProduct(&dot24, &vA);
-                if (dot < 1.0f && dot > -1.0f)
-                {
+                if (dot < 1.0f && dot > -1.0f) {
                     f32 mag;
                     proj.x = 0.9f * dot24.x + 0.1f * vA.x;
                     proj.y = 0.9f * dot24.y + 0.1f * vA.y;
                     proj.z = 0.9f * dot24.z + 0.1f * vA.z;
                     mag = PSVECMag(&proj);
-                    if (mag > 0.0f)
-                    {
+                    if (mag > 0.0f) {
                         mag = 1.0f / mag;
                         PSVECScale(&proj, &vA, mag);
                     }
                 }
             }
-            if (vA.y > (-0.707f))
-            {
+            if (vA.y > (-0.707f)) {
                 vA.y = -0.707f;
                 PSVECNormalize(&vA, &vA);
             }
@@ -745,16 +1314,15 @@ void renderShadows(int unused0, int unused1, int unused2)
             dirZ = -vAz;
             gNewShadowLightAngleX = (u16)getAngle(dirX, vAz);
             {
-                f32 sqA = vAx * vAx;
-                f32 sqB = vAz * vAz;
-                gNewShadowLightAngleY = (u16)getAngle(sqrtf(sqB + sqA), vAy) - 0x3fc8;
+                f32 sqA = shadowSquare(vAx);
+                f32 sqB = shadowSquare(vAz);
+                gNewShadowLightAngleY = (u16)getAngle(sqrtf(sqA + sqB), vAy) - 0x3fc8;
             }
             slot->pitch = gNewShadowLightAngleY;
             slot->yaw = gNewShadowLightAngleX;
             {
                 f32 mag = sqrtf(dirX * dirX + dirY * dirY + dirZ * dirZ);
-                if (mag > 0.0f)
-                {
+                if (mag > 0.0f) {
                     f32 inv = 400.0f / mag;
                     dirX *= inv;
                     dirY *= inv;
@@ -772,25 +1340,23 @@ void renderShadows(int unused0, int unused1, int unused2)
                 slot->y = dirY + m[7];
                 slot->z = dirZ + m[11];
             }
-            if (obj->anim.parent == NULL)
-            {
+            if (obj->anim.parent == NULL) {
                 slot->x += gMapSavedPlayerOffsetX;
                 slot->z += gMapSavedPlayerOffsetZ;
             }
-            vAz = modelState->shadowScale;
-            vAx = -vAz;
-            if (obj->anim.parent != NULL)
-            {
+            shadowScale = modelState->shadowScale;
+            vAx = -shadowScale;
+            if (obj->anim.parent != NULL) {
                 slot->x += playerMapOffsetX;
                 slot->z += playerMapOffsetZ;
             }
             GXSetScissor(2, 2, screenW - 4, screenW - 4);
             GXSetViewport(0.0f, 0.0f, (f32)(u32)screenW, (f32)(u32)screenW, 0.0f, 1.0f);
-            C_MTXOrtho(mOrtho, vAx, vAz, vAx, vAz, 1.0f, 1025.0f);
+            C_MTXOrtho(mOrtho, vAx, shadowScale, vAx, shadowScale, 1.0f, 1025.0f);
             GXSetProjection(mOrtho, GX_ORTHOGRAPHIC);
             Camera_UpdateViewMatrices();
-            C_MTXLightOrtho((MtxPtr)castSlot->textureMtx, vAz, vAx, vAx, vAz, orthoHalf, orthoHalf, orthoHalf,
-                            orthoHalf);
+            C_MTXLightOrtho((MtxPtr)castSlot->textureMtx, shadowScale, vAx, vAx, shadowScale, orthoHalf, orthoHalf,
+                            orthoHalf, orthoHalf);
             {
                 viewMtx = (MtxPtr)Camera_GetViewMatrix();
                 PSMTXCopy(viewMtx, (MtxPtr)castSlot->depthMtx);
@@ -802,8 +1368,7 @@ void renderShadows(int unused0, int unused1, int unused2)
                     castSlot->texture = *texture;
                     castSlot->mode = 0xff;
                     objRenderShadowIfVisible(obj, 0, 0, 0, 0, 0);
-                    if (casterPtr->flags == 2)
-                    {
+                    if (casterPtr->flags == 2) {
                         gxSetZMode_(1, GX_LEQUAL, 1);
                         PSMTXScale((MtxPtr)castSlot->depthMtx, 0.0f, 0.0f, 0.0f);
                         castSlot->depthMtx[0][2] = -0.0009765625f;
@@ -819,9 +1384,7 @@ void renderShadows(int unused0, int unused1, int unused2)
                         GXCopyTex(obj->anim.modelState->shadowTexture + 1, GX_TRUE);
                         setDisplayCopyFilter();
                         castSlot->texture = obj->anim.modelState->shadowTexture;
-                    }
-                    else
-                    {
+                    } else {
                         gxSetZMode_(1, GX_LEQUAL, 1);
                         GXSetTexCopySrc(0, 0, screenW, screenW);
                         GXSetTexCopyDst(w, w, GX_CTF_R4, GX_TRUE);
@@ -831,15 +1394,12 @@ void renderShadows(int unused0, int unused1, int unused2)
                     }
                 }
             }
-        }
-        else
-        {
+        } else {
             f32 fx, fz;
             castSlot->texture = obj->anim.modelState->shadowTexture;
             fx = obj->anim.localPosX;
             fz = obj->anim.localPosZ;
-            if (obj->anim.parent == NULL)
-            {
+            if (obj->anim.parent == NULL) {
                 fx -= playerMapOffsetX;
                 fz -= playerMapOffsetZ;
             }
@@ -866,10 +1426,9 @@ void renderShadows(int unused0, int unused1, int unused2)
             obj->anim.modelState->shadowCastSlot = castSlot;
         }
         slotIdx++;
-        if ((modelState->flags & OBJ_MODEL_STATE_SHADOW_POS_OVERRIDE) != 0)
-        {
-            memcpy(&obj->anim.localPosX, mc48, sizeof(Vec3f));
-            memcpy(&obj->anim.worldPosX, mc54p, sizeof(Vec3f));
+        if ((modelState->flags & OBJ_MODEL_STATE_SHADOW_POS_OVERRIDE) != 0) {
+            memcpy(&obj->anim.localPos, mc48, sizeof(Vec3f));
+            memcpy(&obj->anim.worldPos, mc54p, sizeof(Vec3f));
         }
     }
     clearScreenWidth();
@@ -879,25 +1438,21 @@ void renderShadows(int unused0, int unused1, int unused2)
     slot->pitch = savedRotY;
     slot->yaw = savedRotX;
     slot->roll = savedRotZ;
-    if (isDrawDistanceEnabled() != 0)
-    {
+    if (isDrawDistanceEnabled() != 0) {
         Camera_SetCurrentViewIndex(0);
         Camera_SetFovY(savedFovY);
-        if (isWidescreen() != 0)
+        if (isWidescreen() != 0) {
             Camera_SetAspectRatio(2.25f);
-        else
+        } else {
             Camera_SetAspectRatio(1.66f);
+        }
         Camera_UpdateProjection(NULL, 0);
-    }
-    else if (isWidescreen() != 0)
-    {
+    } else if (isWidescreen() != 0) {
         Camera_SetCurrentViewIndex(0);
         Camera_SetFovY(savedFovY);
         Camera_SetAspectRatio(1.7777778f);
         Camera_UpdateProjection(NULL, 0);
-    }
-    else
-    {
+    } else {
         Camera_SetCurrentViewIndex(0);
         Camera_SetFovY(savedFovY);
         Camera_SetAspectRatio(gStandardAspectRatio);
@@ -909,1134 +1464,414 @@ void renderShadows(int unused0, int unused1, int unused2)
     CameraShake_Enable();
 }
 
-extern NewShadowCaster gNewShadowCasterTable[NEW_SHADOW_MAX_QUEUED_CASTERS];
-
-void queueObjectShadow(GameObject* obj)
-{
-    f32 dx, dy, dz, dist2;
-    if (gNewShadowCasterCount < NEW_SHADOW_MAX_QUEUED_CASTERS)
-    {
-        gNewShadowCasterTable[gNewShadowCasterCount].obj = obj;
-        dx = obj->anim.worldPosX - gNewShadowCurrentViewSlot->x;
-        dy = obj->anim.worldPosY - gNewShadowCurrentViewSlot->y;
-        dz = obj->anim.worldPosZ - gNewShadowCurrentViewSlot->z;
-        dist2 = dx * dx + dy * dy + dz * dz;
-        if (dist2 > 0.0f)
-        {
-            double guess = __frsqrte((double)dist2);
-            volatile f32 root;
-            guess = 0.5 * guess * (3.0 - guess * guess * dist2);
-            guess = 0.5 * guess * (3.0 - guess * guess * dist2);
-            guess = 0.5 * guess * (3.0 - guess * guess * dist2);
-            root = (f32)(dist2 * guess);
-            dist2 = root;
+static void sortShadowEntriesDescending(NewShadowCaster* arr, int count) {
+    int gap = 1;
+    int i, j;
+    NewShadowCaster tmp;
+    int limit = (count - 1) / 9;
+    while (gap <= limit) {
+        gap = gap * 3 + 1;
+    }
+    while (gap > 0) {
+        for (i = gap + 1; i <= count; i++) {
+            tmp = arr[i - 1];
+            j = i;
+            while (j > gap && arr[j - gap - 1].scale < tmp.scale) {
+                arr[j - 1] = arr[j - gap - 1];
+                j -= gap;
+            }
+            arr[j - 1] = tmp;
         }
-        gNewShadowCasterTable[gNewShadowCasterCount].scale = obj->anim.modelState->shadowScale / dist2;
-        if (obj->anim.modelInstance->shadowType == OBJ_SHADOW_TYPE_MODEL_GEOMETRIC)
-        {
-            gNewShadowCasterTable[gNewShadowCasterCount].flags = 1;
-            if (obj->anim.modelInstance->renderFlags & OBJDEF_RENDERFLAG_PROJECTED_SHADOW)
-            {
-                gNewShadowCasterTable[gNewShadowCasterCount].flags = 2;
-                gNewShadowCasterTable[gNewShadowCasterCount].scale = 3.4028235e+38f;
+        gap /= 3;
+    }
+}
+
+void renderObjectShadowTexture(GameObject* obj) {
+    f32 mtx[12];
+    f32 vA, vB, vC, vD, vE, vF;
+    f32 sc, objScale, saved, nx, ny, m;
+    Obj_BuildWorldTransformMatrix(obj, mtx, 0);
+    Camera_ProjectWorldSphere(obj->anim.localPosX - playerMapOffsetX, obj->anim.localPosY,
+                              obj->anim.localPosZ - playerMapOffsetZ,
+                              1.3f * (obj->anim.hitboxScale * obj->anim.rootMotionScale), &vA, &vB, &vC, &vD, &vE, &vF);
+    vD = 320.0f * vD + 8.0f;
+    vE = 240.0f * vE + 8.0f;
+    if (vD > vE) {
+        m = vD;
+    } else {
+        m = vE;
+    }
+    sc = 64.0f / m;
+    objScale = obj->anim.rootMotionScale * sc;
+    nx = -vA;
+    ny = vB;
+    GXSetViewport(320.0f * nx, 240.0f * ny, 640.0f, 480.0f, 0.0f, 1.0f);
+    if (vC < 0.0f) {
+        ObjModel* model;
+        saved = obj->anim.rootMotionScale;
+        obj->anim.rootMotionScale = objScale;
+        objSetRenderingShadowPass(1);
+        objRender(0, 0, 0, 0, obj, 1);
+        objSetRenderingShadowPass(0);
+        obj->anim.rootMotionScale = saved;
+        model = (ObjModel*)Obj_GetActiveModel(obj);
+        model->bufferFlags &= ~0x8;
+        gxSetZMode_(1, GX_LEQUAL, 1);
+        GXSetTexCopySrc(0x100, 0xb0, 0x80, 0x80);
+        GXSetTexCopyDst(0x80, 0x80, GX_CTF_B8, GX_FALSE);
+        GXCopyTex(gNewShadowFrameTextures[gNewShadowFrameIndex] + 1, GX_TRUE);
+        boxBlurTexture(gNewShadowFrameTextures[(gNewShadowFrameIndex + 1) % NEW_SHADOW_FRAME_COUNT], 0x80, 0x10, 0);
+        obj->anim.modelState->shadowScale = 1.0f / sc;
+    } else {
+        obj->anim.modelState->shadowScale = 0.0f;
+    }
+    Camera_ApplyFullViewport();
+    obj->anim.modelState->shadowOffsetX = 320.0f * (-nx);
+    obj->anim.modelState->shadowOffsetY = 240.0f * (-ny);
+    obj->anim.modelState->shadowOffsetX += 320.0f;
+    obj->anim.modelState->shadowOffsetY += 240.0f;
+    obj->anim.modelState->shadowOffsetX -= 64.0f * obj->anim.modelState->shadowScale;
+    obj->anim.modelState->shadowOffsetY -= 64.0f * obj->anim.modelState->shadowScale;
+}
+
+static void boxBlurTexture(Texture* texture, int size, int window, u32 fill) {
+    ShadowBlurOutput blurred;
+    ShadowBlurRow row;
+    u8* data;
+    u32 i;
+    u32 y;
+    u8* tileCursor;
+    u32 x;
+
+    data = (u8*)(texture + 1);
+    if (window % 8 == 0) {
+        y = 0;
+
+        for (; y < size; y++) {
+            u32* dst;
+            u32* src;
+            u32* tileDst;
+
+            tileCursor = data + (y & 3) * 8 + (y >> 2) * 4 * size;
+            dst = row.words;
+            for (i = 0; i < (window >> 3); i++) {
+                dst[0] = fill;
+                dst++;
+            }
+            src = (u32*)tileCursor;
+            for (x = 0; x < size; x += 8) {
+                dst[0] = src[0];
+                dst[1] = src[1];
+                dst += 2;
+                src += 8;
+            }
+            for (i = 0; i < (window >> 3); i++) {
+                dst[0] = fill;
+                dst++;
+            }
+            boxBlurRow(row.bytes, blurred.bytes, size, window);
+            src = blurred.words;
+            tileDst = (u32*)tileCursor;
+            for (x = 0; x < size; x += 8) {
+                tileDst[0] = src[0];
+                tileDst[1] = src[1];
+                src += 2;
+                tileDst += 8;
             }
         }
-        else
-        {
-            gNewShadowCasterTable[gNewShadowCasterCount].flags = 0;
+        for (x = 0; x < size; x++) {
+            u32* dst;
+            u8* texturePtr;
+            u8* bufferPtr;
+            u32 yOffset;
+            u32 paddingWord;
+
+            tileCursor = data + (x & 7) + (x >> 3) * 32;
+            dst = row.words;
+            for (paddingWord = 0; paddingWord < (window >> 3); paddingWord++) {
+                dst[0] = fill;
+                dst++;
+            }
+            bufferPtr = row.bytes + (window >> 1);
+            texturePtr = tileCursor;
+            for (yOffset = 0; yOffset < size; yOffset += 4) {
+                bufferPtr[0] = texturePtr[0];
+                bufferPtr[1] = texturePtr[8];
+                bufferPtr[2] = texturePtr[16];
+                bufferPtr[3] = texturePtr[24];
+                bufferPtr += 4;
+                texturePtr += (size >> 3) * 32;
+            }
+            dst = (u32*)(row.bytes + (size + (window >> 1)));
+            for (paddingWord = 0; paddingWord < (window >> 3); paddingWord++) {
+                dst[0] = fill;
+                dst++;
+            }
+            boxBlurRow(row.bytes, blurred.bytes, size, window);
+            bufferPtr = blurred.bytes;
+            for (yOffset = 0; yOffset < size; yOffset += 4) {
+                tileCursor[0] = bufferPtr[0];
+                tileCursor[8] = bufferPtr[1];
+                tileCursor[16] = bufferPtr[2];
+                tileCursor[24] = bufferPtr[3];
+                bufferPtr += 4;
+                tileCursor += (size >> 3) * 32;
+            }
         }
-        gNewShadowCasterCount++;
-    }
-}
-extern Texture* gNewShadowTextureTable[8][4];
+    } else {
+        y = 0;
+        fill &= 0xffff;
 
-void newshadows_getShadowTextureTable4x8(Texture*** tableOut, int* columnsOut, int* rowsOut)
-{
-    *tableOut = &gNewShadowTextureTable[0][0];
-    *columnsOut = 4;
-    *rowsOut = 8;
-}
+        for (; y < size; y++) {
+            u16* src;
+            u16* dst;
 
-void getNewShadowNoiseTextureFrames(Texture*** tableOut, int* frameCountOut)
-{
-    *tableOut = gNewShadowNoiseTexFrames;
-    *frameCountOut = 0x10;
-}
-
-void getNewShadowSnowFlashTexture(Texture** p)
-{
-    *p = gNewShadowSnowFlashTexture;
-}
-void getNewShadowHeatHazeTexture(Texture** p)
-{
-    *p = gNewShadowHeatHazeTexture;
-}
-void getNewShadowRingTexture(Texture** out)
-{
-    *out = gNewShadowRingTexture;
-}
-void getNewShadowLightningTexture(Texture** p)
-{
-    *p = gNewShadowLightningTexture;
-}
-void getNewShadowHeavyFogTexture(Texture** p)
-{
-    *p = gNewShadowHeavyFogTexture;
-}
-void getNewShadowDistortionTexture(Texture** out)
-{
-    *out = gNewShadowDistortionTexture;
-}
-void getNewShadowRadialTexture(Texture** out)
-{
-    *out = gNewShadowRadialTexture;
-}
-
-Texture* textureAlloc512(void)
-{
-    Texture* tex = (Texture*)textureAlloc(0x200, 0x200, 1, 0, 0, 0, 0, 0, 0);
-    tex->refCount = 1;
-    DCFlushRange((char*)tex + sizeof(Texture), tex->dataSize);
-    return tex;
-}
-void getNewShadowRampTexture(Texture** out)
-{
-    *out = gNewShadowRampTexture;
-}
-
-Texture* getNewShadowSmallDiskTexture(void)
-{
-    return gNewShadowSmallDiskTexture;
-}
-void getNewShadowDiskTexture(Texture** out)
-{
-    *out = gNewShadowDiskTexture;
-}
-void getReflectionTexture2(Texture** p)
-{
-    *p = gNewShadowReflectionTexture2;
-}
-void getNewShadowCausticTexture(Texture** p)
-{
-    *p = gNewShadowCausticTexture;
-}
-
-
-void getObjectShadowDrawParams(GameObject* obj, Texture** outTexture, f32* outScale, int* outX, int* outY)
-{
-    int idx = (gNewShadowFrameIndex + 1) % NEW_SHADOW_FRAME_COUNT;
-    *outTexture = gNewShadowFrameTextures[idx];
-    *outScale = obj->anim.modelState->shadowScale;
-    *outX = (int)obj->anim.modelState->shadowOffsetX;
-    *outY = (int)obj->anim.modelState->shadowOffsetY;
-}
-
-
-f32 getNewShadowDistortionWaveOffset(void)
-{
-    return gNewShadowDistortionWaveOffset;
-}
-
-void loadNewShadowBumpTexture(int texMapId)
-{
-    GXLoadTexObj(textureGetGXTexObj(gNewShadowBumpTexture), texMapId);
-}
-
-void selectWhirlpoolTexture(int id)
-{
-    register int idCopy = id;
-    Texture* p = gNewShadowWhirlpoolTexture;
-    if (p->preloaded != 0)
-    {
-        struct _GXTexObj* obj = textureGetGXTexObj(p);
-        GXLoadTexObjPreLoaded(obj, textureGetGXTexRegion(p), idCopy);
-    }
-    else
-    {
-        GXLoadTexObj(textureGetGXTexObj(p), idCopy);
-    }
-}
-
-void selectReflectionTexture(int id)
-{
-    register int idCopy = id;
-    Texture* p = gNewShadowReflectionTexture;
-    if (p->preloaded != 0)
-    {
-        struct _GXTexObj* obj = textureGetGXTexObj(p);
-        GXLoadTexObjPreLoaded(obj, textureGetGXTexRegion(p), idCopy);
-    }
-    else
-    {
-        GXLoadTexObj(textureGetGXTexObj(p), idCopy);
-    }
-}
-Texture* getReflectionTexture1(void)
-{
-    return gNewShadowReflectionTexture;
-}
-
-NewShadowEntry gNewShadowEntries[0x294 / sizeof(NewShadowEntry)];
-Texture* getNewShadowReflectionGradientTexture(void)
-{
-    return gNewShadowReflectionGradientTexture;
-}
-
-Texture* getNewShadowInverseRampTexture(void)
-{
-    return gNewShadowInverseRampTexture;
-}
-Texture* getNewShadowFalloffTexture(void)
-{
-    return gNewShadowFalloffTexture;
-}
-
-void loadNewShadowSmallReflectionTexture(int id)
-{
-    register int idCopy = id;
-    Texture* p = gNewShadowReflectionSmallTexture;
-    if (p->preloaded != 0)
-    {
-        struct _GXTexObj* obj = textureGetGXTexObj(p);
-        GXLoadTexObjPreLoaded(obj, textureGetGXTexRegion(p), idCopy);
-    }
-    else
-    {
-        GXLoadTexObj(textureGetGXTexObj(p), idCopy);
-    }
-}
-void drawReflectionTexture(void)
-{
-    char* texture = (char*)gNewShadowReflectionTexture;
-    drawTexture(texture, 0.0f, 0.0f, 0xff, 0x40);
-    GXSetTexCopySrc(0, 0, 0x50, 0x3c);
-    GXSetTexCopyDst(0x50, 0x3c, GX_TF_RGB565, GX_FALSE);
-    GXCopyTex((char*)gNewShadowReflectionSmallTexture + sizeof(Texture), GX_TRUE);
-    if (gNewShadowReflectionSmallTexture->preloaded != 0)
-    {
-        GXTexObj* obj = textureGetGXTexObj(gNewShadowReflectionSmallTexture);
-        GXPreLoadEntireTexture(obj, textureGetGXTexRegion(gNewShadowReflectionSmallTexture));
-    }
-}
-
-void updateReflectionTextures(void)
-{
-    GXSetTexCopySrc(0, 0, 0x280, 0x1e0);
-    GXSetTexCopyDst(0x140, 0xf0, GX_TF_RGB565, GX_TRUE);
-    GXCopyTex((char*)gNewShadowReflectionTexture + sizeof(Texture), GX_FALSE);
-    GXSetTexCopySrc(0, 0, 0x280, 0x1e0);
-    GXSetTexCopyDst(0x140, 0xf0, GX_TF_Z8, GX_TRUE);
-    GXCopyTex((char*)gNewShadowReflectionTexture2 + sizeof(Texture), GX_FALSE);
-    if (gNewShadowReflectionTexture->preloaded != 0)
-    {
-        GXTexObj* obj = textureGetGXTexObj(gNewShadowReflectionTexture);
-        GXPreLoadEntireTexture(obj, textureGetGXTexRegion(gNewShadowReflectionTexture));
-    }
-    if (gNewShadowReflectionTexture2->preloaded != 0)
-    {
-        GXTexObj* obj = textureGetGXTexObj(gNewShadowReflectionTexture2);
-        GXPreLoadEntireTexture(obj, textureGetGXTexRegion(gNewShadowReflectionTexture2));
-    }
-    if (gNewShadowReflectionTexture->preloaded == 0 ||
-        gNewShadowReflectionTexture2->preloaded == 0)
-    {
-        GXInvalidateTexAll();
-    }
-    GXPixModeSync();
-}
-
-void newShadowsBeginFrame(void)
-{
-    f32 hi, lo;
-    if (getHudHiddenFrameCount() == 0)
-    {
-        gNewShadowReflectionScrollX = 0.0084f * timeDelta + gNewShadowReflectionScrollX;
-        gNewShadowReflectionScrollY = 0.003f * timeDelta + gNewShadowReflectionScrollY;
-        if (gNewShadowReflectionScrollX > 256.0f)
-            gNewShadowReflectionScrollX = gNewShadowReflectionScrollX - 256.0f;
-        if (gNewShadowReflectionScrollY > 256.0f)
-            gNewShadowReflectionScrollY = gNewShadowReflectionScrollY - 256.0f;
-    }
-    gNewShadowCasterCount = 0;
-    gNewShadowCurrentViewSlot = Camera_GetCurrent();
-    gNewShadowDistortionWavePhase = gNewShadowDistortionWavePhase + framesThisStep * 0x28a;
-    gNewShadowDistortionWaveOffset = 0.2f * mathSinfHighPrecision(6.284f * (f32)(u32)gNewShadowDistortionWavePhase / 65536.0f);
-    mapClearBlockEdgeFlags();
-    gNewShadowFrameIndex = (gNewShadowFrameIndex + 1) % NEW_SHADOW_FRAME_COUNT;
-    if (isHeavyFogEnabled())
-    {
-        f32 z = Camera_GetInverseViewMatrix()[7];
-        int v;
-        getHeavyFogRange(&hi, &lo);
-        if (z >= hi)
-            v = 0;
-        else if (z <= lo)
-            v = 0x40;
-        else
-            v = (int)(64.0f * (hi - z) / (hi - lo));
-        if ((u8)v != gNewShadowHeavyFogIntensity)
-            updateHeavyFogTexture((u8)v);
-    }
-}
-
-
-void newshadows_getReflectionScrollOffsets(f32* outScrollX, f32* outScrollY)
-{
-    *outScrollX = gNewShadowReflectionScrollX;
-    *outScrollY = gNewShadowReflectionScrollY;
-}
-
-
-/* Builds the animated water-noise assets: scatters up to 50 non-overlapping random
-   placements ([0]=lifetime 8..16 frames, [1..2]=pos, [3]=outer size, [4]=inner size),
-   renders 16 noise animation frames through evalNoisePlacements, then the caustic texture. */
-
-void findSomething(void* needle)
-{
-    int i;
-    for (i = 0; i < NEW_SHADOW_ENTRY_CAPACITY; ++i)
-    {
-        if (gNewShadowEntries[i].isActive != 0 && &gNewShadowEntries[i] == needle)
-        {
-            gNewShadowEntries[i].isActive = 0;
-            return;
+            tileCursor = data + (y & 3) * 8 + (y >> 2) * 4 * size;
+            dst = row.halfwords;
+            for (i = 0; i < (window >> 2); i++) {
+                dst[0] = fill;
+                dst++;
+            }
+            src = (u16*)tileCursor;
+            for (x = 0; x < size; x += 8) {
+                dst[0] = src[0];
+                dst[1] = src[1];
+                dst[2] = src[2];
+                dst[3] = src[3];
+                dst += 4;
+                src += 16;
+            }
+            for (i = 0; i < (window >> 2); i++) {
+                dst[0] = fill;
+                dst++;
+            }
+            boxBlurRow(row.bytes, blurred.bytes, size, window);
+            src = blurred.halfwords;
+            for (x = 0; x < size; x += 8) {
+                ((u16*)tileCursor)[0] = src[0];
+                ((u16*)tileCursor)[1] = src[1];
+                ((u16*)tileCursor)[2] = src[2];
+                ((u16*)tileCursor)[3] = src[3];
+                src += 4;
+                tileCursor += 32;
+            }
         }
-    }
-}
+        for (x = 0; x < size; x++) {
+            u16* dst;
+            u8* texturePtr;
+            u8* bufferPtr;
+            u32 yOffset;
 
-void freeNewShadowDistortionTexture(void)
-{
-    mm_free(gNewShadowDistortionTexture);
-    gNewShadowDistortionTexture = 0;
-}
-
-void createNewShadowDistortionTexture(void)
-{
-    int yhi;
-    int ylo;
-    int y, x;
-    f32 dirX, dirY;
-    f32 dist;
-    f32 s;
-    f32 t;
-    f32 normY;
-    gNewShadowDistortionTexture = textureAlloc(0x100, 0x100, 3, 0, 0, 0, 0, 1, 1);
-    for (y = 0; y < 0x100; y++)
-    {
-        x = 0;
-        yhi = (y >> 2) * 0x20;
-        ylo = (y & 3) * 2;
-        for (; x < 0x100; x++)
-        {
-            u8* rowBase;
-            u8* tileRow;
-            u8* texel;
-            rowBase = (u8*)gNewShadowDistortionTexture;
-            rowBase += ylo;
-            tileRow = rowBase + yhi;
-            tileRow += (x & 3) * 8;
-            texel = tileRow + (x >> 2) * 0x800;
-            dirY = y - 127.5f;
-            dirX = x - 127.5f;
-            dist = sqrtf(dirY * dirY + dirX * dirX);
-            normY = dirY / dist;
-            dirX /= dist;
-            if (dist <= 112.0f)
-            {
-                t = 2.0f * (100.799995f - 0.9f * dist);
-                s = t * 0.00390625f;
+            tileCursor = data + (x & 7) + (x >> 3) * 32;
+            dst = row.halfwords;
+            for (i = 0; i < (window >> 2); i++) {
+                dst[0] = fill;
+                dst++;
             }
-            else
-            {
-                s = 0.0f;
+            bufferPtr = row.bytes + (window >> 1);
+            texturePtr = tileCursor;
+            for (yOffset = 0; yOffset < size; yOffset += 4) {
+                bufferPtr[0] = texturePtr[0];
+                bufferPtr[1] = texturePtr[8];
+                bufferPtr[2] = texturePtr[16];
+                bufferPtr[3] = texturePtr[24];
+                bufferPtr += 4;
+                texturePtr += (size >> 3) * 32;
             }
-            normY *= s;
-            dirX *= s;
-            normY = lbl_803DEDC0 * normY + 128.0f;
-            dirX = lbl_803DEDC0 * dirX + 128.0f;
-            ((NewShadowVectorTexel*)(texel + sizeof(Texture)))->alpha = (u8)normY;
-            ((NewShadowVectorTexel*)(texel + sizeof(Texture)))->intensity = (u8)dirX;
-        }
-    }
-    DCFlushRange(gNewShadowDistortionTexture + 1, gNewShadowDistortionTexture->dataSize);
-}
-/* Sample the animated noise field built from gNewShadowPlacements: sums the
-   contribution of every active placement at texel (px,pz) for animation frame
-   `frame`. out2 = sparkle intensity (0..1), out1 = accumulated shift term. */
-static void evalNoisePlacements(f32 px, f32 pz, f32 frame, f32* placements, int count, f32* out1, f32* out2)
-{
-    f32* place;
-    int i;
-    f32 acc5;
-    f32 acc6;
-
-    acc5 = acc6 = 0.0f;
-    place = placements;
-    for (i = 0; i < count; i++, place += 5)
-    {
-        f32 over = 0.0f;
-        if (frame < place[0])
-        {
-            f32 mx, mz, t, s0, tmp, p2lo, sq, ratio, frac, depth;
-            t = 0.25f + (place[0] - frame) / place[0];
-            if (t > 1.0f)
-                t = 1.0f;
-            s0 = sqrtf(t);
-
-            mx = __fabsf(place[1] - px);
-            tmp = __fabsf((1.0f + place[1]) - px);
-            if (tmp < mx)
-                mx = tmp;
-            tmp = __fabsf((place[1] - 1.0f) - px);
-            if (tmp < mx)
-                mx = tmp;
-
-            mz = __fabsf(place[2] - pz);
-            if (pz > place[2])
-                over = pz - place[2];
-            tmp = __fabsf((1.0f + place[2]) - pz);
-            if (tmp < mz)
-            {
-                mz = tmp;
-                over = 0.0f;
+            dst = (u16*)(row.bytes + (size + (window >> 1)));
+            for (i = 0; i < (window >> 2); i++) {
+                dst[0] = fill;
+                dst++;
             }
-            p2lo = place[2] - 1.0f;
-            tmp = __fabsf(p2lo - pz);
-            if (tmp < mz)
-            {
-                mz = tmp;
-                if (pz > p2lo)
-                    over = pz - p2lo;
-            }
-
-            sq = sqrtf(mx * mx + mz * mz);
-
-            ratio = frame / place[0];
-            frac = sqrtf(ratio);
-            depth = place[3] - frac * (place[3] - place[4]);
-            if (sq <= depth)
-            {
-                f32 sqd = sq / depth;
-                f32 g;
-                sqd = 1.0f - sqd;
-                g = sqrtf(sqd);
-                acc5 = s0 * g + acc5;
-                over = over / depth;
-                acc6 = acc6 + over;
-                acc6 = lbl_803DED38 * (1.0f - frame * lbl_803DEDD0) + acc6;
+            boxBlurRow(row.bytes, blurred.bytes, size, window);
+            bufferPtr = blurred.bytes;
+            for (yOffset = 0; yOffset < size; yOffset += 4) {
+                tileCursor[0] = bufferPtr[0];
+                tileCursor[8] = bufferPtr[1];
+                tileCursor[16] = bufferPtr[2];
+                tileCursor[24] = bufferPtr[3];
+                bufferPtr += 4;
+                tileCursor += (size >> 3) * 32;
             }
         }
     }
-    if (acc5 > 1.0f)
-        acc5 = 1.0f;
-    if (acc6 > 1.0f)
-        acc6 = 1.0f;
-    *out1 = lbl_803DED40 * acc6 + 0.4375f;
-    *out2 = acc5;
+    DCFlushRange(data, size * size);
 }
-void newShadowsInitProceduralTextures(void)
-{
-    u8 savedHeap;
-    int placementAttempts;
+
+static inline void boxBlurRow(u8* row, u8* blurred, int size, int window) {
+    u32 sum;
+    int k;
+
+    sum = 0;
+    for (k = 0; k < window; k++) {
+        sum += row[k];
+    }
+    for (k = 0; k < size; k++) {
+        blurred[k] = sum / window;
+        sum -= row[k];
+        sum += row[window + k];
+    }
+}
+
+void updateHeavyFogTexture(int intensity) {
+    u8* cache;
+    u32 hi, mid;
+    u32 scaled;
+    u32 j;
     int row;
-    f32* placementZ;
-    f32* otherPlacement;
-    f32* placementRadius;
-    f32* placement;
-    f32* placementX;
-    u8 overlaps;
-    int otherIndex;
-    int placedCount;
-    int frame;
 
-    savedHeap = testAndSet_onlyUseHeap3(1);
-    placedCount = 0;
-    placementAttempts = 0;
-    placement = gNewShadowPlacements;
-    while (placedCount < 0x32 && placementAttempts < 10000u)
-    {
-        placement[0] = randomGetRange(8, 0x10);
-        placement[3] = 0.01f * randomGetRange(5, 10);
-        placement[4] = placement[3] * (0.01f * randomGetRange(0x14, 0x32));
-        placementAttempts = 0;
-        placementX = &placement[1];
-        placementZ = &placement[2];
-        placementRadius = &placement[4];
-        do
-        {
-            *placementX = 0.001f * randomGetRange(0, 999);
-            *placementZ = 0.001f * randomGetRange(0, 999);
-            overlaps = 0;
-            otherIndex = 0;
-            otherPlacement = gNewShadowPlacements;
-            while (otherIndex < placedCount && !overlaps)
-            {
-                f32 xDistance, zDistance, wrappedDistance;
-                xDistance = __fabsf(*placementX - otherPlacement[1]);
-                wrappedDistance = __fabsf((1.0f + *placementX) - otherPlacement[1]);
-                if (wrappedDistance < xDistance)
-                    xDistance = wrappedDistance;
-                wrappedDistance = __fabsf((*placementX - 1.0f) - otherPlacement[1]);
-                if (wrappedDistance < xDistance)
-                    xDistance = wrappedDistance;
-                zDistance = __fabsf(*placementZ - otherPlacement[2]);
-                wrappedDistance = __fabsf((1.0f + *placementZ) - otherPlacement[2]);
-                if (wrappedDistance < zDistance)
-                    zDistance = wrappedDistance;
-                wrappedDistance = __fabsf((*placementZ - 1.0f) - otherPlacement[2]);
-                if (wrappedDistance < zDistance)
-                    zDistance = wrappedDistance;
-                wrappedDistance = zDistance * zDistance;
-                zDistance = xDistance * xDistance + wrappedDistance;
-                zDistance = sqrtf(zDistance);
-                if (zDistance < *placementRadius + otherPlacement[3])
-                    overlaps = 1;
-                otherPlacement += 5;
-                otherIndex++;
-            }
-            placementAttempts++;
-        } while (overlaps && placementAttempts < 10000u);
-        placement += 5;
-        placedCount++;
-    }
-
-    {
-        u32 noisePlacementCount = placedCount;
-
-        frame = 0;
-        for (; frame < 0x10; frame++)
-        {
-            gNewShadowNoiseTexFrames[frame] = textureAlloc(0x40, 0x40, 3, 0, 0, 1, 1, 1, 1);
-            for (row = 0; row < 0x40; row++)
-            {
-                int rowPixelOffset;
-                int column, h;
-                column = 0;
-                h = (row >> 2) * 0x20;
-                rowPixelOffset = (row & 3) * 2;
-                for (; column < 0x40; column++)
-                {
-                    NewShadowVectorTexel* noiseTexel;
-                    uintptr_t texelAddress = (uintptr_t)gNewShadowNoiseTexFrames[frame] + h + rowPixelOffset;
-                    f32 shift, intensity;
-                    f32 rowCoord, columnCoord;
-                    texelAddress += (column & 3) * 8;
-                    texelAddress += (column >> 2) * 0x200;
-                    rowCoord = row * lbl_803DEDE0;
-                    columnCoord = column * lbl_803DEDE0;
-                    evalNoisePlacements(rowCoord, columnCoord, frame,
-                                gNewShadowPlacements, noisePlacementCount, &shift, &intensity);
-                    noiseTexel = (NewShadowVectorTexel*)(texelAddress + sizeof(Texture));
-                    noiseTexel->alpha = (u8)(255.0f * intensity);
-                    noiseTexel->intensity = (u8)(255.0f * shift);
-                }
-            }
-            DCFlushRange(gNewShadowNoiseTexFrames[frame] + 1, gNewShadowNoiseTexFrames[frame]->dataSize);
-        }
-
-    }
-
-    gNewShadowCausticTexture = textureAlloc(0x40, 0x40, 3, 0, 0, 1, 1, 1, 1);
-    for (row = 0; row < 0x40; row++)
-    {
-        int column;
-        int h, rowPixelOffset;
-        f32 rowPhase;
-        column = 0;
-        h = (row >> 2) * 0x20;
-        rowPixelOffset = (row & 3) * 2;
-        rowPhase = 0.0981875f * row;
-        for (; column < 0x40; column++)
-        {
-            f32 columnPhase, wave, carrier, productValue, waveValue;
-            NewShadowVectorTexel* causticTexel;
-            u8* texel = (u8*)gNewShadowCausticTexture + rowPixelOffset;
-            texel += h;
-            texel += (column & 3) * 8;
-            texel += (column >> 2) * 0x200;
-            columnPhase = 0.39275f * column;
-            wave = mathCosfHighPrecision(0.5f * mathSinfHighPrecision(columnPhase) + rowPhase);
-            carrier = mathCosfHighPrecision(columnPhase);
-            productValue = wave * carrier;
-            productValue = 127.0f * productValue + 127.0f;
-            waveValue = 127.0f * wave + 127.0f;
-            causticTexel = (NewShadowVectorTexel*)(texel + sizeof(Texture));
-            causticTexel->alpha = (u8)productValue;
-            causticTexel->intensity = (u8)waveValue;
-        }
-    }
-    DCFlushRange(gNewShadowCausticTexture + 1, gNewShadowCausticTexture->dataSize);
-
-    gNewShadowReflectionScrollX = 0.0f;
-    gNewShadowReflectionScrollY = 0.0f;
-    testAndSet_onlyUseHeap3(savedHeap);
-}
-
-
-f32 gNewShadowPlacements[0x112];
-Texture* gNewShadowCastTextures[NEW_SHADOW_MAX_CAST_TEXTURES];
-NewShadowCastSlot gNewShadowCastSlots[NEW_SHADOW_MAX_CASTERS];
-NewShadowCaster gNewShadowCasterTable[NEW_SHADOW_MAX_QUEUED_CASTERS];
-Texture* gNewShadowNoiseTexFrames[0x10];
-Texture* gNewShadowTextureTable[8][4];
-Texture* gNewShadowFrameTextures[NEW_SHADOW_FRAME_COUNT];
-
-
-static inline void fillDiskTexture(void)
-{
-    int j;
-    int i;
-    f32 cy;
-    u8* base;
-    for (i = 0; i < 0x20; i++)
-    {
-        int rowoff;
-        int lowoff;
+    cache = getCache();
+    for (row = 0; (u32)row < 0x40; row++) {
         j = 0;
-        rowoff = (i >> 3) * 0x20;
-        lowoff = i & 7;
-        cy = i - 16.0f;
-        lowoff += rowoff;
-        for (; j < 0x20; j++)
-        {
-            int off;
-            int off2;
-            f32 dx, dz, d2;
-            base = (u8*)gNewShadowDiskTexture;
-            off = lowoff + (j & 3) * 8;
-            off += (j >> 2) * 0x80;
-            off2 = off + sizeof(Texture);
-            dx = cy * lbl_803DEDD0;
-            dz = (f32)j - 16.0f;
-            dz = dz * lbl_803DEDD0;
-            dx = dx * lbl_803DEDF0;
-            dz = dz * lbl_803DEDF0;
-            d2 = dx * dx + dz * dz;
-            base[off2] = 255.0f * ((d2 > 1.0f) ? 0.0f : (1.0f - d2));
+        hi = ((u32)row >> 2) << 8;
+        mid = (row & 3) << 3;
+        scaled = (row + intensity) * 0xff;
+        for (; j < 0x40; j++) {
+            int idx;
+            u32 s;
+            s = (j & 7) + ((j >> 3) << 5);
+            s += mid;
+            idx = s + hi;
+            s = scaled;
+            if (s > 0x3fc0) {
+                s = 0x3fc0;
+            }
+            cache[idx] = (s * j) >> 12;
         }
     }
+    memcpyToCache((u8*)gNewShadowHeavyFogTexture + sizeof(Texture), cache, 0);
+    gNewShadowHeavyFogIntensity = intensity;
 }
 
-static inline void fillSmallDiskTexture(void)
-{
+void blendTextures(Texture* src1, Texture* src2, f32 blend, Texture* dst) {
+    u32 tileRow;
+    u32 rowInTile;
+    int tileOffset;
+    u32 weightA;
+    int rowDataOffset;
+    int tileColumnOffset;
+    int pixelColumnOffset;
+    int pixelOffset;
+    int texelA;
+    int texelB;
+    int pixelA;
+    int i;
+    int pixelB;
     int j;
-    int i;
-    f32 cy;
-    u8* base;
-    for (i = 0; i < 0x10; i++)
-    {
-        int rowoff;
-        int lowoff;
-        j = 0;
-        rowoff = (i >> 3) * 0x20;
-        lowoff = i & 7;
-        cy = i - 8.0f;
-        lowoff += rowoff;
-        for (; j < 0x10; j++)
-        {
-            int off;
-            int off2;
-            f32 dx, dz, d2;
-            base = (u8*)gNewShadowSmallDiskTexture;
-            off = lowoff + (j & 3) * 8;
-            off += (j >> 2) * 0x40;
-            off2 = off + sizeof(Texture);
-            dx = cy * lbl_803DED40;
-            dz = (f32)j - 8.0f;
-            dz = dz * lbl_803DED40;
-            dx = dx * lbl_803DEDF4;
-            dz = dz * lbl_803DEDF4;
-            d2 = dx * dx + dz * dz;
-            if (d2 > 1.0f)
-            {
-                d2 = 0.0f;
-            }
-            else
-            {
-                d2 = sqrtf(1.0f - d2);
-            }
-            base[off2] = 255.0f * d2;
-        }
+    int x;
+    int y;
+    u32 weightB;
+    u8 redB;
+    int redA;
+    int blue;
+    int red;
+    uintptr_t temp;
+    u32 rowWidth;
+    u8* sourcePixelA;
+    u8* sourcePixelB;
+    u8* destinationPixel;
+    u32 format;
+    u32 width;
+    u32 height;
+
+    if (src1 == NULL) {
+        return;
     }
-}
-
-static inline void fillRampTexture(void)
-{
-    int i;
-    for (i = 0; i < 0x100; i++)
-    {
-        u8* t;
-        t = (u8*)gNewShadowRampTexture + (i & 7);
-        t += (i >> 3) * 0x20;
-        t[sizeof(Texture)] = i;
-        t = (u8*)gNewShadowRampTexture + (i & 7);
-        t += (i >> 3) * 0x20;
-        t[sizeof(Texture) + 8] = i;
-        t = (u8*)gNewShadowRampTexture + (i & 7);
-        t += (i >> 3) * 0x20;
-        t[sizeof(Texture) + 0x10] = i;
-        t = (u8*)gNewShadowRampTexture + (i & 7);
-        t += (i >> 3) * 0x20;
-        t[sizeof(Texture) + 0x18] = i;
+    if (src2 == NULL) {
+        return;
     }
-}
-
-static inline void fillFalloffTexture(void)
-{
-    int j;
-    int i;
-    f32 cy;
-    u8* base;
-    for (i = 0; i < 0x80; i++)
-    {
-        int rowoff;
-        int lowoff;
-        j = 0;
-        rowoff = (i >> 3) * 0x20;
-        lowoff = i & 7;
-        cy = i - 64.0f;
-        lowoff += rowoff;
-        for (; j < 0x80; j++)
-        {
-            int off;
-            int off2;
-            u8 val;
-            f32 cx, dy, d2;
-            base = (u8*)gNewShadowFalloffTexture;
-            off = lowoff + (j & 3) * 8;
-            off += (j >> 2) * 0x200;
-            off2 = off + sizeof(Texture);
-            dy = cy * lbl_803DEDE0;
-            cx = ((f32)j - 64.0f) * lbl_803DEDE0;
-            d2 = sqrtf(dy * dy + cx * cx);
-            if (d2 < lbl_803DED38)
-            {
-                val = 0xa0;
-            }
-            else if (d2 > 1.0f)
-            {
-                val = 0;
-            }
-            else
-            {
-                val = 160.0f * (1.0f - (d2 - lbl_803DED38) / lbl_803DED38);
-            }
-            base[off2] = val;
-        }
+    if (dst == NULL) {
+        return;
     }
-}
-
-static inline void fillLightningTexture(void)
-{
-    int j;
-    int i;
-    u8* base;
-    for (i = 0; i < 0x20; i++)
-    {
-        int rowoff;
-        int lowoff;
-        f32 c0;
-        j = 0;
-        rowoff = (i >> 3) * 0x20;
-        lowoff = i & 7;
-        c0 = i - 16.0f;
-        lowoff += rowoff;
-        for (; j < 4; j++)
-        {
-            int off;
-            int off2;
-            f32 v;
-            base = (u8*)gNewShadowLightningTexture;
-            off = lowoff + (j & 3) * 8;
-            off += (j >> 2) * 0x80;
-            off2 = off + sizeof(Texture);
-            v = sqrtf(__fabsf(c0 * lbl_803DEDD0));
-            v = sqrtf(v);
-            base[off2] = 255.0f * (1.0f - v);
-        }
+    format = src1->format;
+    if (format != GX_TF_RGB565 && format != GX_TF_RGBA8) {
+        return;
     }
-}
-
-static inline void fillRingTexture(void)
-{
-    int j;
-    int i;
-    f32 cy;
-    u8* base;
-    for (i = 0; i < 0x80; i++)
-    {
-        int rowoff;
-        int lowoff;
-        f32 cy2;
-        cy = ((f32)i - 64.0f) * lbl_803DEDE0;
-        j = 0;
-        rowoff = (i >> 3) * 0x20;
-        lowoff = i & 7;
-        cy2 = cy * cy;
-        lowoff += rowoff;
-        for (; j < 0x80; j++)
-        {
-            int off;
-            int off2;
-            f32 cx, d2;
-            base = (u8*)gNewShadowRingTexture;
-            off = lowoff + (j & 3) * 8;
-            off += (j >> 2) * 0x200;
-            off2 = off + sizeof(Texture);
-            cx = ((f32)j - 64.0f) * lbl_803DEDE0;
-            d2 = sqrtf(cx * cx + cy2);
-            if (d2 < 0.25f || d2 > 0.75f)
-            {
-                d2 = 0.0f;
-            }
-            else
-            {
-                f32 t = 2.0f * (d2 - 0.25f);
-                if (t > lbl_803DED38)
-                {
-                    d2 = -(2.0f * (t - lbl_803DED38) - 1.0f);
-                }
-                else
-                {
-                    d2 = -(2.0f * (lbl_803DED38 - t) - 1.0f);
-                }
-                d2 = sqrtf(d2);
-            }
-            base[off2] = 16.0f * d2;
-        }
+    if (src2->format != format) {
+        return;
     }
-}
-
-static inline void fillInverseRampTexture(void)
-{
-    int i;
-    for (i = 0; i < 0x100; i++)
-    {
-        u8* t;
-        t = (u8*)gNewShadowInverseRampTexture + (i & 7);
-        t += (i >> 3) * 0x20;
-        t[sizeof(Texture)] = (u8)(255 - i);
-        t = (u8*)gNewShadowInverseRampTexture + (i & 7);
-        t += (i >> 3) * 0x20;
-        t[sizeof(Texture) + 8] = (u8)(255 - i);
-        t = (u8*)gNewShadowInverseRampTexture + (i & 7);
-        t += (i >> 3) * 0x20;
-        t[sizeof(Texture) + 0x10] = (u8)(255 - i);
-        t = (u8*)gNewShadowInverseRampTexture + (i & 7);
-        t += (i >> 3) * 0x20;
-        t[sizeof(Texture) + 0x18] = (u8)(255 - i);
+    if (dst->format != format) {
+        return;
     }
-}
-
-void allocLotsOfTextures(void)
-{
-    int i;
-    int j;
-    f32 rc2;
-    Texture* frameTexture;
-    f32 rc;
-    Texture** renderTargets = gNewShadowCastTextures;
-    Texture** frameTextures = gNewShadowFrameTextures;
-    f32 cy;
-    int off;
-    f32 cx;
-    f32 d2;
-    f32 v;
-    int bumpRowOff;
-
-    u8 saved = testAndSet_onlyUseHeap3(1);
-
-    for (i = 0; i < NEW_SHADOW_MAX_CAST_TEXTURES; i++)
-    {
-        int size;
-        if (i < 3)
-            size = 0x100;
-        else if (i < 5)
-            size = 0x80;
-        else
-            size = 0x40;
-        renderTargets[i] = textureAlloc(size, size, 0, 0, 0, 0, 0, 1, 1);
-        memset(renderTargets[i] + 1, 0, renderTargets[i]->dataSize);
-        DCFlushRange(renderTargets[i] + 1, renderTargets[i]->dataSize);
+    width = src1->width;
+    if (width != src2->width) {
+        return;
     }
-
-    gNewShadowReflectionTexture = textureAlloc(0x140, 0xf0, 4, 0, 0, 0, 0, 1, 1);
-    gNewShadowReflectionSmallTexture = textureAlloc(0x50, 0x3c, 4, 0, 0, 0, 0, 1, 1);
-    gNewShadowReflectionTexture2 = textureAlloc(0x140, 0xf0, 1, 0, 0, 0, 0, 1, 1);
-
-    gNewShadowDiskTexture = textureAlloc(0x20, 0x20, 1, 0, 0, 0, 0, 1, 1);
-    fillDiskTexture();
-    DCFlushRange(gNewShadowDiskTexture + 1, gNewShadowDiskTexture->dataSize);
-
-    gNewShadowSmallDiskTexture = textureAlloc(0x10, 0x10, 1, 0, 0, 0, 0, 1, 1);
-    fillSmallDiskTexture();
-    DCFlushRange(gNewShadowSmallDiskTexture + 1, gNewShadowSmallDiskTexture->dataSize);
-
-    gNewShadowBumpTexture = textureAlloc(0x40, 0x40, 5, 0, 0, 0, 0, 1, 1);
-    {
-        f32 mx = 0.0f;
-        for (i = 0; i < 0x40; i++)
-        {
-            f32 fi, fi2;
-            j = 0;
-            fi = i - 32.0f;
-            fi2 = (f32)(i + 1) - 32.0f;
-            for (; j < 0x40; j++)
-            {
-                f32 cc;
-                f32 d1, d2, cc2, d3, n1, b;
-                f64 n2, n3;
-                f32 a;
-                rc = fi * lbl_803DEDFC;
-                rc2 = fi2 * lbl_803DEDFC;
-                cc = ((f32)j - 32.0f) * lbl_803DEDFC;
-                cc = cc * cc;
-                d1 = sqrtf(rc * rc + cc);
-                d2 = sqrtf(rc2 * rc2 + cc);
-                cc2 = (f32)(j + 1) - 32.0f;
-                cc2 = cc2 * lbl_803DEDFC;
-                cc2 = cc2 * cc2;
-                rc = fi * lbl_803DEDFC;
-                d3 = sqrtf(rc * rc + cc2);
-                n1 = -mathCosfHighPrecision(18.852f * d1);
-                n2 = __fabs(mathCosfHighPrecision(18.852f * d2));
-                n3 = __fabs(mathCosfHighPrecision(18.852f * d3));
-                a = n1 - (f32)n2;
-                b = n1 - (f32)n3;
-                if (a > mx)
-                    mx = a;
-                if (b > mx)
-                    mx = b;
+    height = src1->height;
+    if (height != src2->height) {
+        return;
+    }
+    if (width != dst->width || height != dst->height) {
+        return;
+    }
+    weightA = (int)(255.0f * blend) & 0xff;
+    weightB = (0xff - weightA) & 0xff;
+    if (format == GX_TF_RGB565) {
+        for (y = 0; y < src1->height; y++) {
+            x = 0;
+            tileRow = y & 0xfffffffc;
+            rowInTile = (y & 3) * 8;
+            for (; x < (int)(rowWidth = src1->width); x++) {
+                pixelColumnOffset = (x & 3) * 2;
+                temp = (uintptr_t)((u8*)src1 + pixelColumnOffset);
+                tileColumnOffset = (x >> 2) * 0x20;
+                temp = (uintptr_t)((u8*)temp + tileColumnOffset);
+                temp = temp + rowInTile;
+                rowDataOffset = (int)rowWidth * tileRow * 2;
+                sourcePixelA = (u8*)temp + rowDataOffset;
+                pixelA = fhReadBE16(sourcePixelA + sizeof(Texture));
+                redA = (pixelA & 0xf800) >> 8;
+                redA = (u8)(redA | ((pixelA & 0xe000) >> 13));
+                temp = (uintptr_t)((u8*)src2 + pixelColumnOffset);
+                temp = (uintptr_t)((u8*)temp + tileColumnOffset);
+                temp = temp + rowInTile;
+                sourcePixelB = (u8*)temp + rowDataOffset;
+                pixelB = fhReadBE16(sourcePixelB + sizeof(Texture));
+                redB = temp = ((pixelB & 0xf800) >> 8) | ((pixelB & 0xe000) >> 13);
+                blue = ((u8)(((int)(weightA * (u8)(((pixelA & 0x1f) << 3) | ((pixelA & 0x1c) >> 2))) >> 8) +
+                             ((int)(weightB * (u8)(((pixelB & 0x1f) << 3) | ((pixelB & 0x1c) >> 2))) >> 8)) &
+                        0xf8) >>
+                       3;
+                red = ((u8)(((int)(redA * weightA) >> 8) + ((int)(redB * weightB) >> 8)) & 0xf8) << 8;
+                *(u16*)((u8*)(dst + 1) + pixelColumnOffset + tileColumnOffset + rowInTile + rowDataOffset) =
+                    fhSwap16((u16)(blue |
+                    (red | (((u8)(((int)(weightA * (u8)(((pixelA & 0x7e0) >> 3) | ((pixelA & 0x600) >> 9))) >> 8) +
+                                  ((int)(weightB * (u8)(((pixelB & 0x7e0) >> 3) | ((pixelB & 0x600) >> 9))) >> 8)) &
+                             0xfc)
+                            << 3))));
             }
         }
-        {
-            f32 inv = 1.0f / mx;
-            for (j = 0; j < 0x40; j++)
-            {
-                int lowoff;
-                f32 fj, fj2;
-                i = 0;
-                bumpRowOff = (j >> 2) * 0x20;
-                lowoff = (j & 3) * 2;
-                fj = j - 32.0f;
-                fj2 = (f32)(j + 1) - 32.0f;
-                for (; i < 0x40; i++)
-                {
-                    u8* dst = (u8*)gNewShadowBumpTexture + lowoff;
-                    f32 cc, d1, d2, cc2, d3, n1, n2, n3, a, b, rowCoord;
-                    f32 c;
-                    int bi, ci, ai;
-                    rowCoord = fj * lbl_803DEDFC;
-                    rc2 = fj2 * lbl_803DEDFC;
-                    dst += bumpRowOff;
-                    dst += (i & 3) * 8;
-                    dst += (i >> 2) * 0x200;
-                    cc = (f32)i - 32.0f;
-                    cc = cc * lbl_803DEDFC;
-                    cc = cc * cc;
-                    d1 = sqrtf(rowCoord * rowCoord + cc);
-                    d2 = sqrtf(rc2 * rc2 + cc);
-                    cc2 = (f32)(i + 1) - 32.0f;
-                    cc2 = cc2 * lbl_803DEDFC;
-                    cc2 = cc2 * cc2;
-                    rowCoord = fj * lbl_803DEDFC;
-                    d3 = sqrtf(rowCoord * rowCoord + cc2);
-                    n1 = -mathCosfHighPrecision(18.852f * d1);
-                    n2 = -mathCosfHighPrecision(18.852f * d2);
-                    n3 = -mathCosfHighPrecision(18.852f * d3);
-                    a = inv * (lbl_803DEDC0 * (n1 - n2)) + lbl_803DEDC0;
-                    b = inv * (lbl_803DEDC0 * (n1 - n3)) + lbl_803DEDC0;
-                    if (d1 < 1.0f)
-                    {
-                        d1 = sqrtf(1.0f - d1);
-                    }
-                    else
-                    {
-                        d1 = 0.0f;
-                    }
-                    c = 32.0f * d1;
-                    if (c > 15.0f)
-                        c = 15.0f;
-                    a = a * lbl_803DEDFC;
-                    b = b * lbl_803DEDD0;
-                    bi = (int)b & 0xf;
-                    ci = ((u16)(int)c & 0xf) << 4;
-                    ai = ((u16)(int)a & 7) << 12;
-                    *(u16*)(dst + sizeof(Texture)) = fhSwap16((u16)(ci | ai | bi));
-                }
+    } else {
+        u8 greenB, greenA, redB8, redA8;
+        for (j = 0; j < src1->height; j++) {
+            i = 0;
+            tileRow = (j >> 2) * 8;
+            rowInTile = (j & 3) * 8;
+            for (; i < (int)(rowWidth = src1->width); i++) {
+                pixelOffset = (i & 3) * 2;
+                temp = (uintptr_t)((u8*)src1 + pixelOffset);
+                tileOffset = (i >> 2) * 0x40;
+                temp = (uintptr_t)((u8*)temp + tileOffset);
+                temp = temp + rowInTile;
+                rowDataOffset = (int)rowWidth * tileRow * 2;
+                sourcePixelA = (u8*)temp + rowDataOffset;
+                temp = (uintptr_t)((u8*)src2 + pixelOffset);
+                temp = (uintptr_t)((u8*)temp + tileOffset);
+                temp = temp + rowInTile;
+                sourcePixelB = (u8*)temp + rowDataOffset;
+                redA8 = temp = fhReadBE16(sourcePixelA + sizeof(Texture));
+                redB8 = temp = fhReadBE16(sourcePixelB + sizeof(Texture));
+                greenA = ((texelA = fhReadBE16(sourcePixelA + sizeof(Texture) + 0x20)) & 0xff00) >> 8;
+                greenB = ((texelB = fhReadBE16(sourcePixelB + sizeof(Texture) + 0x20)) & 0xff00) >> 8;
+                destinationPixel = (u8*)(dst + 1) + pixelOffset + tileOffset + rowInTile;
+                /* Retail writes the red byte with zero alpha. */
+                *(u16*)(destinationPixel + rowDataOffset) =
+                    fhSwap16((u16)(u8)(((int)(redA8 * weightA) >> 8) + ((int)(redB8 * weightB) >> 8)));
+                *(u16*)(destinationPixel + src1->width * tileRow * 2 + 0x20) =
+                    fhSwap16((u16)(((u8)(((int)(greenA * weightA) >> 8) + ((int)(greenB * weightB) >> 8)) << 8) |
+                    (u8)(((int)(weightA * (u8)texelA) >> 8) + ((int)(weightB * (u8)texelB) >> 8))));
             }
         }
     }
-    DCFlushRange(gNewShadowBumpTexture + 1, gNewShadowBumpTexture->dataSize);
-
-    gNewShadowWhirlpoolTexture = textureLoadAsset(0x5b0);
-    gNewShadowHeatHazeTexture = textureLoadAsset(0x600);
-    gNewShadowSnowFlashTexture = textureLoadAsset(0xc18);
-
-    gNewShadowRampTexture = textureAlloc(0x100, 4, 1, 0, 0, 0, 0, 0, 0);
-    fillRampTexture();
-    DCFlushRange(gNewShadowRampTexture + 1, gNewShadowRampTexture->dataSize);
-
-    gNewShadowInverseRampTexture = textureAlloc(0x100, 4, 1, 0, 0, 0, 0, 1, 1);
-    fillInverseRampTexture();
-    DCFlushRange(gNewShadowInverseRampTexture + 1, gNewShadowInverseRampTexture->dataSize);
-
-    gNewShadowFalloffTexture = textureAlloc(0x80, 0x80, 1, 0, 0, 0, 0, 1, 1);
-    fillFalloffTexture();
-    DCFlushRange(gNewShadowFalloffTexture + 1, gNewShadowFalloffTexture->dataSize);
-
-    gNewShadowRadialTexture = textureAlloc(0x80, 0x80, 1, 0, 0, 0, 0, 1, 1);
-    for (i = 0; i < 0x80; i++)
-    {
-        int rowoff;
-        int lowoff;
-        j = 0;
-        rowoff = (i >> 3) * 0x20;
-        lowoff = i & 7;
-        cy = i - 64.0f;
-        lowoff += rowoff;
-        for (; j < 0x80; j++)
-        {
-            u8* base = (u8*)gNewShadowRadialTexture;
-            int off2;
-            f32 cyScaled = cy * lbl_803DEDE0;
-            off = lowoff + (j & 3) * 8;
-            off += (j >> 2) * 0x200;
-            off2 = off + sizeof(Texture);
-            cx = __fabsf(((f32)j - 64.0f) * lbl_803DEDE0);
-            cx = cx * cx;
-            d2 = sqrtf(__fabsf(cyScaled) * __fabsf(cyScaled) + cx);
-            v = 1.0f - d2;
-            if (v < 0.0f)
-                v = 0.0f;
-            base[off2] = 255.0f * v;
-        }
-    }
-    DCFlushRange((u8*)gNewShadowRadialTexture + sizeof(Texture), gNewShadowRadialTexture->dataSize);
-
-    gNewShadowHeavyFogTexture = textureAlloc(0x40, 0x40, 1, 0, 0, 0, 0, 1, 1);
-    DCInvalidateRange((u8*)gNewShadowHeavyFogTexture + sizeof(Texture), gNewShadowHeavyFogTexture->dataSize);
-    updateHeavyFogTexture(0);
-
-    gNewShadowLightningTexture = textureAlloc(0x20, 4, 1, 0, 0, 0, 0, 1, 1);
-    fillLightningTexture();
-    DCFlushRange((u8*)gNewShadowLightningTexture + sizeof(Texture), gNewShadowLightningTexture->dataSize);
-
-    gNewShadowRingTexture = textureAlloc(0x80, 0x80, 1, 0, 0, 1, 1, 1, 1);
-    fillRingTexture();
-    DCFlushRange((u8*)gNewShadowRingTexture + sizeof(Texture), gNewShadowRingTexture->dataSize);
-
-    gNewShadowReflectionGradientTexture = textureAlloc(4, 4, 3, 0, 0, 0, 0, 1, 1);
-    for (i = 0; i < 4; i++)
-    {
-        f32 x = i / 3.0f;
-        int hi;
-        u8* t;
-        u16 v;
-        x -= lbl_803DED38;
-        t = (u8*)gNewShadowReflectionGradientTexture + (i & 3) * 2;
-        t += (i >> 2) * 0x20;
-        hi = ((int)(255.0f * x + 128.0f) & 0xff) << 8;
-        *(u16*)(t + sizeof(Texture)) = fhSwap16((u16)(hi | ((int)lbl_803DED38 & 0xff)));
-        t = (u8*)gNewShadowReflectionGradientTexture + (i & 3) * 2;
-        t += (i >> 2) * 0x20;
-        *(u16*)(t + sizeof(Texture) + 8) = fhSwap16((u16)(hi | ((int)lbl_803DEE14 & 0xff)));
-        t = (u8*)gNewShadowReflectionGradientTexture + (i & 3) * 2;
-        t += (i >> 2) * 0x20;
-        *(u16*)(t + sizeof(Texture) + 0x10) = fhSwap16((u16)(hi | ((int)lbl_803DEE18 & 0xff)));
-        v = fhSwap16((u16)(hi | ((int)lbl_803DEE1C & 0xff)));
-        t = (u8*)gNewShadowReflectionGradientTexture + (i & 3) * 2;
-        t += (i >> 2) * 0x20;
-        *(u16*)(t + sizeof(Texture) + 0x18) = v;
-    }
-    DCFlushRange(gNewShadowReflectionGradientTexture + 1, gNewShadowReflectionGradientTexture->dataSize);
-
-    frameTexture = textureAlloc(0x80, 0x80, 1, 0, 0, 0, 0, 1, 1);
-    memset(frameTexture + 1, 0, frameTexture->dataSize);
-    frameTexture->refCount = 1;
-    DCFlushRange(frameTexture + 1, frameTexture->dataSize);
-    frameTextures[0] = frameTexture;
-    frameTexture = textureAlloc(0x80, 0x80, 1, 0, 0, 0, 0, 1, 1);
-    memset(frameTexture + 1, 0, frameTexture->dataSize);
-    frameTexture->refCount = 1;
-    DCFlushRange(frameTexture + 1, frameTexture->dataSize);
-    frameTextures[1] = frameTexture;
-    frameTexture = textureAlloc(0x80, 0x80, 1, 0, 0, 0, 0, 1, 1);
-    memset(frameTexture + 1, 0, frameTexture->dataSize);
-    frameTexture->refCount = 1;
-    DCFlushRange(frameTexture + 1, frameTexture->dataSize);
-    frameTextures[2] = frameTexture;
-    GXTexModeSync();
-
-    for (i = 0; i < NEW_SHADOW_ENTRY_COUNT; i++)
-    {
-        gNewShadowEntries[i].isActive = 0;
-        gNewShadowEntries[i].state = 1;
-    }
-    GXInvalidateTexAll();
-    testAndSet_onlyUseHeap3(saved);
-}
-
-int surfaceSfxSelectTrigger(u8 a, u8 b)
-{
-    u8* base = gSurfaceSfxTable;
-    int idx = (u8)a;
-    int t;
-    u8 v;
-    if (idx < 0 || idx >= 0x23)
-        t = 0;
-    else
-        t = base[idx + 0xb4];
-    v = t;
-    switch (b)
-    {
-    case 1:
-        v = t;
-        break;
-    case 3:
-        base += 0x14;
-        break;
-    case 4:
-        base += 0x3c;
-        break;
-    case 5:
-        base += 0x64;
-        break;
-    case 6:
-        base += 0x50;
-        break;
-    case 8:
-        base += 0x78;
-        break;
-    case 0xa:
-        base += 0x8c;
-        break;
-    case 9:
-        base += 0xa0;
-        break;
-    case 7:
-        base += 0x28;
-        break;
-    default:
-        base += 0x28;
-        break;
-    }
-    return fhReadBE16(base + v * 2);
-}
-
-void objAudioDispatchEventMask(GameObject* obj, int eventMask, u8 type, void* points, void* state, f32 unused,
-                               f32 scale)
-{
-    ObjAnimEventList events;
-    int bit;
-    memset(&events, 0, sizeof(events));
-    for (bit = 0; bit < 32; bit++)
-    {
-        if ((eventMask >> bit) & 1)
-        {
-            events.triggeredIds[events.triggerCount] = bit;
-            events.triggerCount++;
-        }
-    }
-    objAudioDispatchAnimEvents(obj, &events, type, points, state, unused, scale);
+    DCStoreRange((u8*)dst + sizeof(Texture), dst->dataSize);
 }

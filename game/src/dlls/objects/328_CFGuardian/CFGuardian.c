@@ -287,12 +287,12 @@ int cfguardian_flyAlongPath(GameObject* obj, RomCurveWalker* walker, f32 speed, 
         if (pathComplete != 0) {
             obj->userData1 = -1;
         }
-        if (trackGetNearestGroundOffset(obj, obj->anim.localPosX, obj->anim.localPosY, obj->anim.localPosZ, &groundDistance,
-                                 0) == 0) {
-            obj->anim.localPosY = obj->anim.localPosY - groundDistance;
+        if (trackGetNearestGroundOffset(obj, obj->anim.localPosX, obj->anim.localPosY, obj->anim.localPosZ,
+                                        &groundDistance, 0) == 0) {
+            obj->anim.localPosY -= groundDistance;
         }
     }
-    ObjAnim_SampleRootCurvePhase(&obj->anim, speed, outPhase);
+    ObjAnim_SampleRootCurvePhase(obj, speed, outPhase);
     if (updateHeading != 0) {
         yawDelta = (s16)(getAngle(obj->anim.localPosX - obj->anim.previousLocalPosX,
                                   obj->anim.localPosZ - obj->anim.previousLocalPosZ) +
@@ -302,9 +302,9 @@ int cfguardian_flyAlongPath(GameObject* obj, RomCurveWalker* walker, f32 speed, 
             yawDelta = yawDelta - 0xffff;
         }
         if (yawDelta < -0x8000) {
-            yawDelta = yawDelta + 0xffff;
+            yawDelta += 0xffff;
         }
-        obj->anim.rotX = obj->anim.rotX + (yawDelta >> 3);
+        obj->anim.rotX += (yawDelta >> 3);
     }
     if (obj->anim.currentMove != CFGUARDIAN_MOVE_FLY) {
         ObjAnim_SetCurrentMove(obj, CFGUARDIAN_MOVE_FLY, 0.0f, 0);
@@ -346,14 +346,14 @@ int cfguardian_steerToward(GameObject* obj, MoveLibTarget* target, f32 speed, f3
         yawDelta = yawDelta - 0xffff;
     }
     if (yawDelta < -0x8000) {
-        yawDelta = yawDelta + 0xffff;
+        yawDelta += 0xffff;
     }
     obj->anim.rotX = (f32)obj->anim.rotX + ((0.5f + yawDelta) * (speed * timeDelta)) / dist;
     objMove(obj, obj->anim.velocityX, obj->anim.velocityY, obj->anim.velocityZ);
     if (obj->anim.currentMove != CFGUARDIAN_MOVE_FLY) {
         ObjAnim_SetCurrentMove(obj, CFGUARDIAN_MOVE_FLY, 0.0f, 0);
     }
-    ObjAnim_SampleRootCurvePhase(&obj->anim, speed, outPhase);
+    ObjAnim_SampleRootCurvePhase(obj, speed, outPhase);
     return 0;
 }
 
@@ -445,7 +445,7 @@ int cfguardian_updateMain(GameObject* obj) {
         }
         break;
     case CFGUARDIAN_STATE_RELEASE_SEQUENCE: /* play the release sequence once */
-        (*gObjectTriggerInterface)->runSequence(2, (void*)obj, -1);
+        (*gObjectTriggerInterface)->runSequence(2, obj, -1);
         mainSetBits(GAMEBIT_ITEM_CFPowerKey_Got, 1);
         state->questState = CFGUARDIAN_STATE_FLY_ESCAPE;
         break;
@@ -473,7 +473,7 @@ int cfguardian_updateMain(GameObject* obj) {
                 }
                 obj->anim.localPosY = obj->anim.velocityY * timeDelta + obj->anim.localPosY;
                 trackGetNearestGroundOffset(obj, obj->anim.localPosX, obj->anim.localPosY, obj->anim.localPosZ,
-                                     &groundDistance, 0);
+                                            &groundDistance, 0);
                 obj->anim.rotX = (s16)((0xc0 << (obj->anim.rotX + 8)) >> 1);
                 ((ObjHitsPriorityState*)obj->anim.hitReactState)->flags &= ~OBJHITS_PRIORITY_STATE_IMMOVABLE;
                 if (groundDistance <= 1.0f) {
@@ -483,8 +483,7 @@ int cfguardian_updateMain(GameObject* obj) {
                     obj->userData1 = 0;
                     ObjAnim_SetCurrentMove(obj, 0, 0.0f, 0);
                     {
-                        RomCurveDef* homePoint =
-                            (RomCurveDef*)cfguardian_findRomCurvePointNearObject(obj, 0, 0, 2);
+                        RomCurveDef* homePoint = (RomCurveDef*)cfguardian_findRomCurvePointNearObject(obj, 0, 0, 2);
                         f32 homeDistY;
                         state->home.x = homePoint->x;
                         state->home.y = homePoint->y;
@@ -507,12 +506,12 @@ int cfguardian_updateMain(GameObject* obj) {
                 rotationDelta = (400.0f * obj->anim.velocityY >= 0.0f) ? 400.0f * obj->anim.velocityY
                                                                        : -(400.0f * obj->anim.velocityY);
                 rotation = (f32)obj->anim.rotX;
-                rotation = rotation + rotationDelta;
+                rotation += rotationDelta;
                 obj->anim.rotX = rotation;
                 state->moveSpeed = 0.04f;
                 if (mainGetBit(GAMEBIT_CFGUARDIAN_LANDED) != 0) {
                     ObjAnim_SetCurrentMove(obj, 0, 0.0f, 0);
-                    ObjAnim_SetCurrentEventStepFrames((ObjAnimComponent*)obj, 0x32);
+                    ObjAnim_SetCurrentEventStepFrames(obj, 0x32);
                     obj->anim.velocityY = 0.0f;
                     objFreeObjectType(obj, CFGUARDIAN_AIRBORNE_OBJECT_GROUP);
                     {
@@ -547,9 +546,9 @@ int cfguardian_updateMain(GameObject* obj) {
                     deltaZ = obj->anim.localPosZ - obj->anim.previousLocalPosZ;
                     scratch.velocityDelta[2] = deltaZ;
                     velocityScale = 0.95f * oneOverTimeDelta;
-                    deltaX = deltaX * velocityScale;
+                    deltaX *= velocityScale;
                     scratch.velocityDelta[0] = deltaX;
-                    deltaY = deltaY * velocityScale;
+                    deltaY *= velocityScale;
                     scratch.velocityDelta[1] = deltaY;
                     scaledDeltaZ = deltaZ * velocityScale;
                     scratch.velocityDelta[2] = scaledDeltaZ;
@@ -575,7 +574,7 @@ int cfguardian_updateMain(GameObject* obj) {
         state->stateFlags |= CFGUARDIAN_STATE_PATH_FLYING;
         if (cfguardian_flyAlongPath(obj, &state->path, 0.3f, 1, &state->moveSpeed) != 0) {
             state->questState = CFGUARDIAN_STATE_TALK_1;
-            ObjAnim_SetCurrentEventStepFrames((ObjAnimComponent*)obj, 0x32);
+            ObjAnim_SetCurrentEventStepFrames(obj, 0x32);
         }
         break;
     case CFGUARDIAN_STATE_TALK_1: /* talk spot: greet and head-track the player; 0x43 advances */
@@ -676,7 +675,7 @@ int cfguardian_updateMain(GameObject* obj) {
         }
         if (mainGetBit(GAMEBIT_TargetRelated04B7) != 0) {
             (*gCameraInterface)->setTarget(obj);
-            (*gObjectTriggerInterface)->runSequence(0xb, (void*)obj, -1);
+            (*gObjectTriggerInterface)->runSequence(0xb, obj, -1);
             mainSetBits(GAMEBIT_TargetRelated04B7, 0);
         }
         if (mainGetBit(GAMEBIT_SpellStoneRelated049A) != 0) {
@@ -689,7 +688,7 @@ int cfguardian_updateMain(GameObject* obj) {
         }
         if (mainGetBit(GAMEBIT_TargetRelated04B7) != 0) {
             (*gCameraInterface)->setTarget(obj);
-            (*gObjectTriggerInterface)->runSequence(0xa, (void*)obj, -1);
+            (*gObjectTriggerInterface)->runSequence(0xa, obj, -1);
             mainSetBits(GAMEBIT_TargetRelated04B7, 0);
         }
         if (mainGetBit(GAMEBIT_CFGUARDIAN_PARKED) != 0) {
@@ -726,7 +725,7 @@ int cfguardian_updateMain(GameObject* obj) {
             state->chatterPick += 1;
             if (pick != -1) {
                 state->chatterState = CFGUARDIAN_CHATTER_PLAYING;
-                (*gObjectTriggerInterface)->runSequence(pick, (void*)obj, -1);
+                (*gObjectTriggerInterface)->runSequence(pick, obj, -1);
             }
         }
     }
@@ -734,7 +733,7 @@ int cfguardian_updateMain(GameObject* obj) {
         int* sequenceChoices = cfguardianLookupSequences(state->questState);
         if (sequenceChoices[0] != -1) {
             state->chatterState = CFGUARDIAN_CHATTER_PLAYING;
-            (*gObjectTriggerInterface)->runSequence(sequenceChoices[0], (void*)obj, -1);
+            (*gObjectTriggerInterface)->runSequence(sequenceChoices[0], obj, -1);
             mainSetBits(GAMEBIT_ITEM_WaterSpellStone1_902, 0);
         }
     }
@@ -743,11 +742,11 @@ int cfguardian_updateMain(GameObject* obj) {
         if (idleMove != -1 && (state->stateFlags & CFGUARDIAN_STATE_MOVE_LATCHED) == 0 &&
             obj->anim.currentMove != idleMove) {
             ObjAnim_SetCurrentMove(obj, idleMove, 0.0f, 0);
-            ObjAnim_SetCurrentEventStepFrames((ObjAnimComponent*)obj, 0x50);
+            ObjAnim_SetCurrentEventStepFrames(obj, 0x50);
         }
     }
-    if (ObjAnim_AdvanceCurrentMove(obj, state->moveSpeed, framesThisStep,
-                                   (ObjAnimEventList*)scratch.eventBuffer) != 0 &&
+    if (ObjAnim_AdvanceCurrentMove(obj, state->moveSpeed, framesThisStep, (ObjAnimEventList*)scratch.eventBuffer) !=
+            0 &&
         (state->stateFlags & CFGUARDIAN_STATE_MOVE_LATCHED) != 0 && obj->anim.currentMove != CFGUARDIAN_MOVE_FLY &&
         obj->anim.currentMove != CFGUARDIAN_MOVE_LANDING) {
         state->stateFlags &= ~CFGUARDIAN_STATE_MOVE_LATCHED;
@@ -858,7 +857,7 @@ void cfguardian_init(GameObject* obj, CfGuardianPlacement* placement) {
     state->moveSpeed = 0.0f;
     state->unknownA90 = 6;
     state->stateFlags = 0;
-    state->moveLib.modeBits = state->moveLib.modeBits | 0x28;
+    state->moveLib.modeBits |= 0x28;
     state->chatterState = CFGUARDIAN_CHATTER_READY;
     state->chatterAlt = 0;
     state->chatterPick = 0;
@@ -876,7 +875,7 @@ void cfguardian_init(GameObject* obj, CfGuardianPlacement* placement) {
     dll_2E_initState(obj, &state->moveLib, -0x2000, 0x2800, 4);
     dll_2E_setReattackDelay(&state->moveLib, 0x12c, 0x64);
     dll_2E_setMoveTables(&state->moveLib, &hitboxTemplateB, &hitboxTemplateA, 4);
-    state->moveLib.modeBits = state->moveLib.modeBits | 0x2;
+    state->moveLib.modeBits |= MOVELIB_STOP_WHEN_ALIGNED;
 }
 
 void cfguardian_release(void) {

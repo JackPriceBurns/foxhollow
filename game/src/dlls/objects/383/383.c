@@ -41,9 +41,9 @@ int moonSeedBush_processAnimEvents(GameObject* obj, int unusedArg2, ObjSeqState*
             }
             break;
         case MOON_SEED_BUSH_ANIM_EVENT_PARTICLES:
-            (*gPartfxInterface)->spawnObject((void*)obj, MOON_SEED_BUSH_PRIMARY_PARTICLE_ID, NULL, 2, -1, NULL);
+            (*gPartfxInterface)->spawnEffect(obj, MOON_SEED_BUSH_PRIMARY_PARTICLE_ID, NULL, 2, -1, NULL);
             for (particleIndex = 0; particleIndex < MOON_SEED_BUSH_SECONDARY_PARTICLE_COUNT; particleIndex++) {
-                (*gPartfxInterface)->spawnObject((void*)obj, MOON_SEED_BUSH_SECONDARY_PARTICLE_ID, NULL, 2, -1, NULL);
+                (*gPartfxInterface)->spawnEffect(obj, MOON_SEED_BUSH_SECONDARY_PARTICLE_ID, NULL, 2, -1, NULL);
             }
             break;
         }
@@ -84,7 +84,7 @@ void moonSeedBush_update(GameObject* obj) {
     }
     if (ObjAnim_ReadPlacementS16(&obj->anim, &(placement->preemptTriggerId)) != 0 && state->seedState != MOON_SEED_BUSH_STATE_UNPLANTED) {
         sequenceFlags = placement->sequenceFlags;
-        (*gObjectTriggerInterface)->preempt((uintptr_t)obj, ObjAnim_ReadPlacementS16(&obj->anim, &(placement->preemptTriggerId)));
+        (*gObjectTriggerInterface)->preempt(obj, ObjAnim_ReadPlacementS16(&obj->anim, &(placement->preemptTriggerId)));
     } else {
         sequenceFlags = -1;
     }
@@ -93,7 +93,7 @@ void moonSeedBush_update(GameObject* obj) {
         s32 sequenceIndex = (s8)sequence;
 
         if (sequenceIndex != -1) {
-            (*gObjectTriggerInterface)->runSequence(sequenceIndex, (void*)obj, sequenceFlags);
+            (*gObjectTriggerInterface)->runSequence(sequenceIndex, obj, sequenceFlags);
         }
     }
 
@@ -111,7 +111,7 @@ void moonSeedBush_init(GameObject* obj, const MoonSeedBushPlacement* placement) 
     if (!obj->anim.rootMotionScale) {
         obj->anim.rootMotionScale = 1.0f;
     }
-    obj->anim.rootMotionScale = obj->anim.rootMotionScale * obj->anim.modelInstance->rootMotionScaleBase;
+    obj->anim.rootMotionScale *= obj->anim.modelInstance->rootMotionScaleBase;
     if (ObjAnim_ReadPlacementS16(&obj->anim, &(placement->plantedGameBit)) != -1) {
         state->seedState = mainGetBit(ObjAnim_ReadPlacementS16(&obj->anim, &(placement->plantedGameBit)));
     } else {

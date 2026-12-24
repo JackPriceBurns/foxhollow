@@ -14,7 +14,7 @@
 #include "main/dll/baddie_control_interface.h"
 #include "main/dll/boneparticleeffect_interface.h"
 #include "main/dll/dll_0004_dummy04.h"
-#include "main/dll/dll_00C4_tricky.h"
+#include "dlls/objects/196_Tricky.h"
 #include "main/dll/dll_005A_staffcollision.h"
 #include "main/dll/player.h"
 #include "main/fileio.h"
@@ -181,7 +181,7 @@ int lbl_80325960[16] = {
 
 int DIMbossAnim_updateBossHitReaction(GameObject* obj, BaddieState* state) {
     Dim2BossMoveChoices* moveTable;
-    s16 targetParam;
+    u16 targetParam;
     u16 targetDistance;
     u16 targetAnim[2];
 
@@ -267,8 +267,7 @@ int DIMbossAnim_updatePlayerHitReaction(GameObject* obj, BaddieState* runtime) {
     state = obj->extra;
     if (runtime->moveDone != 0 || runtime->moveJustStartedB != 0) {
         (*gBaddieControlInterface)
-            ->getTargetGeometry(obj, (GameObject*)runtime->targetObj, 0x10, &dirSector, &unused,
-                                &distance);
+            ->getTargetGeometry(obj, (GameObject*)runtime->targetObj, 0x10, &dirSector, &unused, &distance);
         runtime->moveDone = 0;
         if (distance < 90) {
             if (distance > 30 && ((u16)(dirSector - 3) <= 1 || dirSector == 11 || dirSector == 12)) {
@@ -278,13 +277,10 @@ int DIMbossAnim_updatePlayerHitReaction(GameObject* obj, BaddieState* runtime) {
             }
         } else if (dirSector == 0 || dirSector == 15) {
             runtime->moveDone = 0;
-            if (distance > 240 &&
-                ((*gBaddieControlInterface)->getClearDirectionMask(obj, runtime, 100.0f) & 1)) {
-                (*gPlayerInterface)
-                    ->setState(obj, runtime, gDim2LiftFarMoveChoices.surprised[randomGetRange(0, 5)]);
+            if (distance > 240 && ((*gBaddieControlInterface)->getClearDirectionMask(obj, runtime, 100.0f) & 1)) {
+                (*gPlayerInterface)->setState(obj, runtime, gDim2LiftFarMoveChoices.surprised[randomGetRange(0, 5)]);
             } else if (state->flags400 & 4) {
-                (*gPlayerInterface)
-                    ->setState(obj, runtime, gDim2LiftFarFlankMoveChoices[randomGetRange(0, 1)]);
+                (*gPlayerInterface)->setState(obj, runtime, gDim2LiftFarFlankMoveChoices[randomGetRange(0, 1)]);
             } else {
                 (*gPlayerInterface)->setState(obj, runtime, 3);
             }
@@ -313,8 +309,8 @@ int DIMbossAnim_finishDefeat(GameObject* obj, BaddieState* p2) {
         p2->physicsActive = 0;
         p2->hasTarget = 0;
         ObjHits_DisableObject(obj);
-        obj->anim.resetHitboxFlags = obj->anim.resetHitboxFlags | INTERACT_FLAG_DISABLED;
-        obj->anim.resetHitboxFlags = obj->anim.resetHitboxFlags & ~0x80;
+        obj->anim.resetHitboxFlags |= INTERACT_FLAG_DISABLED;
+        obj->anim.resetHitboxFlags &= ~0x80;
         ObjMsg_SendToObject(Obj_GetPlayerObject(), 0xE0000, obj, 0);
         mainSetBits(state->gameBitB, 0);
         mainSetBits(state->gameBitA, 1);
@@ -361,7 +357,7 @@ int DIMbossHitDetect_tonsilSlam(GameObject* obj, BaddieState* runtime) {
         gDIMbossSequenceFlags &= ~DIMBOSS_SEQUENCE_FLAG_0020;
     }
     if (runtime->moveJustStartedA != 0) {
-        gDIMbossSequenceFlags |= (u64)DIMBOSS_SEQUENCE_FLAGS_TONSIL_IMPACT;
+        gDIMbossSequenceFlags |= DIMBOSS_SEQUENCE_FLAGS_TONSIL_IMPACT;
         CameraShake_Enable();
         CameraShake_StartDampened(2.5f, 5.0f, 2.0f);
         doRumble(12.0f);
@@ -424,7 +420,7 @@ int DIMbossHitDetect_liftImpact(GameObject* obj, BaddieState* state) {
         CameraShake_Enable();
         CameraShake_StartDampened(5.0f, 10.0f, 4.0f);
         doRumble(20.0f);
-        mainSetBits(619, 1);
+        mainSetBits(GAMEBIT_DIM_BossFootstepShake, 1);
     }
     return 0;
 }
@@ -513,7 +509,7 @@ int DIMbossHitDetect_blueWhiteCapture(GameObject* obj, BaddieState* runtime, f32
     }
     progress = obj->anim.currentMoveProgress;
     if (progress > 0.55f) {
-        gDIMbossSequenceFlags &= ~(u64)DIMBOSS_SEQUENCE_FLAG_0040;
+        gDIMbossSequenceFlags &= ~DIMBOSS_SEQUENCE_FLAG_0040;
     } else if (progress > 0.25f) {
         gDIMbossSequenceFlags |= DIMBOSS_SEQUENCE_FLAG_0040;
     }
@@ -541,12 +537,12 @@ int DIMbossHitDetect_blueWhiteEventCapture(GameObject* obj, BaddieState* runtime
     }
     progress = obj->anim.currentMoveProgress;
     if (progress > 0.55f) {
-        gDIMbossSequenceFlags &= ~(u64)DIMBOSS_SEQUENCE_FLAG_0040;
+        gDIMbossSequenceFlags &= ~DIMBOSS_SEQUENCE_FLAG_0040;
     } else if (progress > 0.35f) {
         gDIMbossSequenceFlags |= DIMBOSS_SEQUENCE_FLAG_0040;
     }
     if (runtime->eventFlags & BADDIE_EVENT_LANDING) {
-        gDIMbossSequenceFlags |= (u64)DIMBOSS_SEQUENCE_FLAG_CAPTURE_BLUE_WHITE_VELOCITY;
+        gDIMbossSequenceFlags |= DIMBOSS_SEQUENCE_FLAG_CAPTURE_BLUE_WHITE_VELOCITY;
         runtime->eventFlags &= ~BADDIE_EVENT_LANDING;
     }
     (*gPlayerInterface)->playSoundOnEvent0F(obj, runtime, 0, 3, lbl_80325AA0);
@@ -592,11 +588,9 @@ int DIMbossHitDetect_trackTargetMove(GameObject* obj, BaddieState* runtime, f32 
     u16 unused;
     u16 distance;
     runtime->animSpeedA = 0.0f;
-    if (runtime->moveDone != 0 || runtime->moveJustStartedA != 0 ||
-        obj->anim.currentMove == 1) {
+    if (runtime->moveDone != 0 || runtime->moveJustStartedA != 0 || obj->anim.currentMove == 1) {
         (*gBaddieControlInterface)
-            ->getTargetGeometry(obj, (GameObject*)runtime->targetObj, 0x10, &dirSector, &unused,
-                                &distance);
+            ->getTargetGeometry(obj, (GameObject*)runtime->targetObj, 0x10, &dirSector, &unused, &distance);
         ObjAnim_SetCurrentMove(obj, lbl_80325960[dirSector], 0.0f, 0);
         runtime->moveSpeed = gDim2LiftMoveSpeedByDir[dirSector];
         runtime->moveDone = 0;
@@ -605,12 +599,12 @@ int DIMbossHitDetect_trackTargetMove(GameObject* obj, BaddieState* runtime, f32 
     return 0;
 }
 
-int DIMbossHitDetect_applyForwardMove(int* obj, u8* state, f32 weight) {
-    if (((BaddieState*)state)->moveJustStartedA != 0) {
+int DIMbossHitDetect_applyForwardMove(GameObject* obj, BaddieState* state, f32 weight) {
+    if (state->moveJustStartedA != 0) {
         ObjAnim_SetCurrentMove(obj, 2, 0.0f, 0);
-        ((BaddieState*)state)->moveDone = 0;
+        state->moveDone = 0;
     }
-    ((BaddieState*)state)->moveSpeed = 0.021f;
+    state->moveSpeed = 0.021f;
     (*gPlayerInterface)->updateAnimRootMotion(obj, state, weight, 1);
     (*gPlayerInterface)->rotateTowardTarget(obj, state, weight, 4);
     return 0;
@@ -631,10 +625,10 @@ int DIMbossHitDetect_resetIdleMove(GameObject* obj, u8* state) {
     return 0;
 }
 
-void DIMboss_spawnBlueWhiteEffect(DIMbossEffectMarker* source, f32* velocity) {
+void DIMboss_spawnBlueWhiteEffect(PartFxSpawnParams* source, f32* velocity) {
     GameObject* spawnedObj;
     DimBossBlueWhiteEffectPlacement* setup;
-    if ((u8)Obj_IsLoadingLocked() != 0) {
+    if ((u8)Obj_CanSetupObject() != 0) {
         setup = (DimBossBlueWhiteEffectPlacement*)Obj_AllocObjectSetup(36, DIM2LIFT_CHILD_OBJ_BLUE_WHITE_EFFECT);
         setup->base.posX = source->x;
         setup->base.posY = source->y;
@@ -708,7 +702,12 @@ typedef struct DimBossMeltEntry {
 
 extern DimBossMeltEntry gDIMbossMeltEntries[];
 
-void DIMboss_updateSequenceEffects(GameObject* obj, GroundBaddieState* runtime) {
+static inline ObjModel* DIMboss_GetActiveModel(GameObject* obj) {
+    ObjAnimComponent* objAnim = (ObjAnimComponent*)obj;
+    return (ObjModel*)objAnim->banks[objAnim->bankIndex];
+}
+
+void DIMboss_updateSequenceEffects(GameObject* obj, DIMbossRuntime* runtime) {
     DIMbossTopState* topState;
     s16 brightness;
     int i;
@@ -719,9 +718,9 @@ void DIMboss_updateSequenceEffects(GameObject* obj, GroundBaddieState* runtime) 
     u8 colG;
     u8 colR;
 
-    topState = runtime->control;
+    topState = runtime->groundBaddie.control;
     if (topState->effect != NULL) {
-        if (runtime->targetState == DIMBOSS_PHASE_LAUNCH_LIFT) {
+        if (runtime->groundBaddie.targetState == DIMBOSS_PHASE_LAUNCH_LIFT) {
             modelLightStruct_setPosition((ModelLightStruct*)topState->effect, topState->liftGlowSource.x,
                                          topState->liftGlowSource.y, topState->liftGlowSource.z);
         } else {
@@ -746,43 +745,39 @@ void DIMboss_updateSequenceEffects(GameObject* obj, GroundBaddieState* runtime) 
         }
     }
     if (gDIMbossSequenceFlags & DIMBOSS_SEQUENCE_FLAG_ICICLE_DUST_POINT_7) {
-        ObjPath_GetPointWorldPosition(obj, 7, &gDIMbossDustFxSource.posX,
-                                      &gDIMbossDustFxSource.posY, &gDIMbossDustFxSource.posZ, 0);
+        ObjPath_GetPointWorldPosition(obj, 7, &gDIMbossDustFxSource.posX, &gDIMbossDustFxSource.posY,
+                                      &gDIMbossDustFxSource.posZ, 0);
         i = 0;
         do {
-            (*gPartfxInterface)
-                ->spawnObject(obj, DIMBOSS_PARTFX_DUST, &gDIMbossDustFxSource, 0x200001, -1, NULL);
-            i += 1;
+            (*gPartfxInterface)->spawnEffect(obj, DIMBOSS_PARTFX_DUST, &gDIMbossDustFxSource, 0x200001, -1, NULL);
+            i++;
         } while (i < 0xf);
     }
     if (gDIMbossSequenceFlags & DIMBOSS_SEQUENCE_FLAG_ICICLE_DUST_POINT_8) {
-        ObjPath_GetPointWorldPosition(obj, 8, &gDIMbossDustFxSource.posX,
-                                      &gDIMbossDustFxSource.posY, &gDIMbossDustFxSource.posZ, 0);
+        ObjPath_GetPointWorldPosition(obj, 8, &gDIMbossDustFxSource.posX, &gDIMbossDustFxSource.posY,
+                                      &gDIMbossDustFxSource.posZ, 0);
         i = 0;
         do {
-            (*gPartfxInterface)
-                ->spawnObject(obj, DIMBOSS_PARTFX_DUST, &gDIMbossDustFxSource, 0x200001, -1, NULL);
-            i += 1;
+            (*gPartfxInterface)->spawnEffect(obj, DIMBOSS_PARTFX_DUST, &gDIMbossDustFxSource, 0x200001, -1, NULL);
+            i++;
         } while (i < 0xf);
     }
     if (gDIMbossSequenceFlags & DIMBOSS_SEQUENCE_FLAG_ICICLE_DUST_POINT_9) {
-        ObjPath_GetPointWorldPosition(obj, 9, &gDIMbossDustFxSource.posX,
-                                      &gDIMbossDustFxSource.posY, &gDIMbossDustFxSource.posZ, 0);
+        ObjPath_GetPointWorldPosition(obj, 9, &gDIMbossDustFxSource.posX, &gDIMbossDustFxSource.posY,
+                                      &gDIMbossDustFxSource.posZ, 0);
         i = 0;
         do {
-            (*gPartfxInterface)
-                ->spawnObject(obj, DIMBOSS_PARTFX_DUST, &gDIMbossDustFxSource, 0x200001, -1, NULL);
-            i += 1;
+            (*gPartfxInterface)->spawnEffect(obj, DIMBOSS_PARTFX_DUST, &gDIMbossDustFxSource, 0x200001, -1, NULL);
+            i++;
         } while (i < 0xf);
     }
     if (gDIMbossSequenceFlags & DIMBOSS_SEQUENCE_FLAG_ICICLE_DUST_POINT_10) {
-        ObjPath_GetPointWorldPosition(obj, 10, &gDIMbossDustFxSource.posX,
-                                      &gDIMbossDustFxSource.posY, &gDIMbossDustFxSource.posZ, 0);
+        ObjPath_GetPointWorldPosition(obj, 10, &gDIMbossDustFxSource.posX, &gDIMbossDustFxSource.posY,
+                                      &gDIMbossDustFxSource.posZ, 0);
         i = 0;
         do {
-            (*gPartfxInterface)
-                ->spawnObject(obj, DIMBOSS_PARTFX_DUST, &gDIMbossDustFxSource, 0x200001, -1, NULL);
-            i += 1;
+            (*gPartfxInterface)->spawnEffect(obj, DIMBOSS_PARTFX_DUST, &gDIMbossDustFxSource, 0x200001, -1, NULL);
+            i++;
         } while (i < 0xf);
     }
     if (gDIMbossSequenceFlags & DIMBOSS_SEQUENCE_FLAG_BREATH_BURST) {
@@ -800,11 +795,10 @@ void DIMboss_updateSequenceEffects(GameObject* obj, GroundBaddieState* runtime) 
             gDIMbossAnimScratchBase[1] = gDIMbossDustFxSource.posY / (gDIMbossDustFxSource.posZ / 2.0f);
             gDIMbossAnimScratchBase[2] = 2.0f;
             PSMTXMultVec((MtxPtr)m, (Vec*)gDIMbossAnimScratchBase, (Vec*)gDIMbossAnimScratchBase);
-            ObjPath_GetPointWorldPosition(obj, 0xb, &gDIMbossDustFxSource.posX,
-                                          &gDIMbossDustFxSource.posY, &gDIMbossDustFxSource.posZ, 1);
-            (*gPartfxInterface)
-                ->spawnObject(obj, 0x4b8, &gDIMbossDustFxSource, 0x200001, -1, gDIMbossAnimScratchBase);
-            i += 1;
+            ObjPath_GetPointWorldPosition(obj, 0xb, &gDIMbossDustFxSource.posX, &gDIMbossDustFxSource.posY,
+                                          &gDIMbossDustFxSource.posZ, 1);
+            (*gPartfxInterface)->spawnEffect(obj, 0x4b8, &gDIMbossDustFxSource, 0x200001, -1, gDIMbossAnimScratchBase);
+            i++;
         } while (i < 5);
     }
     topState->breathBurstSource.x = 0.0f;
@@ -814,12 +808,12 @@ void DIMboss_updateSequenceEffects(GameObject* obj, GroundBaddieState* runtime) 
     topState->breathBurstSource.rotZ = 0;
     topState->breathBurstSource.rotY = 0;
     topState->breathBurstSource.rotX = 0;
-    ObjPath_GetPointWorldPosition(obj, 0xd, &topState->breathBurstSource.x,
-                                  &topState->breathBurstSource.y, &topState->breathBurstSource.z, 1);
-    ObjPath_GetPointWorldPosition(obj, 0xd, &topState->blueWhiteEffectSource.x,
-                                  &topState->blueWhiteEffectSource.y, &topState->blueWhiteEffectSource.z, 0);
-    ObjPath_GetPointWorldPosition(obj, 0xb, &topState->tonsilDustSource.x,
-                                  &topState->tonsilDustSource.y, &topState->tonsilDustSource.z, 0);
+    ObjPath_GetPointWorldPosition(obj, 0xd, &topState->breathBurstSource.x, &topState->breathBurstSource.y,
+                                  &topState->breathBurstSource.z, 1);
+    ObjPath_GetPointWorldPosition(obj, 0xd, &topState->blueWhiteEffectSource.x, &topState->blueWhiteEffectSource.y,
+                                  &topState->blueWhiteEffectSource.z, 0);
+    ObjPath_GetPointWorldPosition(obj, 0xb, &topState->tonsilDustSource.x, &topState->tonsilDustSource.y,
+                                  &topState->tonsilDustSource.z, 0);
     topState->liftGlowSource.x = 0.0f;
     topState->liftGlowSource.y = -6.0f;
     topState->liftGlowSource.z = 5.0f;
@@ -846,13 +840,13 @@ void DIMboss_updateSequenceEffects(GameObject* obj, GroundBaddieState* runtime) 
 #define DIM2ICICLE_ENVFX_B 0xdc
 
 extern int gDIMbossSequenceSfx[];
-void DIMboss_updateWarpAndEffects(GameObject* obj, GroundBaddieState* runtime) {
+void DIMboss_updateWarpAndEffects(GameObject* obj, DIMbossRuntime* runtime) {
     DIMbossTopState* topState;
     int counter;
     int i;
     f32 vec[3];
 
-    topState = runtime->control;
+    topState = runtime->groundBaddie.control;
     counter = topState->defeatTimer;
     if (counter != 0) {
         topState->defeatTimer = counter - 1;
@@ -871,26 +865,26 @@ void DIMboss_updateWarpAndEffects(GameObject* obj, GroundBaddieState* runtime) {
         skySetBaseColor(7, 0xa0, 0xa0, 0xff, 0x7f, 0x28);
         topState->steamFlags.sfxPending = 0;
     }
-    if (runtime->baddie.eventFlags & DIMBOSS_SEQUENCE_FLAG_0004) {
-        runtime->baddie.eventFlags &= ~DIMBOSS_SEQUENCE_FLAG_0004;
+    if (runtime->groundBaddie.baddie.eventFlags & DIMBOSS_SEQUENCE_FLAG_0004) {
+        runtime->groundBaddie.baddie.eventFlags &= ~DIMBOSS_SEQUENCE_FLAG_0004;
         Sfx_PlayFromObject(obj, gDIMbossSequenceSfx[0]);
         gDIMbossSequenceFlags |= DIMBOSS_SEQUENCE_FLAG_0004 | DIMBOSS_SEQUENCE_FLAG_ICICLE_DUST_POINT_7;
         doRumble(4.0f);
     }
-    if (runtime->baddie.eventFlags & DIMBOSS_SEQUENCE_FLAG_0002) {
-        runtime->baddie.eventFlags &= ~DIMBOSS_SEQUENCE_FLAG_0002;
+    if (runtime->groundBaddie.baddie.eventFlags & DIMBOSS_SEQUENCE_FLAG_0002) {
+        runtime->groundBaddie.baddie.eventFlags &= ~DIMBOSS_SEQUENCE_FLAG_0002;
         Sfx_PlayFromObject(obj, gDIMbossSequenceSfx[1]);
         gDIMbossSequenceFlags |= DIMBOSS_SEQUENCE_FLAG_0004 | DIMBOSS_SEQUENCE_FLAG_ICICLE_DUST_POINT_8;
         doRumble(4.0f);
     }
-    if (runtime->baddie.eventFlags & DIMBOSS_SEQUENCE_FLAG_BREATH_BURST) {
-        runtime->baddie.eventFlags &= ~DIMBOSS_SEQUENCE_FLAG_BREATH_BURST;
+    if (runtime->groundBaddie.baddie.eventFlags & DIMBOSS_SEQUENCE_FLAG_BREATH_BURST) {
+        runtime->groundBaddie.baddie.eventFlags &= ~DIMBOSS_SEQUENCE_FLAG_BREATH_BURST;
         Sfx_PlayFromObject(obj, gDIMbossSequenceSfx[2]);
         gDIMbossSequenceFlags |= DIMBOSS_SEQUENCE_FLAG_0004 | DIMBOSS_SEQUENCE_FLAG_ICICLE_DUST_POINT_9;
         doRumble(4.0f);
     }
-    if (runtime->baddie.eventFlags & DIMBOSS_SEQUENCE_FLAG_TONSIL_GUARD_ACTIVE) {
-        runtime->baddie.eventFlags &= ~DIMBOSS_SEQUENCE_FLAG_TONSIL_GUARD_ACTIVE;
+    if (runtime->groundBaddie.baddie.eventFlags & DIMBOSS_SEQUENCE_FLAG_TONSIL_GUARD_ACTIVE) {
+        runtime->groundBaddie.baddie.eventFlags &= ~DIMBOSS_SEQUENCE_FLAG_TONSIL_GUARD_ACTIVE;
         Sfx_PlayFromObject(obj, gDIMbossSequenceSfx[3]);
         gDIMbossSequenceFlags |= DIMBOSS_SEQUENCE_FLAG_0004 | DIMBOSS_SEQUENCE_FLAG_ICICLE_DUST_POINT_10;
         doRumble(4.0f);
@@ -898,53 +892,52 @@ void DIMboss_updateWarpAndEffects(GameObject* obj, GroundBaddieState* runtime) {
     if (gDIMbossSequenceFlags & DIMBOSS_SEQUENCE_FLAG_2000) {
         i = 0;
         do {
-            (*gPartfxInterface)->spawnObject((void*)obj, 0x4b1, &topState->liftGlowSource, 0x200001, -1, NULL);
-            i = i + 1;
+            (*gPartfxInterface)->spawnEffect(obj, 0x4b1, &topState->liftGlowSource, 0x200001, -1, NULL);
+            i++;
         } while (i < 0x32);
-        (*gPartfxInterface)->spawnObject((void*)obj, 0x4b2, &topState->liftGlowSource, 0x200001, -1, NULL);
-        (*gPartfxInterface)->spawnObject((void*)obj, 0x4b3, &topState->liftGlowSource, 0x200001, -1, NULL);
+        (*gPartfxInterface)->spawnEffect(obj, 0x4b2, &topState->liftGlowSource, 0x200001, -1, NULL);
+        (*gPartfxInterface)->spawnEffect(obj, 0x4b3, &topState->liftGlowSource, 0x200001, -1, NULL);
     }
     if (gDIMbossSequenceFlags & DIMBOSS_SEQUENCE_FLAG_80000) {
         (*gBoneParticleEffectInterface)->spawnEffect(obj, 0x800, NULL, 1, NULL);
     }
-    if ((gDIMbossSequenceFlags & DIMBOSS_SEQUENCE_FLAGS_TONSIL_IMPACT) ||
-        runtime->baddie.hitPoints < 2) {
+    if ((gDIMbossSequenceFlags & DIMBOSS_SEQUENCE_FLAGS_TONSIL_IMPACT) || runtime->groundBaddie.baddie.hitPoints < 2) {
         if (gDIMbossSequenceFlags & DIMBOSS_SEQUENCE_FLAG_0020) {
             i = 0;
             do {
-                (*gPartfxInterface)->spawnObject((void*)obj, 0x4b4, &topState->tonsilDustSource, 0x200001, -1, NULL);
-                i = i + 1;
+                (*gPartfxInterface)->spawnEffect(obj, 0x4b4, &topState->tonsilDustSource, 0x200001, -1, NULL);
+                i++;
             } while (i < 7);
-        } else if (randomGetRange(0, runtime->baddie.hitPoints) == 0 &&
-                   runtime->targetState == DIMBOSS_PHASE_GAMEBIT_COUNT_MET) {
-            (*gPartfxInterface)->spawnObject((void*)obj, 0x4b4, &topState->tonsilDustSource, 0x200001, -1, NULL);
+        } else if (randomGetRange(0, runtime->groundBaddie.baddie.hitPoints) == 0 &&
+                   runtime->groundBaddie.targetState == DIMBOSS_PHASE_GAMEBIT_COUNT_MET) {
+            (*gPartfxInterface)->spawnEffect(obj, 0x4b4, &topState->tonsilDustSource, 0x200001, -1, NULL);
         }
         if (gDIMbossSequenceFlags & DIMBOSS_SEQUENCE_FLAG_8000) {
-            (*gPartfxInterface)->spawnObject((void*)obj, 0x4b2, &topState->tonsilDustSource, 0x200001, -1, NULL);
-            (*gPartfxInterface)->spawnObject((void*)obj, 0x4b3, &topState->tonsilDustSource, 0x200001, -1, NULL);
+            (*gPartfxInterface)->spawnEffect(obj, 0x4b2, &topState->tonsilDustSource, 0x200001, -1, NULL);
+            (*gPartfxInterface)->spawnEffect(obj, 0x4b3, &topState->tonsilDustSource, 0x200001, -1, NULL);
         }
     }
     if (gDIMbossSequenceFlags & DIMBOSS_SEQUENCE_FLAGS_ICICLE_HIT_EFFECTS) {
         if (gDIMbossSequenceFlags & DIMBOSS_SEQUENCE_FLAG_0040) {
             i = 0;
             do {
-                vec[0] = 0.1f * (f32)randomGetRange(-5, 5);
-                vec[1] = 0.1f * (f32)randomGetRange(-5, 5);
-                vec[2] = -0.25f * (f32)randomGetRange(2, 8);
+                vec[0] = 0.1f * randomGetRange(-5, 5);
+                vec[1] = 0.1f * randomGetRange(-5, 5);
+                vec[2] = -0.25f * randomGetRange(2, 8);
                 PSMTXMultVec((MtxPtr)topState->breathBurstMtx, (Vec*)vec, (Vec*)vec);
-                (*gPartfxInterface)->spawnObject((void*)obj, 0x4b5, &topState->breathBurstSource, 0x200001, -1, vec);
-                i = i + 1;
+                (*gPartfxInterface)->spawnEffect(obj, 0x4b5, &topState->breathBurstSource, 0x200001, -1, vec);
+                i++;
             } while (i < 5);
         }
         if (gDIMbossSequenceFlags & DIMBOSS_SEQUENCE_FLAG_0080) {
-            (*gPartfxInterface)->spawnObject((void*)obj, 0x4b5, &topState->blueWhiteEffectSource, 0x200001, -1, NULL);
+            (*gPartfxInterface)->spawnEffect(obj, 0x4b5, &topState->blueWhiteEffectSource, 0x200001, -1, NULL);
         }
         if (gDIMbossSequenceFlags & DIMBOSS_SEQUENCE_FLAG_0100) {
             vec[0] = 0.1f;
             vec[1] = -0.2f;
-            vec[2] = -0.1f * (f32)randomGetRange(4, 8);
+            vec[2] = -0.1f * randomGetRange(4, 8);
             PSMTXMultVec((MtxPtr)topState->breathBurstMtx, (Vec*)vec, (Vec*)vec);
-            (*gPartfxInterface)->spawnObject((void*)obj, 0x4b6, &topState->blueWhiteEffectSource, 0x200001, -1, vec);
+            (*gPartfxInterface)->spawnEffect(obj, 0x4b6, &topState->blueWhiteEffectSource, 0x200001, -1, vec);
         }
         if (gDIMbossSequenceFlags & DIMBOSS_SEQUENCE_FLAG_CAPTURE_BLUE_WHITE_VELOCITY) {
             vec[0] = 0.0f;
@@ -952,14 +945,14 @@ void DIMboss_updateWarpAndEffects(GameObject* obj, GroundBaddieState* runtime) {
             vec[2] = -1.5f;
             PSMTXMultVec((MtxPtr)topState->breathBurstMtx, (Vec*)vec, (Vec*)vec);
             memcpy(topState->blueWhiteVelocity, vec, 0xc);
-            gDIMbossSequenceFlags |= (u64)DIMBOSS_SEQUENCE_FLAG_SPAWN_BLUE_WHITE_EFFECT;
+            gDIMbossSequenceFlags |= DIMBOSS_SEQUENCE_FLAG_SPAWN_BLUE_WHITE_EFFECT;
         }
     }
     if (gDIMbossSequenceFlags & DIMBOSS_SEQUENCE_FLAG_ARENA_DUST_BURST) {
         i = 0;
         do {
-            (*gPartfxInterface)->spawnObject((void*)obj, DIMBOSS_PARTFX_DUST, NULL, 1, -1, NULL);
-            i = i + 1;
+            (*gPartfxInterface)->spawnEffect(obj, DIMBOSS_PARTFX_DUST, NULL, 1, -1, NULL);
+            i++;
         } while (i < 0x32);
     }
     if (gDIMbossSequenceFlags & DIMBOSS_SEQUENCE_FLAG_0001) {
@@ -1022,11 +1015,11 @@ void DIMboss_updateHitResponse(GameObject* obj, BaddieState* playerState) {
     hit = 0;
     desc = gDIMbossHitDescTemplate;
     if (gDIMbossHitCooldown != 0) {
-        gDIMbossHitCooldown = gDIMbossHitCooldown - 1;
+        gDIMbossHitCooldown -= 1;
     }
     hitResult = ObjHits_GetPriorityHit(obj, &hitId, &hitType, &hitVolume);
     if (hitResult != 0) {
-        gDIMbossSequenceFlags = gDIMbossSequenceFlags & ~(u64)DIMBOSS_SEQUENCE_FLAG_0040;
+        gDIMbossSequenceFlags &= ~DIMBOSS_SEQUENCE_FLAG_0040;
         if (state->targetState == 1) {
             if ((gDIMbossSequenceFlags & DIMBOSS_SEQUENCE_FLAG_TONSIL_GUARD_ACTIVE) == 0 || hitType != 2) {
                 hit = 1;
@@ -1039,15 +1032,14 @@ void DIMboss_updateHitResponse(GameObject* obj, BaddieState* playerState) {
         if (hit) {
             if (gDIMbossHitCooldown == 0) {
                 Sfx_PlayFromObject(obj, SFXTRIG_sc_npu_216_4b2);
-                hitEntries = (DimBossHitEntry*)Obj_GetActiveModel(obj)->activeHitVolumeSpheres;
+                hitEntries = (DimBossHitEntry*)DIMboss_GetActiveModel(obj)->activeHitVolumeSpheres;
                 gDIMbossHitFxBuffer.x = playerMapOffsetX + hitEntries[hitType].positionX;
                 gDIMbossHitFxBuffer.y = hitEntries[hitType].positionY;
                 gDIMbossHitFxBuffer.z = playerMapOffsetZ + hitEntries[hitType].positionZ;
-                (*gPartfxInterface)
-                    ->spawnObject(obj, DIMBOSS_PARTFX_HIT, &gDIMbossHitFxBuffer, 0x200001, -1, NULL);
-                gDIMbossHitFxBuffer.x = gDIMbossHitFxBuffer.x - obj->anim.worldPosX;
-                gDIMbossHitFxBuffer.y = gDIMbossHitFxBuffer.y - obj->anim.worldPosY;
-                gDIMbossHitFxBuffer.z = gDIMbossHitFxBuffer.z - obj->anim.worldPosZ;
+                (*gPartfxInterface)->spawnEffect(obj, DIMBOSS_PARTFX_HIT, &gDIMbossHitFxBuffer, 0x200001, -1, NULL);
+                gDIMbossHitFxBuffer.x -= obj->anim.worldPosX;
+                gDIMbossHitFxBuffer.y -= obj->anim.worldPosY;
+                gDIMbossHitFxBuffer.z -= obj->anim.worldPosZ;
                 gDIMbossHitFxBuffer.scale = 1.0f;
                 gDIMbossHitFxBuffer.rotX = 0;
                 gDIMbossHitFxBuffer.rotY = 0;
@@ -1055,8 +1047,7 @@ void DIMboss_updateHitResponse(GameObject* obj, BaddieState* playerState) {
                 desc.unknown04 += randomGetRange(0, 0x9b);
                 desc.unknown08 += randomGetRange(0, 0x9b);
                 (*gDIMbossHitEffectResource)
-                    ->spawn(obj, 0, (PartFxSpawnParams*)&gDIMbossHitFxBuffer, 1, -1,
-                            (StaffCollisionColorArgs*)&desc);
+                    ->spawn(obj, 0, (PartFxSpawnParams*)&gDIMbossHitFxBuffer, 1, -1, (StaffCollisionColorArgs*)&desc);
                 gDIMbossHitCooldown = 0x1e;
             }
         } else {
@@ -1064,8 +1055,7 @@ void DIMboss_updateHitResponse(GameObject* obj, BaddieState* playerState) {
                 player = Obj_GetPlayerObject();
                 if (playerGetStateValue(player, 1) != 0) {
                     (*gBaddieControlInterface)
-                        ->startHitReaction(obj, playerState, &state->routeNav,
-                                           state->gameBitB, NULL, 2, 10, -1, -1);
+                        ->startHitReaction(obj, playerState, &state->routeNav, state->gameBitB, NULL, 2, 10, -1, -1);
                     playerState->targetObj = player;
                     playerState->hasTarget = 0;
                 }
@@ -1111,8 +1101,8 @@ void DIMboss_updateHitResponse(GameObject* obj, BaddieState* playerState) {
     }
 }
 
-void DIMboss_updateCombatState(GameObject* obj, ObjSeqState* animUpdate, GroundBaddieState* runtime,
-                               GroundBaddieState* updateRuntime) {
+void DIMboss_updateCombatState(GameObject* obj, ObjSeqState* animUpdate, DIMbossRuntime* runtime,
+                               DIMbossRuntime* updateRuntime) {
     DIMbossTopState* topState;
     GameObject* gameObj;
     u8* tricky;
@@ -1120,19 +1110,19 @@ void DIMboss_updateCombatState(GameObject* obj, ObjSeqState* animUpdate, GroundB
     f32 limit;
 
     gameObj = obj;
-    topState = runtime->control;
+    topState = runtime->groundBaddie.control;
     tricky = (u8*)getTrickyObject();
     ObjHits_EnableObject(obj);
-    updateRuntime->baddie.physicsActive = 1;
+    updateRuntime->groundBaddie.baddie.physicsActive = 1;
     (*gBaddieControlInterface)->updateGravity(obj, updateRuntime, 0.17f, 1);
     (*gBaddieControlInterface)
-        ->processMessages(obj, updateRuntime, &runtime->routeNav, runtime->gameBitB,
-                          &runtime->subMode, 0, 0, 0);
-    if (updateRuntime->baddie.controlMode == 6) {
+        ->processMessages(obj, updateRuntime, &runtime->groundBaddie.routeNav, runtime->groundBaddie.gameBitB,
+                          &runtime->groundBaddie.subMode, 0, 0, 0);
+    if (updateRuntime->groundBaddie.baddie.controlMode == 6) {
         topState->icicle.meltTimer =
             -(timeDelta * (5.0f * obj->anim.currentMoveProgress + 1.0f) - topState->icicle.meltTimer);
     } else {
-        topState->icicle.meltTimer = topState->icicle.meltTimer - timeDelta;
+        topState->icicle.meltTimer -= timeDelta;
     }
     if (topState->icicle.meltTimer <= 0.0f) {
         DimBossMeltEntry* entry = gDIMbossMeltEntries;
@@ -1155,40 +1145,43 @@ void DIMboss_updateCombatState(GameObject* obj, ObjSeqState* animUpdate, GroundB
             }
         }
         if (topState->icicle.fadeTimer > (timer = 0.0f)) {
-            topState->icicle.fadeTimer = topState->icicle.fadeTimer + timeDelta;
+            topState->icicle.fadeTimer += timeDelta;
             if (topState->icicle.fadeTimer >= 780.0f) {
-                runtime->flags400 &= ~DIMBOSS_STATE_FLAG_TARGET_TRICKY;
+                runtime->groundBaddie.flags400 &= ~DIMBOSS_STATE_FLAG_TARGET_TRICKY;
                 topState->icicle.fadeTimer = timer;
                 TRICKY_INTERFACE(tricky)->commandPlayBall((GameObject*)tricky, 0, NULL);
                 topState->icicle.lightTimer = 1.0f;
             }
-        } else if (runtime->targetState == DIMBOSS_PHASE_LAUNCH_LIFT) {
-            runtime->flags400 |= DIMBOSS_STATE_FLAG_TARGET_TRICKY;
+        } else if (runtime->groundBaddie.targetState == DIMBOSS_PHASE_LAUNCH_LIFT) {
+            runtime->groundBaddie.flags400 |= DIMBOSS_STATE_FLAG_TARGET_TRICKY;
             topState->icicle.fadeTimer = 1.0f;
             DIMboss_createStateLight(obj, 0);
         }
     }
-    if (runtime->targetState == DIMBOSS_PHASE_GAMEBIT_COUNT_MET) {
+    if (runtime->groundBaddie.targetState == DIMBOSS_PHASE_GAMEBIT_COUNT_MET) {
         DIMboss_createStateLight(obj, 1);
     }
     if (gDIMbossSequenceFlags & DIMBOSS_SEQUENCE_FLAG_SPAWN_BLUE_WHITE_EFFECT) {
-        gDIMbossSequenceFlags &= ~(u64)DIMBOSS_SEQUENCE_FLAG_SPAWN_BLUE_WHITE_EFFECT;
-        DIMboss_spawnBlueWhiteEffect(&topState->blueWhiteEffectSource, topState->blueWhiteVelocity);
+        gDIMbossSequenceFlags &= ~DIMBOSS_SEQUENCE_FLAG_SPAWN_BLUE_WHITE_EFFECT;
+        DIMboss_spawnBlueWhiteEffect(&((DIMbossTopState*)runtime->groundBaddie.control)->blueWhiteEffectSource,
+                                     ((DIMbossTopState*)runtime->groundBaddie.control)->blueWhiteVelocity);
     }
-    if (runtime->flags400 & DIMBOSS_STATE_FLAG_TARGET_TRICKY) {
+    if (runtime->groundBaddie.flags400 & DIMBOSS_STATE_FLAG_TARGET_TRICKY) {
         gDIMbossSequenceFlags |= DIMBOSS_SEQUENCE_FLAG_TONSIL_GUARD_ACTIVE;
     }
-    if (runtime->targetState == DIMBOSS_PHASE_LAUNCH_LIFT) {
-        TRICKY_INTERFACE(tricky)->sideCommandEnable((GameObject*)tricky, obj, 1, 2);
+    if (runtime->groundBaddie.targetState == DIMBOSS_PHASE_LAUNCH_LIFT) {
+        TRICKY_INTERFACE(tricky)->sideCommandEnable((GameObject*)tricky, obj, TRICKY_COMMAND_KIND_PRIORITY,
+                                                    TRICKY_COMMAND_TYPE_DISTRACT);
         gameObj->hitVolumeIndex = 1;
     } else {
         gameObj->hitVolumeIndex = 2;
     }
-    runtime->savedPendingParentObj = gameObj->pendingParentObj;
+    runtime->groundBaddie.savedPendingParentObj = gameObj->pendingParentObj;
     gameObj->pendingParentObj = 0;
     (*gPlayerInterface)
-        ->update((void*)obj, updateRuntime, timeDelta, timeDelta, &gDIMbossHitDetectAnimTable, &gDIMbossAnimTable);
-    gameObj->pendingParentObj = runtime->savedPendingParentObj;
+        ->update(obj, &updateRuntime->groundBaddie.baddie, timeDelta, timeDelta, &gDIMbossHitDetectAnimTable,
+                 &gDIMbossAnimTable);
+    gameObj->pendingParentObj = runtime->groundBaddie.savedPendingParentObj;
 }
 
 DimBossMeltEntry gDIMbossMeltEntries[] = {
@@ -1214,8 +1207,6 @@ Dim2BossMoveChoices gDim2LiftFarMoveChoices = {
     {4, 5, 4, 5, 4, 5, 6, 0},
 };
 
-
-
 #define DIMBOSS_OBJGROUP 3
 
 #define DIMBOSS_ENVFX_A 0xdb
@@ -1240,7 +1231,7 @@ static inline BoneParticleEffectInterface* DIMboss_GetBoneParticleEffectInterfac
 }
 
 int DIMboss_updateState(GameObject* obj, u32 state, ObjSeqState* animUpdate) {
-    GroundBaddieState* runtime;
+    DIMbossRuntime* runtime;
     DIMbossPlacementView* config;
     DIMbossTopState* topState;
     int subMode;
@@ -1256,21 +1247,21 @@ int DIMboss_updateState(GameObject* obj, u32 state, ObjSeqState* animUpdate) {
     config = (DIMbossPlacementView*)obj->anim.placementData;
     updateResult = 0;
     Obj_GetPlayerObject();
-    topState = runtime->control;
-    runtime->targetState = DIMBOSS_PHASE_START;
+    topState = runtime->groundBaddie.control;
+    runtime->groundBaddie.targetState = DIMBOSS_PHASE_START;
     (*gMapEventInterface)->setObjGroupStatus(DIMBOSS_MAP_DIR, DIMBOSS_MAP_AREA_INTRO_GATE, 0);
     if (obj->userData1 != 0) {
         return 0;
     }
 
     dll_2E_updateSequenceTurn(obj, animUpdate, &gDIMbossAnimController, 1, 1);
-    for (eventIndex = 0; eventIndex < (int)(u32)animUpdate->eventCount; eventIndex = eventIndex + 1) {
+    for (eventIndex = 0; eventIndex < animUpdate->eventCount; eventIndex++) {
         switch (animUpdate->eventIds[eventIndex]) {
         case DIMBOSS_EVENT_SET_SEQUENCE_FLAG_80000:
-            gDIMbossSequenceFlags = gDIMbossSequenceFlags | (u64)DIMBOSS_SEQUENCE_FLAG_80000;
+            gDIMbossSequenceFlags |= DIMBOSS_SEQUENCE_FLAG_80000;
             break;
         case DIMBOSS_EVENT_CLEAR_SEQUENCE_FLAG_80000:
-            gDIMbossSequenceFlags = gDIMbossSequenceFlags & ~(u64)DIMBOSS_SEQUENCE_FLAG_80000;
+            gDIMbossSequenceFlags &= ~DIMBOSS_SEQUENCE_FLAG_80000;
             break;
         case DIMBOSS_EVENT_CLEAR_RENDER_ATTACHMENT:
             DIMboss_GetBoneParticleEffectInterface()->spawnEffect(obj, DIMBOSS_BONE_PARTICLE_EFFECT_800, NULL,
@@ -1286,7 +1277,7 @@ int DIMboss_updateState(GameObject* obj, u32 state, ObjSeqState* animUpdate) {
             Music_Trigger(DIMBOSS_MUSIC_LIFT_RUMBLE, 1);
             break;
         case DIMBOSS_EVENT_LAUNCH_LIFT:
-            runtime->targetState = DIMBOSS_PHASE_LAUNCH_LIFT;
+            runtime->groundBaddie.targetState = DIMBOSS_PHASE_LAUNCH_LIFT;
             obj->anim.resetHitboxFlags &= ~DIMBOSS_OBJECT_FLAG_HIDDEN;
             obj->anim.resetHitboxFlags |= DIMBOSS_OBJECT_FLAG_ACTIVE;
             (*gMapEventInterface)->setObjGroupStatus(DIMBOSS_MAP_DIR, DIMBOSS_MAP_AREA_LIFT, 0);
@@ -1298,36 +1289,36 @@ int DIMboss_updateState(GameObject* obj, u32 state, ObjSeqState* animUpdate) {
             (*gMapEventInterface)->setObjGroupStatus(DIMBOSS_MAP_DIR, DIMBOSS_MAP_AREA_BOSS, 0);
             break;
         case DIMBOSS_EVENT_SET_SEQUENCE_FLAGS_40004:
-            gDIMbossSequenceFlags = gDIMbossSequenceFlags | (u64)DIMBOSS_SEQUENCE_FLAGS_40004;
+            gDIMbossSequenceFlags |= DIMBOSS_SEQUENCE_FLAGS_40004;
             break;
         case DIMBOSS_EVENT_SET_SEQUENCE_FLAG_0002:
-            gDIMbossSequenceFlags = gDIMbossSequenceFlags | DIMBOSS_SEQUENCE_FLAG_0002;
+            gDIMbossSequenceFlags |= DIMBOSS_SEQUENCE_FLAG_0002;
             break;
         case DIMBOSS_EVENT_QUEUE_STEAM_SFX:
-            topState = runtime->control;
+            topState = runtime->groundBaddie.control;
             topState->steamFlags.sfxPending = 1;
             Music_Trigger(DIMBOSS_MUSIC_STEAM_LOOP, 0);
             break;
         case DIMBOSS_EVENT_SET_SEQUENCE_FLAG_0040:
-            gDIMbossSequenceFlags = gDIMbossSequenceFlags | DIMBOSS_SEQUENCE_FLAG_0040;
+            gDIMbossSequenceFlags |= DIMBOSS_SEQUENCE_FLAG_0040;
             break;
         case DIMBOSS_EVENT_CLEAR_SEQUENCE_FLAG_0040:
-            gDIMbossSequenceFlags = gDIMbossSequenceFlags & ~(u64)DIMBOSS_SEQUENCE_FLAG_0040;
+            gDIMbossSequenceFlags &= ~DIMBOSS_SEQUENCE_FLAG_0040;
             break;
         case DIMBOSS_EVENT_CLEAR_SEQUENCE_FLAG_0080:
-            gDIMbossSequenceFlags = gDIMbossSequenceFlags & ~(u64)DIMBOSS_SEQUENCE_FLAG_0080;
+            gDIMbossSequenceFlags &= ~DIMBOSS_SEQUENCE_FLAG_0080;
             break;
         case DIMBOSS_EVENT_SET_SEQUENCE_FLAG_0100:
-            gDIMbossSequenceFlags = gDIMbossSequenceFlags | DIMBOSS_SEQUENCE_FLAG_0100;
+            gDIMbossSequenceFlags |= DIMBOSS_SEQUENCE_FLAG_0100;
             break;
         case DIMBOSS_EVENT_CLEAR_SEQUENCE_FLAG_0100:
-            gDIMbossSequenceFlags = gDIMbossSequenceFlags & ~(u64)DIMBOSS_SEQUENCE_FLAG_0100;
+            gDIMbossSequenceFlags &= ~DIMBOSS_SEQUENCE_FLAG_0100;
             break;
         case DIMBOSS_EVENT_SET_SEQUENCE_FLAGS_2001:
-            gDIMbossSequenceFlags = gDIMbossSequenceFlags | DIMBOSS_SEQUENCE_FLAGS_2001;
+            gDIMbossSequenceFlags |= DIMBOSS_SEQUENCE_FLAGS_2001;
             break;
         case DIMBOSS_EVENT_SET_SEQUENCE_FLAGS_8021:
-            gDIMbossSequenceFlags = gDIMbossSequenceFlags | (u64)DIMBOSS_SEQUENCE_FLAGS_8021;
+            gDIMbossSequenceFlags |= DIMBOSS_SEQUENCE_FLAGS_8021;
             break;
         case DIMBOSS_EVENT_TRIGGER_DEFEAT_FLAGS:
             topState->defeatTimer = DIMBOSS_DEFEAT_TIMER_START;
@@ -1413,29 +1404,30 @@ int DIMboss_updateState(GameObject* obj, u32 state, ObjSeqState* animUpdate) {
         if (obj->childObjs[0] != NULL) {
             ((ObjAnimComponent*)obj->childObjs[0])->parent = obj->anim.parent;
         }
-        if ((runtime->gameBitC != -1) &&
-            (statusFlags = mainGetBit((int)runtime->gameBitC), statusFlags != 0)) {
-            (*gObjectTriggerInterface)
-                ->yield(animUpdate, ObjAnim_ReadPlacementS16(&obj->anim, &(config->eventId)));
-            runtime->gameBitC = -1;
+        if ((runtime->groundBaddie.gameBitC != -1) &&
+            (statusFlags = mainGetBit((int)runtime->groundBaddie.gameBitC), statusFlags != 0)) {
+            (*gObjectTriggerInterface)->yield(animUpdate, ObjAnim_ReadPlacementS16(&obj->anim, &(config->eventId)));
+            runtime->groundBaddie.gameBitC = -1;
         }
-        subMode = runtime->subMode;
+        subMode = runtime->groundBaddie.subMode;
         switch (subMode) {
         case 0:
             break;
         case 2:
             animUpdate->flags = 0;
             DIMboss_updateCombatState(obj, animUpdate, runtime, runtime);
-            if (runtime->subMode == 1) {
-                runtime->baddie.substate = 0;
+            if (runtime->groundBaddie.subMode == 1) {
+                runtime->groundBaddie.baddie.substate = 0;
                 (*gPlayerInterface)
-                    ->update(obj, runtime, 1.0f, 1.0f, &gDIMbossHitDetectAnimTable, &gDIMbossAnimTable);
+                    ->update(obj, &runtime->groundBaddie.baddie, 1.0f, 1.0f, &gDIMbossHitDetectAnimTable,
+                             &gDIMbossAnimTable);
                 animUpdate->movementState = 0;
             }
             break;
         case 1:
-            baddieResult = (*gBaddieControlInterface)->updateSequenceMovement(
-                obj, animUpdate, runtime, &gDIMbossHitDetectAnimTable, &gDIMbossAnimTable, 0);
+            baddieResult = (*gBaddieControlInterface)
+                               ->updateSequenceMovement(obj, animUpdate, (char*)runtime, &gDIMbossHitDetectAnimTable,
+                                                        &gDIMbossAnimTable, 0);
             if (baddieResult != 0) {
                 (*gBaddieControlInterface)->updateGravity(obj, runtime, 0.17f, 1);
             }
@@ -1444,10 +1436,10 @@ int DIMboss_updateState(GameObject* obj, u32 state, ObjSeqState* animUpdate) {
     }
     DIMboss_updateWarpAndEffects(obj, runtime);
     if (obj->seqIndex == -1) {
-        runtime->flags400 |= DIMBOSS_STATE_FLAG_START_MOVE;
+        runtime->groundBaddie.flags400 |= DIMBOSS_STATE_FLAG_START_MOVE;
         updateResult = 0;
     } else {
-        updateResult = runtime->subMode != 0;
+        updateResult = runtime->groundBaddie.subMode != 0;
     }
     return updateResult;
 }
@@ -1456,11 +1448,11 @@ void DIMboss_func0B(void) {
 }
 
 int DIMboss_getControlMode(GameObject* obj) {
-    return ((GroundBaddieState*)obj->extra)->baddie.controlMode;
+    return ((DIMbossRuntime*)obj->extra)->groundBaddie.baddie.controlMode;
 }
 
 int DIMboss_getExtraSize(void) {
-    return sizeof(GroundBaddieState) + sizeof(DIMbossTopState);
+    return sizeof(DIMbossRuntime) + sizeof(DIMbossTopState);
 }
 
 int DIMboss_getObjectTypeId(void) {
@@ -1468,16 +1460,16 @@ int DIMboss_getObjectTypeId(void) {
 }
 
 void DIMboss_free(GameObject* obj) {
-    GroundBaddieState* runtime;
+    DIMbossRuntime* runtime;
     GameObject* childObject;
     ModelLightStruct* effect;
 
     runtime = obj->extra;
     mainSetBits(GAMEBIT_SETPIECE_ACTIVE, 0);
-    mainSetBits(0xc1e, 1);
-    mainSetBits(0xc1f, 0);
-    mainSetBits(0xc20, 0);
-    mainSetBits(0xd8f, 0);
+    mainSetBits(GAMEBIT_DIM_MusicLatch0C1E, 1);
+    mainSetBits(GAMEBIT_DIM_WarpActive0C1F, 0);
+    mainSetBits(GAMEBIT_DIM_AmbientMusicLatch0C20, 0);
+    mainSetBits(GAMEBIT_DIM_MusicLatch0D8F, 0);
     mainSetBits(GAMEBIT_DIM_TriggerLostInBlizzard, 0);
     obj->anim.resetHitboxFlags &= ~DIMBOSS_OBJECT_FLAG_ACTIVE;
     CameraShake_Disable();
@@ -1492,7 +1484,7 @@ void DIMboss_free(GameObject* obj) {
         Resource_Release(gDIMbossHitEffectResource);
     }
     gDIMbossHitEffectResource = 0;
-    effect = ((DIMbossTopState*)runtime->control)->effect;
+    effect = ((DIMbossTopState*)runtime->groundBaddie.control)->effect;
     if (effect != NULL) {
         ModelLightStruct_free(effect);
     }
@@ -1500,12 +1492,11 @@ void DIMboss_free(GameObject* obj) {
 }
 
 void DIMboss_render(GameObject* obj, u32 renderArg2, u32 renderArg3, u32 renderArg4, u32 renderArg5, s8 shouldRender) {
-    GroundBaddieState* runtime;
+    DIMbossRuntime* runtime;
     ModelLightStruct* effect;
 
     runtime = obj->extra;
-    if (shouldRender == 0 || obj->userData1 != 0 ||
-        runtime->targetState == DIMBOSS_PHASE_NO_RENDER) {
+    if (shouldRender == 0 || obj->userData1 != 0 || runtime->groundBaddie.targetState == DIMBOSS_PHASE_NO_RENDER) {
         return;
     }
 
@@ -1513,7 +1504,7 @@ void DIMboss_render(GameObject* obj, u32 renderArg2, u32 renderArg3, u32 renderA
     DIMboss_updateSequenceEffects(obj, runtime);
     dll_2E_setTargetFromPathPoint(obj, &gDIMbossAnimController, 0);
 
-    effect = ((DIMbossTopState*)runtime->control)->effect;
+    effect = ((DIMbossTopState*)runtime->groundBaddie.control)->effect;
     if (effect != NULL && effect->glowType != 0 && effect->enabled != 0) {
         queueGlowRender(effect);
     }
@@ -1527,14 +1518,14 @@ void DIMboss_update(GameObject* obj) {
     u32 gameBitCount;
     void* target;
     DIMbossTopState* topState;
-    GroundBaddieState* runtime;
+    DIMbossRuntime* runtime;
     DIMbossPlacementView* config;
     ObjAnimComponent* childObject;
 
     runtime = obj->extra;
     config = (DIMbossPlacementView*)obj->anim.placementData;
     Obj_GetPlayerObject();
-    topState = runtime->control;
+    topState = runtime->groundBaddie.control;
     if (obj->userData1 == 0) {
         if (topState->introSinkHeight > 0.0f) {
             gameTextShow(0x432);
@@ -1551,29 +1542,29 @@ void DIMboss_update(GameObject* obj) {
             (*gObjectTriggerInterface)->runSequence((int)config->animObjectId, obj, -1);
             obj->userData2 = 1;
         } else {
-            if ((runtime->flags400 & DIMBOSS_STATE_FLAG_START_MOVE) != 0) {
-                (*gBaddieControlInterface)->startHitReaction(
-                    obj, runtime, &runtime->routeNav, runtime->gameBitB,
-                    &runtime->subMode, 0, 0, 0, 1);
-                runtime->flags400 &= ~DIMBOSS_STATE_FLAG_START_MOVE;
+            if ((runtime->groundBaddie.flags400 & DIMBOSS_STATE_FLAG_START_MOVE) != 0) {
+                (*gBaddieControlInterface)
+                    ->startHitReaction(obj, runtime, &runtime->groundBaddie.routeNav, runtime->groundBaddie.gameBitB,
+                                       &runtime->groundBaddie.subMode, 0, 0, 0, 1);
+                runtime->groundBaddie.flags400 &= ~DIMBOSS_STATE_FLAG_START_MOVE;
                 obj->anim.resetHitboxFlags &= ~DIMBOSS_OBJECT_FLAG_HIDDEN;
                 obj->anim.resetHitboxFlags |= DIMBOSS_OBJECT_FLAG_ACTIVE;
                 gameBitCount = mainGetBit(DIMBOSSTONSIL_HIT_GAMEBIT);
                 if (gameBitCount >= 3) {
-                    runtime->targetState = DIMBOSS_PHASE_GAMEBIT_COUNT_MET;
-                    runtime->baddie.hitPoints = 3;
+                    runtime->groundBaddie.targetState = DIMBOSS_PHASE_GAMEBIT_COUNT_MET;
+                    runtime->groundBaddie.baddie.hitPoints = 3;
                     obj->anim.resetHitboxFlags &= ~DIMBOSS_OBJECT_FLAG_HIDDEN;
                     mainSetBits(DIMBOSS_GAMEBIT_LIGHTFOOT_SNOWBALL_GATE, 0);
                 } else {
-                    runtime->targetState = DIMBOSS_PHASE_LAUNCH_LIFT;
-                    runtime->baddie.hitPoints = 3;
+                    runtime->groundBaddie.targetState = DIMBOSS_PHASE_LAUNCH_LIFT;
+                    runtime->groundBaddie.baddie.hitPoints = 3;
                     obj->anim.resetHitboxFlags &= ~DIMBOSS_OBJECT_FLAG_HIDDEN;
                     topState->launchLift = 1.0f;
                     mainSetBits(DIMBOSS_GAMEBIT_LIGHTFOOT_SNOWBALL_GATE, 1);
                 }
             }
-            if ((runtime->targetState == DIMBOSS_PHASE_START) ||
-                (runtime->targetState == DIMBOSS_PHASE_NO_RENDER)) {
+            if ((runtime->groundBaddie.targetState == DIMBOSS_PHASE_START) ||
+                (runtime->groundBaddie.targetState == DIMBOSS_PHASE_NO_RENDER)) {
                 if (topState->stompDustDelay != 0) {
                     topState->stompDustDelay--;
                     if (topState->stompDustDelay == 0) {
@@ -1592,19 +1583,19 @@ void DIMboss_update(GameObject* obj) {
                     topState->steamFlags.sfxPending = 0;
                 }
             } else {
-                if ((runtime->flags400 & DIMBOSS_STATE_FLAG_TARGET_TRICKY) != 0) {
+                if ((runtime->groundBaddie.flags400 & DIMBOSS_STATE_FLAG_TARGET_TRICKY) != 0) {
                     target = getTrickyObject();
-                    runtime->baddie.targetObj = target;
+                    runtime->groundBaddie.baddie.targetObj = target;
                 } else {
                     target = Obj_GetPlayerObject();
-                    runtime->baddie.targetObj = target;
+                    runtime->groundBaddie.baddie.targetObj = target;
                 }
                 childObject = obj->childObjs[0];
                 if (childObject != NULL) {
                     childObject->parent = obj->anim.parent;
                 }
                 DIMboss_updateCombatState(obj, NULL, runtime, runtime);
-                dll_2E_setLockTarget(&gDIMbossAnimController, runtime->baddie.targetObj);
+                dll_2E_setLockTarget(&gDIMbossAnimController, runtime->groundBaddie.baddie.targetObj);
                 dll_2E_updateLookAt(obj, &gDIMbossAnimController);
                 DIMboss_updateWarpAndEffects(obj, runtime);
             }
@@ -1613,7 +1604,7 @@ void DIMboss_update(GameObject* obj) {
 }
 
 void DIMboss_init(GameObject* obj, void* params, int isAltVariant) {
-    GroundBaddieState* runtime;
+    DIMbossRuntime* runtime;
     DIMbossTopState* topState;
     u32 localVec[4];
     u8* animFlagsByte;
@@ -1630,23 +1621,22 @@ void DIMboss_init(GameObject* obj, void* params, int isAltVariant) {
     if (isAltVariant != 0) {
         animFlags |= 1;
     }
-    (*gBaddieControlInterface)
-        ->initGroundBaddie(obj, params, (u8*)runtime, 0xc, 6, 0x102, animFlags, 40.0f);
+    (*gBaddieControlInterface)->initGroundBaddie(obj, params, (u8*)runtime, 0xc, 6, 0x102, animFlags, 40.0f);
     obj->animEventCallback = (void*)DIMboss_updateState;
-    runtime->targetState = DIMBOSS_PHASE_START;
-    (*gPlayerInterface)->setState(obj, runtime, 0);
-    runtime->baddie.substate = 0;
-    runtime->baddie.hitPoints = 3;
+    runtime->groundBaddie.targetState = DIMBOSS_PHASE_START;
+    (*gPlayerInterface)->setState(obj, &runtime->groundBaddie.baddie, 0);
+    runtime->groundBaddie.baddie.substate = 0;
+    runtime->groundBaddie.baddie.hitPoints = 3;
     obj->anim.resetHitboxFlags =
         (u8)(obj->anim.resetHitboxFlags | (DIMBOSS_OBJECT_FLAG_HIDDEN | DIMBOSS_OBJECT_FLAG_ACTIVE));
     if (mainGetBit(DIMBOSS_GAMEBIT_RENDER_PAUSE) != 0) {
-        runtime->targetState = DIMBOSS_PHASE_RENDER_PAUSE;
+        runtime->groundBaddie.targetState = DIMBOSS_PHASE_RENDER_PAUSE;
         obj->userData1 = 1;
     }
     if (mainGetBit(DIMBOSS_GAMEBIT_ICICLE_DEFEATED) != 0) {
-        runtime->targetState = DIMBOSS_PHASE_NO_RENDER;
+        runtime->groundBaddie.targetState = DIMBOSS_PHASE_NO_RENDER;
     }
-    topState = runtime->control;
+    topState = runtime->groundBaddie.control;
     liftHeight = 0.0f;
     topState->idleLift = liftHeight;
     topState->launchLift = liftHeight;
@@ -1654,7 +1644,7 @@ void DIMboss_init(GameObject* obj, void* params, int isAltVariant) {
     topState->effect = NULL;
     gDimBossHitReactionIndex = 0;
     gDIMbossSequenceFlags = 0;
-    mainSetBits(GAMEBIT_Tricky_Usable, 1);
+    mainSetBits(GAMEBIT_Tricky_Unlocked_Sidekick_Commands, 1);
     dll_2E_initState(obj, &gDIMbossAnimController, 0xffffd8e4, 0x1c71, 6);
     dll_2E_setMoveTables(&gDIMbossAnimController, &localVec, &localVec, 6);
     animFlagsByte = &gDIMbossAnimController.modeBits;
@@ -1729,7 +1719,7 @@ DIMbossHitDetectAnimHandlerTable gDIMbossHitDetectAnimTable;
 DIMbossAnimHandlerTable gDIMbossAnimTable;
 MoveLibState gDIMbossAnimController;
 f32 gDIMbossRenderMtx[12];
-DIMbossEffectMarker gDIMbossHitFxBuffer;
+PartFxSpawnParams gDIMbossHitFxBuffer;
 PartFxSpawnParams gDIMbossDustFxSource;
 f32 gDIMbossAnimScratchBase[3];
 

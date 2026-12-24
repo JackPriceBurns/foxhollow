@@ -57,13 +57,6 @@ typedef struct LandedArwingFxPoint {
     u8 pad;
 } LandedArwingFxPoint;
 
-typedef struct LandedArwingFxScratch {
-    u8 effectData[12];
-    f32 x;
-    f32 y;
-    f32 z;
-} LandedArwingFxScratch;
-
 STATIC_ASSERT(offsetof(LandedArwingFxPoint, scale) == 0x0);
 STATIC_ASSERT(offsetof(LandedArwingFxPoint, pathPoint) == 0x4);
 STATIC_ASSERT(offsetof(LandedArwingFxPoint, mode) == 0x5);
@@ -71,16 +64,11 @@ STATIC_ASSERT(offsetof(LandedArwingFxPoint, mask) == 0x6);
 STATIC_ASSERT(offsetof(LandedArwingFxPoint, pad) == 0x7);
 STATIC_ASSERT(sizeof(LandedArwingFxPoint) == 0x8);
 
-STATIC_ASSERT(offsetof(LandedArwingFxScratch, effectData) == 0x0);
-STATIC_ASSERT(offsetof(LandedArwingFxScratch, x) == 0xC);
-STATIC_ASSERT(offsetof(LandedArwingFxScratch, y) == 0x10);
-STATIC_ASSERT(offsetof(LandedArwingFxScratch, z) == 0x14);
-STATIC_ASSERT(sizeof(LandedArwingFxScratch) == 0x18);
 
-extern f32 lbl_803E3BB8;
-extern f32 lbl_803E3BBC;
-extern f32 lbl_803E3BC0;
-extern f32 lbl_803E3BC4;
+extern f32 gStaffReactionDebrisYOffset;
+extern f32 gStaffReactionOne;
+extern f32 gStaffReactionSearchDistance;
+extern f32 gStaffReactionStepScale;
 
 LandedArwingFxPoint gLandedArwingPathFxTable[] = {
     {0.1f, 1, 7, 0x20, 0}, {0.1f, 2, 7, 0x20, 0}, {0.1f, 3, 8, 0x20, 0}, {0.1f, 4, 9, 0x20, 0}, {0.1f, 5, 6, 0x10, 0},
@@ -89,7 +77,7 @@ LandedArwingFxPoint gLandedArwingPathFxTable[] = {
 void landed_arwing_renderPathEffects(GameObject* obj) {
     LandedArwingObjectState* state;
     u8 effectIndex;
-    LandedArwingFxScratch scratch;
+    PartFxSpawnParams scratch;
     f32 zero = 0.0f;
 
     state = obj->extra;
@@ -103,7 +91,7 @@ void landed_arwing_renderPathEffects(GameObject* obj) {
             scratch.z -= obj->anim.localPosZ;
             objfx_spawnMaskedHitEffect(obj, obj->anim.rootMotionScale * gLandedArwingPathFxTable[effectIndex].scale, 4,
                                        gLandedArwingPathFxTable[effectIndex].mode,
-                                       gLandedArwingPathFxTable[effectIndex].mask, scratch.effectData);
+                                       gLandedArwingPathFxTable[effectIndex].mask, &scratch);
             effectIndex++;
         }
     }
@@ -113,7 +101,7 @@ void landed_arwing_renderPathEffects(GameObject* obj) {
         scratch.x -= obj->anim.localPosX;
         scratch.y -= obj->anim.localPosY;
         scratch.z -= obj->anim.localPosZ;
-        objfx_spawnLightPulse(obj, 0.7f, 4, 0, 0, state->path6EffectStrength, scratch.effectData);
+        objfx_spawnLightPulse(obj, 0.7f, 4, 0, 0, state->path6EffectStrength, &scratch);
     }
 
     if (state->path8EffectStrength != zero) {
@@ -121,7 +109,7 @@ void landed_arwing_renderPathEffects(GameObject* obj) {
         scratch.x -= obj->anim.localPosX;
         scratch.y -= obj->anim.localPosY;
         scratch.z -= obj->anim.localPosZ;
-        objfx_spawnLightPulse(obj, 0.7f, 4, 0, 0, state->path8EffectStrength, scratch.effectData);
+        objfx_spawnLightPulse(obj, 0.7f, 4, 0, 0, state->path8EffectStrength, &scratch);
     }
 
     if (state->path7EffectStrength != zero) {
@@ -129,7 +117,7 @@ void landed_arwing_renderPathEffects(GameObject* obj) {
         scratch.x -= obj->anim.localPosX;
         scratch.y -= obj->anim.localPosY;
         scratch.z -= obj->anim.localPosZ;
-        objfx_spawnLightPulse(obj, 0.7f, 4, 0, 0, state->path7EffectStrength, scratch.effectData);
+        objfx_spawnLightPulse(obj, 0.7f, 4, 0, 0, state->path7EffectStrength, &scratch);
     }
 }
 
@@ -156,9 +144,7 @@ static void landed_arwing_runTargetSequence(GameObject* obj) {
     } else {
         (*gObjectTriggerInterface)->runSequence(1, nearest, -1);
     }
-    mainSetBits(ObjAnim_ReadPlacementS16(
-                    &obj->anim, &placement->triggerGameBit),
-                0);
+    mainSetBits(ObjAnim_ReadPlacementS16(&obj->anim, &placement->triggerGameBit), 0);
 }
 
 void landed_arwing_render(GameObject* obj, int renderArg2, int renderArg3, int renderArg4, int renderArg5, s8 visible) {
@@ -167,8 +153,6 @@ void landed_arwing_render(GameObject* obj, int renderArg2, int renderArg3, int r
         landed_arwing_renderPathEffects(obj);
     }
 }
-
-
 
 int Landed_Arwing_SeqFn(GameObject* obj, int unused, ObjSeqState* animUpdate) {
     int eventIndex;
@@ -360,7 +344,7 @@ void landed_arwing_update(GameObject* obj) {
     state = obj->extra;
     player = Obj_GetPlayerObject();
     if (state->childObject == NULL) {
-        if (Obj_IsLoadingLocked() != 0) {
+        if ((u8)Obj_CanSetupObject() != 0) {
             child = (GameObject*)objSetupObject(
                 Obj_AllocObjectSetup(LANDED_ARWING_CHILD_OBJECT_SETUP_SIZE, LANDED_ARWING_GADGET_OBJECT_ID), 4, -1, -1,
                 0);
@@ -412,8 +396,7 @@ void landed_arwing_init(GameObject* obj, LandedArwingPlacement* placement) {
     LandedArwingObjectState* state = obj->extra;
     obj->objectFlags |= OBJECT_OBJFLAG_HITDETECT_DISABLED;
     state->sequenceState = LANDED_ARWING_SEQUENCE_STATE_TRIGGER;
-    if (mainGetBit(ObjAnim_ReadPlacementS16(
-            &obj->anim, &placement->triggerGameBit)) == 0) {
+    if (mainGetBit(ObjAnim_ReadPlacementS16(&obj->anim, &placement->triggerGameBit)) == 0) {
         unlockLevel(0, 0, 1);
     }
     obj->animEventCallback = Landed_Arwing_SeqFn;
@@ -429,6 +412,7 @@ void landed_arwing_updateHitReaction(GameObject* obj, LandedArwingHitReactionSta
     f32 yOffset;
     ObjAnimEventList events;
     s16 reactionCompleteGameBit;
+    u8 canSetupObject;
 
     placement = (StaffActivatedPlacement*)obj->anim.placementData;
     if (!state->flags.damaged || (state->flags.impactHandled && state->hitStarted == 0u)) {
@@ -437,19 +421,19 @@ void landed_arwing_updateHitReaction(GameObject* obj, LandedArwingHitReactionSta
     if (state->hitStarted != 0) {
         obj->anim.rotY = 0;
         obj->anim.rotZ = 0;
-        if (obj->anim.currentMoveProgress >= lbl_803E3BBC && !state->flags.reactionDone) {
-            reactionCompleteGameBit = ObjAnim_ReadPlacementS16(
-                &obj->anim, &placement->secondaryGameBit);
+        if (obj->anim.currentMoveProgress >= gStaffReactionOne && !state->flags.reactionDone) {
+            reactionCompleteGameBit = ObjAnim_ReadPlacementS16(&obj->anim, &placement->reactionCompleteGameBit);
             if (reactionCompleteGameBit > 0) {
                 mainSetBits(reactionCompleteGameBit, 1);
             }
 
-            switch (placement->variant) {
+            switch (placement->hitReactionType) {
             case LANDED_ARWING_REACTION_SPAWN_DEBRIS:
-                if (Obj_IsLoadingLocked() != 0) {
+                canSetupObject = Obj_CanSetupObject();
+                if (canSetupObject > 0) {
                     spawnIndex = 0;
-                    yOffset = lbl_803E3BB8;
-                    while (spawnIndex < placement->spawnCount) {
+                    yOffset = gStaffReactionDebrisYOffset;
+                    while (spawnIndex < placement->debrisCount) {
                         setup =
                             Obj_AllocObjectSetup(LANDED_ARWING_CHILD_OBJECT_SETUP_SIZE, LANDED_ARWING_DEBRIS_OBJECT_ID);
                         setup->posX = obj->anim.localPosX;
@@ -462,13 +446,11 @@ void landed_arwing_updateHitReaction(GameObject* obj, LandedArwingHitReactionSta
                 }
                 break;
             case LANDED_ARWING_REACTION_DAMAGE_NEAREST:
-                range = lbl_803E3BC0;
+                range = gStaffReactionSearchDistance;
                 other = objGetNearestTypeTo(STAFF_ACTIVATED_OBJECT_GROUP, obj, &range);
                 if (other != NULL) {
-                    StaffActivatedPlacement* otherPlacement =
-                        (StaffActivatedPlacement*)other->anim.placementData;
-                    s16 siblingGameBit = ObjAnim_ReadPlacementS16(
-                        &other->anim, &otherPlacement->primaryGameBit);
+                    StaffActivatedPlacement* otherPlacement = (StaffActivatedPlacement*)other->anim.placementData;
+                    s16 siblingGameBit = ObjAnim_ReadPlacementS16(&other->anim, &otherPlacement->siblingGameBit);
                     otherState = other->extra;
                     if (siblingGameBit > 0) {
                         mainSetBits(siblingGameBit, 1);
@@ -483,9 +465,9 @@ void landed_arwing_updateHitReaction(GameObject* obj, LandedArwingHitReactionSta
             state->flags.reactionDone = 1;
         }
         state->flags.impactHandled = 1;
-        state->animationStepScale = lbl_803E3BC4;
+        state->animationStepScale = gStaffReactionStepScale;
     } else {
-        if (placement->variant == LANDED_ARWING_REACTION_JITTER) {
+        if (placement->hitReactionType == LANDED_ARWING_REACTION_JITTER) {
             obj->anim.rotY = randomGetRange(-200, 200);
             obj->anim.rotZ = randomGetRange(-200, 200);
         }
@@ -507,11 +489,9 @@ void landed_arwing_updateDamageTexture(GameObject* obj, LandedArwingHitReactionS
 
     placement = (StaffActivatedPlacement*)obj->anim.placementData;
     flags = &state->flags;
-    damageStateGameBit = ObjAnim_ReadPlacementS16(
-        &obj->anim, &placement->secondaryGameBit);
-    damagedGameBit = ObjAnim_ReadPlacementS16(
-        &obj->anim, &placement->primaryGameBit);
-    activeGameBit = damagedGameBit;
+    damageStateGameBit = ObjAnim_ReadPlacementS16(&obj->anim, &placement->damageStateGameBit);
+    damagedGameBit = ObjAnim_ReadPlacementS16(&obj->anim, &placement->damagedGameBit);
+    activeGameBit = ObjAnim_ReadPlacementS16(&obj->anim, &placement->activeGameBit);
     if (damageStateGameBit != LANDED_ARWING_GAME_BIT_NONE) {
         bit = mainGetBit(damageStateGameBit);
         flags->damageStateGameBitSet = bit;
@@ -537,12 +517,12 @@ void landed_arwing_updateDamageTexture(GameObject* obj, LandedArwingHitReactionS
     if (texture != NULL) {
         if (flags->damaged != 0) {
             if (flags->damageStateGameBitSet != 0) {
-                texture->textureId = LANDED_ARWING_DAMAGE_TEXTURE_SECOND;
+                texture->frameFixed = LANDED_ARWING_DAMAGE_TEXTURE_SECOND;
             } else {
-                texture->textureId = LANDED_ARWING_DAMAGE_TEXTURE_FIRST;
+                texture->frameFixed = LANDED_ARWING_DAMAGE_TEXTURE_FIRST;
             }
         } else {
-            texture->textureId = LANDED_ARWING_DAMAGE_TEXTURE_NONE;
+            texture->frameFixed = LANDED_ARWING_DAMAGE_TEXTURE_NONE;
         }
     }
 }

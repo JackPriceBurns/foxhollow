@@ -5,7 +5,7 @@
  */
 #include "dlls/objects/483_DIM_BossGut.h"
 
-#include "dolphin/math.h"
+#include "MSL_C/PPCEABI/bare/H/math_api.h"
 #include "main/curve.h"
 #include "main/dll/baddie_control_interface.h"
 #include "main/dll/curve_walker.h"
@@ -27,7 +27,8 @@
 #define DIMBOSSGUT2_PARTFX             0x32b
 #define DIMBOSSGUT2_OBJECT_TYPE_ID     0x49
 #define DIMBOSSGUT2_WATER_SURFACE_TYPE 0xE
-static void dimbossgut2_spawnBreathSplash(GameObject* obj, DimBossGut2Control* control, PartFxSpawnParams* effectParams) {
+static void dimbossgut2_spawnBreathSplash(GameObject* obj, DimBossGut2Control* control,
+                                          PartFxSpawnParams* effectParams) {
     u32 randomThreshold;
     f32 heightDiff;
     f32 xyScale;
@@ -44,7 +45,7 @@ static void dimbossgut2_spawnBreathSplash(GameObject* obj, DimBossGut2Control* c
             effectParams->posX = obj->anim.localPosX - xyScale * mathSinf(3.1415927f * (f32)obj->anim.rotX / 32768.0f);
             effectParams->posZ = obj->anim.localPosZ - xyScale * mathCosf(3.1415927f * (f32)obj->anim.rotX / 32768.0f);
             effectParams->scale = 0.65f * (1.0f - heightDiff / 14.0f);
-            (*gPartfxInterface)->spawnObject((void*)obj, DIMBOSSGUT2_PARTFX, effectParams, 1, -1, NULL);
+            (*gPartfxInterface)->spawnEffect(obj, DIMBOSSGUT2_PARTFX, effectParams, 1, -1, NULL);
             control->breathFxTimer = 0;
         }
     }
@@ -63,7 +64,7 @@ void dimbossgut2_updateBobAndSway(GameObject* obj, DimBossGut2State* state) {
 
     control->verticalVelocity = timeDelta * (heightDelta / 50.0f - control->turnHeightBias) + control->verticalVelocity;
 
-    obj->anim.localPosY = obj->anim.localPosY + control->verticalVelocity;
+    obj->anim.localPosY += control->verticalVelocity;
 
     obj->anim.rotY = (s16)(2048.0f * control->verticalVelocity);
 
@@ -78,8 +79,8 @@ void dimbossgut2_updateBobAndSway(GameObject* obj, DimBossGut2State* state) {
     control->swayVelocity = control->swayVelocity + (f32)((int)(rollDelta / 16) * framesThisStep);
     obj->anim.rotZ = (s16)((f32)(int)obj->anim.rotZ + control->swayVelocity);
 
-    control->verticalVelocity = control->verticalVelocity / 1.07f;
-    control->swayVelocity = control->swayVelocity / 1.04f;
+    control->verticalVelocity /= 1.07f;
+    control->swayVelocity /= 1.04f;
 }
 
 void dimbossgut2_updateTracking(GameObject* obj, DimBossGut2State* state) {
@@ -120,11 +121,11 @@ void dimbossgut2_updateTracking(GameObject* obj, DimBossGut2State* state) {
         angleScale = (f32)(s32)angleMag;
         angleScale *= 0.25f;
         if (angleScale > 1.0f) {
-            control->pathSpeed = control->pathSpeed / angleScale;
+            control->pathSpeed /= angleScale;
             control->turnHeightBias += 0.01f;
         }
         if (control->turnHeightBias > 0.0f) {
-            control->turnHeightBias = control->turnHeightBias / 1.04f;
+            control->turnHeightBias /= 1.04f;
         }
         obj->anim.localPosX = pathWalker->curve.sample[0];
         obj->anim.localPosZ = pathWalker->curve.sample[2];
@@ -134,10 +135,10 @@ void dimbossgut2_updateTracking(GameObject* obj, DimBossGut2State* state) {
                                  -(player->anim.worldPosZ - obj->anim.worldPosZ)) -
               (int)(u16)obj->anim.rotX;
         if (rel > 0x8000) {
-            rel = rel - 0xffff;
+            rel -= 0xffff;
         }
         if (rel < -0x8000) {
-            rel = rel + 0xffff;
+            rel += 0xffff;
         }
         obj->anim.rotX = (s16)(*(s16*)(long)obj + rel * framesThisStep / 3);
     }
@@ -208,16 +209,13 @@ enum {
 void DIM_BossGut2_update(GameObject* obj) {
     DimBossGut2State* state;
     int result;
-    u32 randomThreshold;
     u32 brightness;
     DimBossGut2Control* control;
     DimBossGut2Control* lightOwner;
-    f32 heightDiff;
-    f32 xyScale;
     ModelLightStruct* light;
-    uintptr_t msgB;
+    GameObject* msgB;
     u32 msgA;
-    u32 msgC;
+    void* msgC;
     PartFxSpawnParams effectParams;
 
     state = obj->extra;
@@ -227,7 +225,7 @@ void DIM_BossGut2_update(GameObject* obj) {
            result >= 0)))) {
         msgC = 0;
         do {
-            result = ObjMsg_Pop(obj, (u32*)&msgA, &msgB, (u32*)&msgC);
+            result = ObjMsg_Pop(obj, (u32*)&msgA, &msgB, &msgC);
         } while (result != 0);
         control = state->groundBaddie.control;
         dimbossgut2_spawnBreathSplash(obj, control, &effectParams);
@@ -293,7 +291,7 @@ void DIM_BossGut2_init(GameObject* obj, u8* placementAddress, int isAltVariant) 
         }
     }
     control->surfaceY += obj->anim.localPosY;
-    ObjAnim_SetCurrentMove(obj, DIMBOSSGUT2_IDLE_MOVE_ID, (f32)randomGetRange(0, 0x63) / 100.0f, 0);
+    ObjAnim_SetCurrentMove(obj, DIMBOSSGUT2_IDLE_MOVE_ID, randomGetRange(0, 0x63) / 100.0f, 0);
     ObjAnim_AdvanceCurrentMove(obj, 0.015f, timeDelta, NULL);
     control->light = objCreateLight(obj, 1);
     if (control->light != NULL) {

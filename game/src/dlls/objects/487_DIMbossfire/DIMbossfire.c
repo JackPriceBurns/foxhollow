@@ -59,7 +59,7 @@ void dimbossfire_free(GameObject* obj) {
         ModelLightStruct_free(light);
         state->light = NULL;
     }
-    (*gExpgfxInterface)->freeSource2((uintptr_t)obj);
+    (*gExpgfxInterface)->freeSource2(obj);
 }
 
 void dimbossfire_render(GameObject* obj, int renderArg2, int renderArg3, int renderArg4, int renderArg5, s8 visible) {
@@ -97,7 +97,7 @@ void dimbossfire_update(GameObject* obj) {
     } else {
         state->cooldownTimer -= timeDelta;
         if (state->cooldownTimer <= 0.0f) {
-            state->cooldownTimer = (f32)randomGetRange(DIMBOSSFIRE_COOLDOWN_MIN, DIMBOSSFIRE_COOLDOWN_MAX);
+            state->cooldownTimer = randomGetRange(DIMBOSSFIRE_COOLDOWN_MIN, DIMBOSSFIRE_COOLDOWN_MAX);
             state->flags |= DIMBOSSFIRE_FLAG_START_BURST;
             state->activeTimer = gDimbossfireActiveDurations[state->durationIndex];
             state->initialActiveTimer = state->activeTimer;
@@ -117,11 +117,11 @@ void dimbossfire_update(GameObject* obj) {
                 burstIndex = 0;
                 do {
                     if (ObjAnim_ReadPlacementS16(&obj->anim, &(placement->flameColor)) != 0) {
-                        (*gPartfxInterface)->spawnObject(obj, DIMBOSSFIRE_PARTFX_BURST_ORANGE, NULL, 2, -1, NULL);
+                        (*gPartfxInterface)->spawnEffect(obj, DIMBOSSFIRE_PARTFX_BURST_ORANGE, NULL, 2, -1, NULL);
                     } else {
-                        (*gPartfxInterface)->spawnObject(obj, DIMBOSSFIRE_PARTFX_BURST_GREEN, NULL, 2, -1, NULL);
+                        (*gPartfxInterface)->spawnEffect(obj, DIMBOSSFIRE_PARTFX_BURST_GREEN, NULL, 2, -1, NULL);
                     }
-                    burstIndex = burstIndex + 1;
+                    burstIndex += 1;
                 } while (burstIndex < DIMBOSSFIRE_BURST_COUNT);
             }
             player = Obj_GetPlayerObject();
@@ -162,11 +162,11 @@ void dimbossfire_update(GameObject* obj) {
             ObjHitbox_SetSphereRadius(&obj->anim, 0);
             ObjHits_DisableObject(obj);
         } else {
-            (*gPartfxInterface)->spawnObject(obj, DIMBOSSFIRE_PARTFX_SUSTAINED, NULL, 2, -1, NULL);
+            (*gPartfxInterface)->spawnEffect(obj, DIMBOSSFIRE_PARTFX_SUSTAINED, NULL, 2, -1, NULL);
             if (ObjAnim_ReadPlacementS16(&obj->anim, &(placement->flameColor)) != 0) {
-                (*gPartfxInterface)->spawnObject(obj, DIMBOSSFIRE_PARTFX_SUSTAINED_ORANGE, NULL, 2, -1, NULL);
+                (*gPartfxInterface)->spawnEffect(obj, DIMBOSSFIRE_PARTFX_SUSTAINED_ORANGE, NULL, 2, -1, NULL);
             } else {
-                (*gPartfxInterface)->spawnObject(obj, DIMBOSSFIRE_PARTFX_SUSTAINED_GREEN, NULL, 2, -1, NULL);
+                (*gPartfxInterface)->spawnEffect(obj, DIMBOSSFIRE_PARTFX_SUSTAINED_GREEN, NULL, 2, -1, NULL);
             }
         }
     }
@@ -182,7 +182,7 @@ void dimbossfire_init(GameObject* obj, void* placement, int isAltVariant) {
     ObjHitbox_SetSphereRadius(&obj->anim, 0);
     ObjHits_DisableObject(obj);
     if (isAltVariant == 0) {
-        state->cooldownTimer = (f32)randomGetRange(DIMBOSSFIRE_COOLDOWN_MIN, DIMBOSSFIRE_COOLDOWN_MAX);
+        state->cooldownTimer = randomGetRange(DIMBOSSFIRE_COOLDOWN_MIN, DIMBOSSFIRE_COOLDOWN_MAX);
         durationIndex = randomGetRange(0, 9);
         state->durationIndex = durationIndex;
     }

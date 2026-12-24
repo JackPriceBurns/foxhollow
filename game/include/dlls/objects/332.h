@@ -128,6 +128,7 @@ OBJECT_DESCRIPTOR_TYPE(BabyCloudRunnerDescriptor, BabyCloudRunnerInterface);
 
 #define BABY_CLOUD_RUNNER_INTERFACE(baby) ((BabyCloudRunnerInterface*)*((GameObject*)(baby))->anim.dll)
 
+STATIC_ASSERT(offsetof(BabyCloudRunnerInterface, func0A) == 0x20);
 STATIC_ASSERT(offsetof(BabyCloudRunnerInterface, tryCapture) == 0x24);
 
 int babyCloudRunner_tryCapture(GameObject* object);

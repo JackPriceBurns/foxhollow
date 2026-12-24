@@ -76,8 +76,6 @@ static void appleontree_setFallScale(AppleOnTreeState* state, f32 fallProgress) 
     }
 }
 
-
-
 void AppleOnTree_setPosition(GameObject* obj, f32* position) {
     AppleOnTreeState* state = obj->extra;
 
@@ -186,11 +184,11 @@ void appleontree_handleCollectableHit(GameObject* obj) {
         return;
 
     if (mainGetBit(GAMEBIT_SawApple) == 0) {
-        (*gObjectTriggerInterface)->setObjects(APPLE_ON_TREE_PICKUP_TRIGGER_ID, 0, 0);
+        (*gObjectTriggerInterface)->setObjects(APPLE_ON_TREE_PICKUP_TRIGGER_ID, NULL, 0);
         state->triggerGameBit = APPLE_ON_TREE_GAME_BIT_NONE;
         state->pickupMessageValue = 0;
         state->pickupMessageArgument = 1.0f;
-        ObjMsg_SendToObject(player, APPLE_ON_TREE_MESSAGE_IN_RANGE, obj, (uintptr_t)&state->triggerGameBit);
+        ObjMsg_SendToObject(player, APPLE_ON_TREE_MESSAGE_IN_RANGE, obj, &state->triggerGameBit);
         mainSetBits(GAMEBIT_SawApple, 1);
         state->flags = (u8)(state->flags | APPLE_ON_TREE_FLAG_PICKUP_PENDING);
     } else {
@@ -213,7 +211,7 @@ int AppleOnTree_getExtraSize(void) {
 }
 
 void AppleOnTree_free(GameObject* obj) {
-    (*gExpgfxInterface)->freeSource((uintptr_t)obj);
+    (*gExpgfxInterface)->freeSource(obj);
 }
 
 void AppleOnTree_render(GameObject* obj, int renderArg2, int renderArg3, int renderArg4, int renderArg5, s8 visible) {
@@ -251,13 +249,13 @@ int appleontree_bounceGroundStep(GameObject* obj, AppleOnTreeState* state, f32 p
                     r2 = (nb + q) / t;
                     r = (r > 0.0f) ? r : r2;
                 }
-                state->flightTime = state->flightTime - r;
-                state->positionY = state->positionY - state->dropHeight;
+                state->flightTime -= r;
+                state->positionY -= state->dropHeight;
                 state->dropHeight = 0.0f;
-                (obj)->anim.localPosY = state->positionY;
-                (obj)->anim.rotX = state->rotX;
-                (obj)->anim.rotY = state->rotY;
-                (obj)->anim.rotZ = state->rotZ;
+                obj->anim.localPosY = state->positionY;
+                obj->anim.rotX = state->rotX;
+                obj->anim.rotY = state->rotY;
+                obj->anim.rotZ = state->rotZ;
                 state->bounceVelocity = -state->waterAcceleration;
                 if ((state->flags & APPLE_ON_TREE_FLAG_LANDING_SFX_PLAYED) == 0) {
                     Sfx_PlayFromObject(obj, SFXTRIG_pk_fruit_lands);
@@ -265,7 +263,7 @@ int appleontree_bounceGroundStep(GameObject* obj, AppleOnTreeState* state, f32 p
                 }
                 return 1;
             } else if (b < 0.1f) {
-                (obj)->anim.localPosY = state->positionY;
+                obj->anim.localPosY = state->positionY;
                 state->gravity = zero;
                 state->bounceVelocity = zero;
                 return 1;
@@ -274,7 +272,7 @@ int appleontree_bounceGroundStep(GameObject* obj, AppleOnTreeState* state, f32 p
                 f32 q;
                 f32 t;
                 f32 r;
-                m = m + state->extraAcceleration;
+                m += state->extraAcceleration;
                 g = 4.0f * m;
                 q = sqrtf(b * b - g * state->dropHeight);
                 t = 2.0f * m;
@@ -294,13 +292,13 @@ int appleontree_bounceGroundStep(GameObject* obj, AppleOnTreeState* state, f32 p
                     r2 = (nb + q) / t;
                     r = (r > 0.0f) ? r : r2;
                 }
-                state->flightTime = state->flightTime - r;
-                (obj)->anim.localPosY = state->positionY;
+                state->flightTime -= r;
+                obj->anim.localPosY = state->positionY;
                 state->bounceVelocity *= 0.66667f;
                 return 0;
             }
         } else {
-            (obj)->anim.localPosY = positionY;
+            obj->anim.localPosY = positionY;
             return 1;
         }
     }
@@ -338,8 +336,8 @@ int appleontree_bounceWaterStep(GameObject* obj, AppleOnTreeState* state, f32 po
                 r2 = (nb + q) / t;
                 r = (r > 0.0f) ? r : r2;
             }
-            state->flightTime = state->flightTime - r;
-            state->positionY = state->positionY - state->dropHeight;
+            state->flightTime -= r;
+            state->positionY -= state->dropHeight;
             rad = 0.0f;
             state->dropHeight = rad;
             obj->anim.localPosY = state->positionY;
@@ -352,7 +350,7 @@ int appleontree_bounceWaterStep(GameObject* obj, AppleOnTreeState* state, f32 po
             }
             state->extraAcceleration = state->waterAcceleration;
             (*gWaterfxInterface)
-                ->spawnSplashBurst((void*)obj, obj->anim.localPosX, state->splashPositionY, obj->anim.localPosZ, rad);
+                ->spawnSplashBurst(obj, obj->anim.localPosX, state->splashPositionY, obj->anim.localPosZ, rad);
             return 0;
         } else {
             obj->anim.localPosY = positionY;
@@ -385,7 +383,7 @@ int appleontree_bounceWaterStep(GameObject* obj, AppleOnTreeState* state, f32 po
             r2 = (nb + q) / t;
             r = (r > 0.0f) ? r : r2;
         }
-        state->flightTime = state->flightTime - r;
+        state->flightTime -= r;
         obj->anim.localPosY = state->positionY;
         state->extraAcceleration = 0.0401f;
         state->bounceVelocity = -0.02f;
@@ -454,8 +452,8 @@ void AppleOnTree_update(GameObject* obj) {
                 int burstIndex;
                 burstIndex = 0;
                 do {
-                    (*gPartfxInterface)->spawnObject(obj, APPLE_ON_TREE_PARTICLE_BURST, NULL, 2, -1, NULL);
-                    burstIndex = burstIndex + 1;
+                    (*gPartfxInterface)->spawnEffect(obj, APPLE_ON_TREE_PARTICLE_BURST, NULL, 2, -1, NULL);
+                    burstIndex += 1;
                 } while (burstIndex < APPLE_ON_TREE_PARTICLE_BURST_COUNT);
                 if (obj->anim.hitReactState != NULL) {
                     ObjHits_DisableObject(obj);
@@ -479,8 +477,8 @@ void AppleOnTree_update(GameObject* obj) {
                                  gameBitValue != 0)))) {
                 particleIndex = 0;
                 do {
-                    (*gPartfxInterface)->spawnObject(obj, APPLE_ON_TREE_PARTICLE_BURST, NULL, 2, -1, NULL);
-                    particleIndex = particleIndex + 1;
+                    (*gPartfxInterface)->spawnEffect(obj, APPLE_ON_TREE_PARTICLE_BURST, NULL, 2, -1, NULL);
+                    particleIndex += 1;
                 } while (particleIndex < APPLE_ON_TREE_PARTICLE_BURST_COUNT);
                 if (obj->anim.hitReactState != NULL) {
                     ObjHits_DisableObject(obj);
@@ -491,8 +489,8 @@ void AppleOnTree_update(GameObject* obj) {
             } else if (frac > self->ripeEnd) {
                 particleIndex = 0;
                 do {
-                    (*gPartfxInterface)->spawnObject(obj, APPLE_ON_TREE_PARTICLE_BURST, NULL, 2, -1, NULL);
-                    particleIndex = particleIndex + 1;
+                    (*gPartfxInterface)->spawnEffect(obj, APPLE_ON_TREE_PARTICLE_BURST, NULL, 2, -1, NULL);
+                    particleIndex += 1;
                 } while (particleIndex < APPLE_ON_TREE_PARTICLE_BURST_COUNT);
                 self->animState = APPLE_ON_TREE_STATE_FALLING;
             } else if ((*gSkyInterface)->getSunPosition(&sunTime) != 0) {
@@ -504,7 +502,7 @@ void AppleOnTree_update(GameObject* obj) {
         case APPLE_ON_TREE_STATE_FALLING:
             if (frac > self->fallEnd) {
                 texture = objFindTexture(obj, 0, 0);
-                texture->textureId = 0;
+                texture->frameFixed = 0;
                 self->fallScale = 1.0f;
                 obj->anim.rootMotionScale = obj->anim.modelInstance->rootMotionScaleBase;
                 Obj_SetActiveModelIndex(obj, APPLE_ON_TREE_FALLEN_MODEL_INDEX);
@@ -517,10 +515,10 @@ void AppleOnTree_update(GameObject* obj) {
                                 (self->fallEnd - self->ripeEnd));
                 fa = self->elapsedTime;
                 fc = fa * fa;
-                fc = fc * fc;
+                fc *= fc;
                 state = 0x100 - (int)((fc * fc) / self->fallBlendDivisor);
                 texture = objFindTexture(obj, 0, 0);
-                texture->textureId = state;
+                texture->frameFixed = state;
                 self->fallScale = 0.75f * fallProgress + 0.25f;
                 obj->anim.rootMotionScale =
                     obj->anim.modelInstance->rootMotionScaleBase * self->fallScale;
@@ -566,7 +564,7 @@ void AppleOnTree_update(GameObject* obj) {
                     } else {
                         placement = appleontree_bounceGroundStep(obj, self, fc);
                     }
-                    iteration = iteration + 1;
+                    iteration += 1;
                     if (!((iteration == 100) || (iteration != 0x66)))
                         break;
                 }
@@ -577,7 +575,7 @@ void AppleOnTree_update(GameObject* obj) {
                     obj->anim.rotZ = (f32)self->rotZ * fb;
                 }
                 texture = objFindTexture(obj, 0, 0);
-                texture->textureId = (int)(64.0f * frac);
+                texture->frameFixed = (int)(64.0f * frac);
                 appleontree_handleCollectableHit(obj);
             }
             break;
@@ -671,7 +669,7 @@ void AppleOnTree_init(GameObject* obj, AppleOnTreePlacement* placement) {
             } else {
                 AppleOnTreeState* reread = obj->extra;
                 texture = objFindTexture(obj, 0, 0);
-                texture->textureId = 0;
+                texture->frameFixed = 0;
                 reread->fallScale = 1.0f;
                 obj->anim.rootMotionScale = obj->anim.modelInstance->rootMotionScaleBase;
                 Obj_SetActiveModelIndex(obj, APPLE_ON_TREE_FALLEN_MODEL_INDEX);

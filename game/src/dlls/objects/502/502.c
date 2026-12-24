@@ -46,18 +46,17 @@ void dll502_hitDetect(void) {
 }
 
 void dll502_update(GameObject* obj) {
+    GameObject* parent;
+
     if (obj->anim.romDefNo == DLL1F6_SEQUENCE_FLUTTER) {
-        ObjAnim_AdvanceCurrentMove(obj, 0.007f, framesThisStep, NULL);
-        return;
-    }
-
-    if (obj->anim.romDefNo == DLL1F6_SEQUENCE_TIED) {
+        ObjAnim_AdvanceCurrentMove(obj, 0.007f, (f32)(u32)framesThisStep, NULL);
+    } else if (obj->anim.romDefNo == DLL1F6_SEQUENCE_TIED) {
         Obj_GetPlayerObject();
-        dll502_updateTiedSwing(obj, obj->anim.parent);
-        return;
+        parent = obj->anim.parent;
+        dll502_updateTiedSwing(obj, parent);
+    } else {
+        ObjAnim_AdvanceCurrentMove(obj, 0.02f, (f32)(u32)framesThisStep, NULL);
     }
-
-    ObjAnim_AdvanceCurrentMove(obj, 0.02f, framesThisStep, NULL);
 }
 
 void dll502_init(GameObject* obj, const Dll1F6PlacementView* placement) {

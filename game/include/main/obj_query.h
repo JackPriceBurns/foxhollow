@@ -4,6 +4,6 @@
 #include "game/objects/object.h"
 
 int Obj_IsObjectAlive(GameObject* obj);
-int Obj_GetYawDeltaToObject(GameObject* obj, GameObject* target, f32* distanceOut);
+s16 Obj_GetYawDeltaToObject(GameObject* obj, GameObject* target, f32* distanceOut);
 
 #endif /* MAIN_OBJ_QUERY_H_ */

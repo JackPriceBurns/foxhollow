@@ -3,7 +3,7 @@
  */
 #include "main/dll/CAM/dll_0045_camTalk.h"
 
-#include "dolphin/math.h"
+#include "MSL_C/PPCEABI/bare/H/math_api.h"
 #include "game/objects/object.h"
 #include "main/camera_interface.h"
 #include "main/frame_timing.h"
@@ -32,8 +32,6 @@ static void CameraModeTalk_resetSmoothing(CameraModeTalkState* state) {
 }
 
 void CameraModeTalk_update(CameraObject* camera) {
-    f32 rollSmoothing;
-    f32 rollStep;
     int targetAngle;
     f32 followDist;
     f32 heightT;
@@ -56,9 +54,9 @@ void CameraModeTalk_update(CameraObject* camera) {
     f32 matrix[16];
 
     (*gCameraInterface)->getDefaultHandlerEntry();
-    target = (GameObject*)camera->anim.targetObj;
+    target = (GameObject*)camera->focusObject;
     if (target != NULL) {
-        camera->fov = 85.0f;
+        camera->fovY = 85.0f;
         targetTransform.x = target->anim.worldPosX;
         targetTransform.y = target->anim.worldPosY;
         targetTransform.z = target->anim.worldPosZ;
@@ -74,7 +72,7 @@ void CameraModeTalk_update(CameraObject* camera) {
         yawSmoothing = 0.1f;
         yawTarget = 12.0f * state->turnInput;
         state->smoothedYawOffset += yawSmoothing * (yawTarget - state->smoothedYawOffset);
-        camera->anim.rotX = camera->anim.rotX + gCameraModeTalkState->smoothedYawOffset;
+        camera->anim.rotX += gCameraModeTalkState->smoothedYawOffset;
         targetAngle = 3072.0f - gCameraModeTalkState->pitchTarget;
         cameraAngle = camera->anim.rotY;
         angleDelta = targetAngle - cameraAngle;
@@ -82,7 +80,7 @@ void CameraModeTalk_update(CameraObject* camera) {
             angleDelta = angleDelta - 0xFFFF;
         }
         if (angleDelta < -0x8000) {
-            angleDelta = angleDelta + 0xFFFF;
+            angleDelta += 0xFFFF;
         }
         camera->anim.rotY += (angleDelta >> 3);
         sinYaw = mathSinf(3.14159274f * (camera->anim.rotX - 0x4000) / 32768.0f);
@@ -99,7 +97,7 @@ void CameraModeTalk_update(CameraObject* camera) {
         followTermA = followDist * sinPitch;
         followTermB = followDist * cosPitch;
         cosYaw = followTermB * cosYaw;
-        followTermB = followTermB * sinYaw;
+        followTermB *= sinYaw;
         camera->anim.worldPosX = pivotX + cosYaw;
         camera->anim.worldPosY = pivotY + followTermA;
         camera->anim.worldPosZ = pivotZ + followTermB;
@@ -110,11 +108,9 @@ void CameraModeTalk_update(CameraObject* camera) {
             angleDelta = angleDelta - 0xFFFF;
         }
         if (angleDelta < -0x8000) {
-            angleDelta = angleDelta + 0xFFFF;
+            angleDelta += 0xFFFF;
         }
-        rollStep = angleDelta * timeDelta;
-        rollSmoothing = 0.0625f;
-        camera->anim.rotZ += rollStep * rollSmoothing;
+        camera->anim.rotZ += (angleDelta * timeDelta) / 16.0f;
         Obj_TransformWorldPointToLocal(camera->anim.worldPosX, camera->anim.worldPosY, camera->anim.worldPosZ,
                                        &camera->anim.localPosX, &camera->anim.localPosY, &camera->anim.localPosZ,
                                        (GameObject*)camera->anim.parent);
@@ -126,7 +122,7 @@ void CameraModeTalk_init(CameraObject* camera) {
         gCameraModeTalkState = (CameraModeTalkState*)mmAlloc(sizeof(CameraModeTalkState), 0xF, 0);
     }
     memset(gCameraModeTalkState, 0, sizeof(CameraModeTalkState));
-    gCameraModeTalkState->entryFov = camera->fov;
+    gCameraModeTalkState->entryFov = camera->fovY;
     gCameraModeTalkState->defaultFov = 85.0f;
     gCameraModeTalkState->defaultScale = 1.0f;
     gCameraModeTalkState->followDistance = 50.0f;

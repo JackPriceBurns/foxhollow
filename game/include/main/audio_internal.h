@@ -41,26 +41,6 @@ typedef struct AudioArqRequestEntry {
 
 STATIC_ASSERT(sizeof(AudioArqRequestEntry) == 0x30);
 
-typedef struct AudioDvdStreamContext {
-    DVDCommandBlock preparedCommand;
-    DVDCommandBlock stopAtEndCommand;
-    DVDFileInfo fileInfo;
-    u8 pad9C[4];
-} AudioDvdStreamContext;
-
-STATIC_ASSERT(sizeof(AudioDvdStreamContext) == 0xA0);
-STATIC_ASSERT(offsetof(AudioDvdStreamContext, preparedCommand) == 0x00);
-STATIC_ASSERT(offsetof(AudioDvdStreamContext, stopAtEndCommand) == 0x30);
-STATIC_ASSERT(offsetof(AudioDvdStreamContext, fileInfo) == 0x60);
-
-typedef struct AudioDvdStreamStorage {
-    DVDCommandBlock currentCommand;
-    AudioDvdStreamContext prepared;
-} AudioDvdStreamStorage;
-
-STATIC_ASSERT(sizeof(AudioDvdStreamStorage) == 0xD0);
-STATIC_ASSERT(offsetof(AudioDvdStreamStorage, prepared) == 0x30);
-
 typedef struct MusicTrackSlot {
     s16 id;
     u8 groupId;
@@ -206,9 +186,6 @@ extern s32 gAudioStreamPreparingId;
 extern s32 gAudioStreamPreparedId;
 extern f32 gAudioStreamEndPos;
 extern f32 gAudioStreamPos;
-extern DVDCommandBlock gAudioStreamDvdBlockCurrent;
-extern AudioDvdStreamContext gAudioStreamDvdBlockPrepared;
-extern char sDvdCancelStreamWarning[];
 extern volatile int gAudioArqRequestDone;
 extern int gAudioArqRequestIndex;
 extern AudioArqRequestEntry gAudioArqRequests[];
@@ -247,7 +224,6 @@ extern char sMusicTriggersLoadedCallbackLoadError[];
 extern char sStreamsLoadedCallbackLoadError[];
 extern StreamEntry* gStreamsData;
 extern int gStreamsCount;
-extern int gAudioStreamFadeTable[];
 extern MusicTrigger* gMusicTriggersData;
 extern int gMusicTriggersCount;
 extern s8 gAudioSoundMode;

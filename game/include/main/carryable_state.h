@@ -6,14 +6,14 @@
 typedef enum CarryableCarryState {
     CARRY_STATE_RESTING = 0,
     CARRY_STATE_GRABBED = 1,
-    CARRY_STATE_PUTDOWN = 2,
+    CARRY_STATE_PUTDOWN = 2
 } CarryableCarryState;
 
 typedef enum CarryableStateFlags {
     CARRYABLE_FLAG_JUST_GRABBED = 0x01,
     CARRYABLE_FLAG_GRAVITY_DISABLED = 0x02,
     CARRYABLE_FLAG_DROP_DISABLED = 0x04,
-    CARRYABLE_FLAG_SUPPRESS_POS_SAVE = 0x08,
+    CARRYABLE_FLAG_SUPPRESS_POS_SAVE = 0x08
 } CarryableStateFlags;
 
 typedef struct CarryableState {
@@ -37,4 +37,4 @@ STATIC_ASSERT(offsetof(CarryableState, surfaceType) == 0x08);
 STATIC_ASSERT(offsetof(CarryableState, unk09) == 0x09);
 STATIC_ASSERT(sizeof(CarryableState) == 0x0A);
 
-#endif
+#endif /* MAIN_CARRYABLE_STATE_H_ */

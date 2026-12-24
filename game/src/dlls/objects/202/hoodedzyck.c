@@ -1,5 +1,5 @@
 #include "dlls/objects/202.h"
-#include "dolphin/math.h"
+#include "MSL_C/PPCEABI/bare/H/math_api.h"
 #include "game/objects/object.h"
 #include "game/objects/object_setup.h"
 #include "main/audio/sfx.h"
@@ -25,10 +25,9 @@
 #include "sys/objects.h"
 #include "sys/objects/lifecycle.h"
 #include "main/dll/baddie_state.h"
-#include "main/dll/dll_00C9_enemy.h"
+#include "dlls/objects/201_Baddie.h"
 #include "main/dll/wispbaddie_baddie.h"
 #include "main/audio/sfx_ids.h"
-#include "main/dll/baddie_setmove.h"
 #include "main/pad.h"
 #include "main/dll/seqobj11d_ext.h"
 #include "main/dll/wispbaddieseq_ext.h"
@@ -45,7 +44,7 @@
 #include "main/dll/player_target.h"
 #include "main/dll/player.h"
 #include "dlls/objects/225_WispBaddie.h"
-#include "main/trig_float_helpers.h"
+#include "MSL_C/PPCEABI/bare/H/angle_vectors.h"
 #include "main/obj_link.h"
 #include "main/objfx.h"
 #include "main/objtexture.h"
@@ -58,7 +57,7 @@
 #include "main/dll/magicPlant.h"
 #include "main/dll/kooshy.h"
 #include "main/dll/weevil.h"
-#include "main/trig.h"
+#include "MSL_C/PPCEABI/bare/H/trig16.h"
 #include "main/dll/waterfx_interface.h"
 #include "main/dll/fall_ladders.h"
 #include "main/dll/fireflyLantern.h"
@@ -93,7 +92,7 @@ extern f32 gHoodedZyckLargeTargetSpeedScale;
 extern f32 gHoodedZyckEmergeMoveSpeed;
 
 static void hoodedZyck_tickPhaseTimer(EnemyState* st) {
-    st->duster.phaseTimer = st->duster.phaseTimer - timeDelta;
+    st->duster.phaseTimer -= timeDelta;
     if (st->duster.phaseTimer <= 0.0f) {
         st->duster.phaseTimer = (f32)(int)randomGetRange(0x3c, 0x78);
     }
@@ -114,17 +113,19 @@ static int hoodedZyck_getAngleDelta(GameObject* obj, GameObject* target) {
 
 void hoodedZyckUpdateWhileFrozen(GameObject* obj, u8* state, GameObject* attacker, int eventKind, int wpad0, int wpad1,
                                  Vec* wpad2, int wpad3) {
+    EnemyState* enemyState = (EnemyState*)state;
     if (eventKind == 0x10) {
-        ((EnemyState*)state)->flags2E8 = ((EnemyState*)state)->flags2E8 | 0x20;
+        enemyState->flags2E8 |= 0x20;
     } else {
-        ((EnemyState*)state)->flags2E8 = ((EnemyState*)state)->flags2E8 | 8;
-        Sfx_PlayFromObject((GameObject*)obj, SFXTRIG_dn_boar1_c_244);
-        ((EnemyState*)state)->current = 0;
+        enemyState->flags2E8 |= 8;
+        Sfx_PlayFromObject(obj, SFXTRIG_dn_boar1_c_244);
+        enemyState->current = 0;
     }
     return;
 }
 
 void hoodedZyck_updateIdle(GameObject* obj, void* state) {
+    EnemyState* enemyState = (EnemyState*)state;
     bool resetting;
     int groundHit;
     u8 noHit;
@@ -135,61 +136,62 @@ void hoodedZyck_updateIdle(GameObject* obj, void* state) {
     float sinYaw;
     float hitOut[22];
 
-    hoodedZyck_tickPhaseTimer((EnemyState*)state);
-    if (((EnemyState*)state)->duster.decoyTimer != 0.0f) {
+    hoodedZyck_tickPhaseTimer(enemyState);
+    if (enemyState->duster.decoyTimer != 0.0f) {
         ObjHits_DisableObject(obj);
-        if ((obj)->anim.currentMove != 5) {
+        if (obj->anim.currentMove != 5) {
             baddieSetMove(obj, state, 5, gHoodedZyckEmergeMoveSpeed, 0, 0);
-        } else if ((((EnemyState*)state)->controlFlags & BADDIE_CONTROL_SEQUENCE_DRIVEN) != 0) {
+        } else if ((enemyState->controlFlags & BADDIE_CONTROL_SEQUENCE_DRIVEN) != 0) {
             ObjHits_EnableObject(obj);
-            ((EnemyState*)state)->duster.decoyTimer = 0.0f;
+            enemyState->duster.decoyTimer = 0.0f;
         }
-        (obj)->anim.alpha = 0xff;
+        obj->anim.alpha = 0xff;
         resetting = true;
     } else {
         resetting = false;
     }
     if (!resetting) {
-        (obj)->anim.rotX = (short)((obj)->anim.rotX + ((EnemyState*)state)->phaseAngle);
-        fromPos[0] = (obj)->anim.localPosX;
-        fromPos[1] = (obj)->anim.localPosY;
-        fromPos[2] = (obj)->anim.localPosZ;
-        angleToVec2Fast((u32)(u16)(obj)->anim.rotX, &sinYaw, &cosYaw);
-        toPos[0] = (obj)->anim.localPosX - 10.0f * sinYaw;
-        toPos[1] = 5.0f + (obj)->anim.localPosY;
-        toPos[2] = (obj)->anim.localPosZ - 10.0f * cosYaw;
-        groundHit = trackGetLineIntersect(fromPos, toPos, 0.0f, 3, (TrackBBoxHit*)hitOut, obj,
-                                          (u32)((EnemyState*)state)->pathControl.primaryHitType, 0xffffffff, 0xff, 0);
+        obj->anim.rotX = (short)(obj->anim.rotX + enemyState->phaseAngle);
+        fromPos[0] = obj->anim.localPosX;
+        fromPos[1] = obj->anim.localPosY;
+        fromPos[2] = obj->anim.localPosZ;
+        angleToVec2Fast((u32)(u16)obj->anim.rotX, &sinYaw, &cosYaw);
+        toPos[0] = obj->anim.localPosX - 10.0f * sinYaw;
+        toPos[1] = 5.0f + obj->anim.localPosY;
+        toPos[2] = obj->anim.localPosZ - 10.0f * cosYaw;
+        groundHit = trackGetLineIntersect(fromPos, toPos, 0.0f, 3, (TrackLineIntersectResult*)hitOut, obj,
+                                          (u32)enemyState->bboxTraceFlags, 0xffffffff, 0xff, 0);
         noHit = !(groundHit & 0xff);
-        if (!noHit || ((((EnemyState*)state)->controlFlags & BADDIE_CONTROL_SEQUENCE_DRIVEN) != 0)) {
-            if (noHit && (obj)->anim.currentMove != 0) {
-                ((EnemyState*)state)->phaseAngle = 0;
+        if (!noHit || ((enemyState->controlFlags & BADDIE_CONTROL_SEQUENCE_DRIVEN) != 0)) {
+            if (noHit && obj->anim.currentMove != 0) {
+                enemyState->phaseAngle = 0;
                 baddieSetMove(obj, state, 0, 1.0f, 0, 1);
             } else {
                 float fz;
                 baddieSetMove(obj, state, 1, 0.75f, 0, 0);
                 fz = 0.0f;
-                (obj)->anim.velocityX = fz;
-                (obj)->anim.velocityY = fz;
-                (obj)->anim.velocityZ = fz;
+                obj->anim.velocityX = fz;
+                obj->anim.velocityY = fz;
+                obj->anim.velocityZ = fz;
                 randBit = randomGetRange(0, 1);
-                ((EnemyState*)state)->phaseAngle = (u16)((randBit - 1) * 0x12c);
+                enemyState->phaseAngle = (u16)((randBit - 1) * 0x12c);
             }
         }
-        (obj)->anim.rotY = ((EnemyState*)state)->pathControl.tiltPitch;
-        (obj)->anim.rotZ = ((EnemyState*)state)->pathControl.tiltRoll;
+        obj->anim.rotY = enemyState->spawnRotY;
+        obj->anim.rotZ = enemyState->spawnRotZ;
     }
     return;
 }
 
 void hoodedZyck_updateB(GameObject* obj, u8* state) {
+    EnemyState* enemyState = (EnemyState*)state;
     f32 scale;
     int moved;
     int turnRaw;
     u8 noHit;
     u16 mag;
-    TrackBBoxHit bufA;
-    TrackBBoxHit bufB;
+    TrackLineIntersectResult bufA;
+    TrackLineIntersectResult bufB;
     f32 tgtA[3];
     f32 posA[3];
     f32 tgtB[3];
@@ -206,18 +208,18 @@ void hoodedZyck_updateB(GameObject* obj, u8* state) {
         if (n == 0.0f) {
             scale = 10.0f;
         }
-        scale = scale / 10.0f;
+        scale /= 10.0f;
     }
 
-    hoodedZyck_tickPhaseTimer((EnemyState*)state);
+    hoodedZyck_tickPhaseTimer(enemyState);
 
-    if (((EnemyState*)state)->crawler.emergeTimer != 0.0f) {
+    if (enemyState->crawler.emergeTimer != 0.0f) {
         ObjHits_DisableObject(obj);
         if (obj->anim.currentMove != 5) {
             baddieSetMove(obj, state, 5, gHoodedZyckEmergeMoveSpeed, 0, 0);
-        } else if ((((EnemyState*)state)->controlFlags & BADDIE_CONTROL_SEQUENCE_DRIVEN) != 0) {
+        } else if ((enemyState->controlFlags & BADDIE_CONTROL_SEQUENCE_DRIVEN) != 0) {
             ObjHits_EnableObject(obj);
-            ((EnemyState*)state)->crawler.emergeTimer = 0.0f;
+            enemyState->crawler.emergeTimer = 0.0f;
         }
         obj->anim.alpha = 0xff;
         moved = 1;
@@ -230,7 +232,7 @@ void hoodedZyck_updateB(GameObject* obj, u8* state) {
         f32 diff;
         GameObject* other;
 
-        *(s16*)obj = *(s16*)obj + ((EnemyState*)state)->phaseAngle;
+        *(s16*)obj = *(s16*)obj + enemyState->phaseAngle;
         posA[0] = obj->anim.localPosX;
         posA[1] = obj->anim.localPosY;
         posA[2] = obj->anim.localPosZ;
@@ -238,10 +240,9 @@ void hoodedZyck_updateB(GameObject* obj, u8* state) {
         tgtA[0] = -(10.0f * sinA - obj->anim.localPosX);
         tgtA[1] = 5.0f + obj->anim.localPosY;
         tgtA[2] = -(10.0f * cosA - obj->anim.localPosZ);
-        noHit = !(u8)trackGetLineIntersect(posA, tgtA, 0.0f, 3, &bufA, obj,
-                                           ((EnemyState*)state)->pathControl.primaryHitType, -1, 0xff, 0);
-        ang = getAngle(obj->anim.localPosX - ((GameObject*)((EnemyState*)state)->trackedObj)->anim.localPosX,
-                       obj->anim.localPosZ - ((GameObject*)((EnemyState*)state)->trackedObj)->anim.localPosZ) &
+        noHit = !(u8)trackGetLineIntersect(posA, tgtA, 0.0f, 3, &bufA, obj, enemyState->bboxTraceFlags, -1, 0xff, 0);
+        ang = getAngle(obj->anim.localPosX - ((GameObject*)enemyState->trackedObj)->anim.localPosX,
+                       obj->anim.localPosZ - ((GameObject*)enemyState->trackedObj)->anim.localPosZ) &
               0xffff;
         diff = (f32)(int)(ang - ((int)*(s16*)obj & 0xffffu));
         if (diff > 32768.0f) {
@@ -261,13 +262,9 @@ void hoodedZyck_updateB(GameObject* obj, u8* state) {
             if (other != NULL) {
                 s16 yaw = Obj_GetYawDeltaToObject(obj, other, &range);
                 int t;
-                if (yaw < -300) {
-                    yaw = -300;
-                } else if (yaw > 300) {
-                    yaw = 300;
-                }
+                yaw = (yaw < -300) ? -300 : ((yaw > 300) ? 300 : yaw);
                 t = yaw;
-                ((EnemyState*)state)->phaseAngle = t;
+                enemyState->phaseAngle = t;
                 t = yaw >= 0 ? yaw : -yaw;
                 if (t < 0x4000) {
                     *(s16*)obj = -*(s16*)obj;
@@ -278,27 +275,26 @@ void hoodedZyck_updateB(GameObject* obj, u8* state) {
                     tgtB[0] = -(10.0f * sinB - obj->anim.localPosX);
                     tgtB[1] = 5.0f + obj->anim.localPosY;
                     tgtB[2] = -(10.0f * cosB - obj->anim.localPosZ);
-                    if ((u8)trackGetLineIntersect(posB, tgtB, 0.0f, 3, &bufB, obj,
-                                                  ((EnemyState*)state)->pathControl.primaryHitType, -1, 0xff, 0) == 0) {
-                        if ((((EnemyState*)state)->controlFlags & BADDIE_CONTROL_SEQUENCE_DRIVEN) != 0) {
+                    if ((u8)trackGetLineIntersect(posB, tgtB, 0.0f, 3, &bufB, obj, enemyState->bboxTraceFlags, -1, 0xff,
+                                                  0) == 0) {
+                        if ((enemyState->controlFlags & BADDIE_CONTROL_SEQUENCE_DRIVEN) != 0) {
                             baddieSetMove(obj, state, 7, 1.0f / (2.0f * scale), 0, 1);
                         }
-                        obj->anim.rotY = ((EnemyState*)state)->pathControl.tiltPitch;
-                        obj->anim.rotZ = ((EnemyState*)state)->pathControl.tiltRoll;
+                        obj->anim.rotY = enemyState->spawnRotY;
+                        obj->anim.rotZ = enemyState->spawnRotZ;
                     }
                     *(s16*)obj = -*(s16*)obj;
                 }
                 return;
             }
         }
-        if (((EnemyState*)state)->trackedObj != NULL &&
-            ((GameObject*)((EnemyState*)state)->trackedObj)->anim.hitboxScale > 56.0f) {
-            ((EnemyState*)state)->sightRange = gHoodedZyckLargeTargetSpeedScale;
+        if (enemyState->trackedObj != NULL && ((GameObject*)enemyState->trackedObj)->anim.hitboxScale > 56.0f) {
+            enemyState->sightRange = gHoodedZyckLargeTargetSpeedScale;
         }
-        if ((((EnemyState*)state)->controlFlags & BADDIE_CONTROL_SEQUENCE_DRIVEN) != 0 || noHit == 0 ||
+        if ((enemyState->controlFlags & BADDIE_CONTROL_SEQUENCE_DRIVEN) != 0 || noHit == 0 ||
             (mag < 3000 && noHit != 0 && obj->anim.currentMove != 0)) {
             if (noHit != 0 && mag < 3000) {
-                ((EnemyState*)state)->phaseAngle = 0;
+                enemyState->phaseAngle = 0;
                 baddieSetMove(obj, state, 0, 1.0f / scale, 0, 1);
             } else {
                 baddieSetMove(obj, state, 1, 0.75f / scale, 0, 0);
@@ -309,34 +305,35 @@ void hoodedZyck_updateB(GameObject* obj, u8* state) {
                     obj->anim.velocityZ = z;
                 }
                 if (mag < 3000) {
-                    ((EnemyState*)state)->phaseAngle = (randomGetRange(0, 1) - 1) * 300;
+                    enemyState->phaseAngle = (randomGetRange(0, 1) - 1) * 300;
                 } else if ((s16)turnRaw < 0) {
-                    ((EnemyState*)state)->phaseAngle = 0xfed4;
+                    enemyState->phaseAngle = 0xfed4;
                 } else {
-                    ((EnemyState*)state)->phaseAngle = 300;
+                    enemyState->phaseAngle = 300;
                 }
             }
         }
-        obj->anim.rotY = ((EnemyState*)state)->pathControl.tiltPitch;
-        obj->anim.rotZ = ((EnemyState*)state)->pathControl.tiltRoll;
+        obj->anim.rotY = enemyState->spawnRotY;
+        obj->anim.rotZ = enemyState->spawnRotZ;
     }
 }
 
 void hoodedZyck_update(GameObject* obj, u8* state) {
+    EnemyState* enemyState = (EnemyState*)state;
     int moved;
     int turnRaw;
     u16 mag;
     u32 grabbed;
 
-    hoodedZyck_tickPhaseTimer((EnemyState*)state);
+    hoodedZyck_tickPhaseTimer(enemyState);
 
-    if (((EnemyState*)state)->crawler.emergeTimer != 0.0f) {
+    if (enemyState->crawler.emergeTimer != 0.0f) {
         ObjHits_DisableObject(obj);
         if (obj->anim.currentMove != 5) {
             baddieSetMove(obj, state, 5, gHoodedZyckEmergeMoveSpeed, 0, 0);
-        } else if ((((EnemyState*)state)->controlFlags & BADDIE_CONTROL_SEQUENCE_DRIVEN) != 0) {
+        } else if ((enemyState->controlFlags & BADDIE_CONTROL_SEQUENCE_DRIVEN) != 0) {
             ObjHits_EnableObject(obj);
-            ((EnemyState*)state)->crawler.emergeTimer = 0.0f;
+            enemyState->crawler.emergeTimer = 0.0f;
         }
         obj->anim.alpha = 0xff;
         moved = 1;
@@ -346,42 +343,42 @@ void hoodedZyck_update(GameObject* obj, u8* state) {
 
     if (moved == 0) {
         f32 z;
-        *(s16*)obj = (f32)((EnemyState*)state)->phaseAngle * timeDelta + (f32)(int)*(s16*)obj;
+        *(s16*)obj = (f32)enemyState->phaseAngle * timeDelta + (f32)(int)*(s16*)obj;
         z = 0.0f;
         obj->anim.velocityX = z;
         obj->anim.velocityY = z;
         obj->anim.velocityZ = z;
         ObjHits_SetHitVolumeSlot(&obj->anim, FIRECRAWLER_HIT_VOLUME_SLOT, 1, -1);
-        turnRaw = hoodedZyck_getAngleDelta(obj, (GameObject*)((EnemyState*)state)->trackedObj);
+        turnRaw = hoodedZyck_getAngleDelta(obj, (GameObject*)enemyState->trackedObj);
         {
             int t = (s16)turnRaw;
             mag = (u16)(t >= 0 ? t : -t);
         }
         ObjHits_EnableObject(obj);
-        grabbed = ((EnemyState*)state)->controlFlags & BADDIE_CONTROL_SEQUENCE_DRIVEN;
+        grabbed = enemyState->controlFlags & BADDIE_CONTROL_SEQUENCE_DRIVEN;
         if (grabbed != 0 && obj->anim.currentMove == 6) {
             baddieSetMove(obj, state, 4, gHoodedZyckFollowUpMoveSpeed, 0, 1);
         } else {
             if (grabbed != 0 || (mag < 1000 && obj->anim.currentMove != 2 && obj->anim.currentMove != 4 &&
                                  obj->anim.currentMove != 6)) {
                 if (mag < 1000) {
-                    if (((EnemyState*)state)->sightRange < 40.0f) {
+                    if (enemyState->sightRange < 40.0f) {
                         baddieSetMove(obj, state, 2, 0.75f, 0, 0);
                     } else {
                         baddieSetMove(obj, state, 6, gHoodedZyckLungeMoveSpeed, 0, 0);
                     }
-                    ((EnemyState*)state)->phaseAngle = 0;
+                    enemyState->phaseAngle = 0;
                 } else {
                     baddieSetMove(obj, state, 1, 0.75f, 0, 0);
                     if ((s16)turnRaw < 0) {
-                        ((EnemyState*)state)->phaseAngle = 0xfed4;
+                        enemyState->phaseAngle = 0xfed4;
                     } else {
-                        ((EnemyState*)state)->phaseAngle = 300;
+                        enemyState->phaseAngle = 300;
                     }
                 }
             }
-            obj->anim.rotY = ((EnemyState*)state)->pathControl.tiltPitch;
-            obj->anim.rotZ = ((EnemyState*)state)->pathControl.tiltRoll;
+            obj->anim.rotY = enemyState->spawnRotY;
+            obj->anim.rotZ = enemyState->spawnRotZ;
         }
     }
 }
@@ -396,7 +393,7 @@ void hoodedZyck_init(GameObject* obj, EnemyState* st) {
     if (amt == 0.0f) {
         ratio = 10.0f;
     }
-    ratio = ratio / 10.0f;
+    ratio /= 10.0f;
     st->sightRange = 30.0f;
     st->flags2E4 = 0x8b;
     flags = st->flags2E4;

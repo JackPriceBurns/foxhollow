@@ -1,7 +1,11 @@
+#include "main/dll/baddie_state.h"
 #define BADDIE_MOVE_STATUS_SIGNED
 
+#include "main/mapIds.h"
 #include "main/dll/player.h"
+#include "dlls/objects/372_CCriverflow.h"
 #include "dlls/object_descriptor.h"
+#include "dlls/objects/597_SnowBike.h"
 
 #include "main/dll/modgfx_interface.h"
 #include "main/dll/CAM/dll_0001_camcontrol.h"
@@ -14,7 +18,7 @@
 #include "main/model_engine.h"
 #include "main/model_engine_ui.h"
 #include "sys/objects/lifecycle.h"
-#include "main/dll/dll_80136a40.h"
+#include "dlls/objects/196_Tricky.h"
 #include "main/debug.h"
 #include "main/render_envfx.h"
 #include "game/objects/object.h"
@@ -37,12 +41,11 @@
 #include "dlls/objects/488_SB_Galleon.h"
 #include "dlls/objects/common/vehicle.h"
 #include "main/dll/dll_000D_playershadow.h"
-#include "main/dll/dll_00E2_staff.h"
+#include "dlls/objects/226.h"
 #include "main/dll/viewfinder.h"
 #include "main/sky.h"
 #include "main/object_render.h"
 #include "main/dll/dll_0015_curves.h"
-#include "main/dll/dll_02AE_waterflowwe.h"
 #include "track/intersect.h"
 #include "main/track_dolphin.h"
 #include "main/track_bbox.h"
@@ -87,7 +90,7 @@
 #include "main/resource.h"
 #include "main/sky_interface.h"
 #include "main/vecmath.h"
-#include "main/dll/path_control_interface.h"
+#include "main/dll/obj_collision.h"
 #include "main/frame_timing.h"
 #include "main/byte_flags.h"
 #include "main/pad.h"
@@ -98,7 +101,7 @@
 #include "string.h"
 #include "main/dll/dll_002F_carryable.h"
 #include "dlls/objects/260_SmallBasket.h"
-#include "main/dll/dll_00C9_enemy.h"
+#include "dlls/objects/201_Baddie.h"
 #include "main/objtype.h"
 #include "main/obj_link.h"
 #include "main/obj_message.h"
@@ -120,6 +123,8 @@
 #include "main/dll/dll_005A_staffcollision.h"
 #include "main/gameloop_gamebit.h"
 #include "track/intersect_render_setup.h"
+
+#define PLAYER_STATE_PUSH_OBJECT 0x1C
 
 #define CLAMP_EXPR(value, low, high) ((value) < (low) ? (low) : ((value) > (high) ? (high) : (value)))
 
@@ -224,7 +229,7 @@ int playerState20(GameObject* obj, PlayerState* state, f32 fv);
 int playerState1F(GameObject* obj, PlayerState* state, f32 fv);
 int playerState1E(GameObject* obj, PlayerState* state, f32 fv);
 void playerStagedRestoreCameraAndSyncPosition(GameObject* obj, BaddieState* state);
-int playerState1C(GameObject* obj, PlayerState* state);
+int playerStatePushObject(GameObject* obj, PlayerState* state);
 int playerState1B(GameObject* obj, PlayerState* state, f32 fv);
 int playerStateOnCloudRunner(GameObject* obj, PlayerState* state);
 int playerState19(GameObject* obj, PlayerState* state);
@@ -255,8 +260,9 @@ int playerStateIceSpell(GameObject* obj, PlayerState* state, f32 fv);
 void playerStagedRestoreDefaultControl(GameObject* obj, BaddieState* state);
 int playerState00(GameObject* obj, PlayerState* state);
 void playerGetMovementOrFacingDirection(GameObject* obj, PlayerState* state, f32* out);
-int playerBuildWallPlaneProbe(GameObject* p1, PlayerState* state, TrackBBoxHit* src, f32* vec, int flag);
-int playerBuildLedgeClimbProbe(GameObject* obj, PlayerState* state, TrackBBoxHit* hit, f32* vec, f32 distance);
+int playerBuildWallPlaneProbe(GameObject* p1, PlayerState* state, TrackLineIntersectResult* src, f32* vec, int flag);
+int playerBuildLedgeClimbProbe(GameObject* obj, PlayerState* state, TrackLineIntersectResult* hit, f32* vec,
+                               f32 distance);
 void playerRestoreAfterSequence(GameObject* obj, int p2, ObjSeqState* seq);
 void playerCastIceSpell(GameObject* unused);
 int playerCanUseStaffBooster(GameObject* obj, PlayerState* p2);
@@ -294,18 +300,19 @@ void playerProcessQueuedItemCommand(GameObject* obj, PlayerState* state);
 void playerRunActiveSpells(GameObject* obj, PlayerState* state);
 void playerUpdateKnockbackTimers(GameObject* obj, PlayerState* state);
 void playerStaffInit(GameObject* obj, PlayerState* state);
-void playerDoEyeAnims(GameObject* obj, char* state);
+void playerDoEyeAnims(GameObject* obj, PlayerState* state);
 void playerUpdateInputTimers(GameObject* obj, PlayerState* state, f32 fv);
 void playerDoControls(GameObject* obj, PlayerState* state, f32 fv);
 void playerUpdateSurfaceResponse(GameObject* obj, PlayerState* state, PlayerState* cfg, f32 dt);
 void playerUpdateTargetSelection(GameObject* obj, PlayerState* inner, PlayerState* inner2);
 void playerAnimate(GameObject* obj, PlayerState* state, f32 fv);
 void playerInitFuncPtrs(void);
-int playerBuildWallTransitionProbe(GameObject* obj, TrackBBoxHit* hit, PlayerState* state, f32* vec, f32 fa, f32 fb);
-int player_probeClimbable(GameObject* obj, PlayerState* state, TrackBBoxHit* src, int flag);
+int playerBuildWallTransitionProbe(GameObject* obj, TrackLineIntersectResult* hit, PlayerState* state, f32* vec,
+                                   f32 distance, f32 updateRate);
+int player_probeClimbable(GameObject* obj, PlayerState* state, TrackLineIntersectResult* src, int flag);
 int playerStateClimbLedge(GameObject* obj, PlayerState* state, f32 fv);
 int player_SeqFn(GameObject* obj, GameObject* obj2, ObjSeqState* seq, int endFlag);
-s16 playerSetMoveBlendFromPlane(GameObject* obj, int baseMoveId, int blendMoveId, f32* blendAnchor, f32* blendPlane,
+s16 playerSetMoveBlendFromPlane(GameObject* obj, int baseMoveId, int blendMoveId, int* blendAnchor, int* blendPlane,
                                 f32 samplePhase, f32 moveStepScale, int axis, int flags);
 
 static inline int staffCanContinueSpin(void* state) {
@@ -324,8 +331,6 @@ static inline int staffCanContinueSpin(void* state) {
     }
     return 0;
 }
-
-
 
 int lbl_80332EC0[5] = {0x1D, 0x1E, 0x1F, 0x20, 0x21};
 GameObject* gPlayerSpawnedObjects[7] = {NULL};
@@ -371,6 +376,9 @@ const f32 gPlayerTeleportBoxCorners[24] = {
     -14.5f, 20.0f, -14.5f, 14.5f, 20.0f, -14.5f, -14.5f, 20.0f, 14.5f, 14.5f, 20.0f, 14.5f,
     -14.5f, -7.0f, -14.5f, 14.5f, -7.0f, -14.5f, -14.5f, -7.0f, 14.5f, 14.5f, -7.0f, 14.5f,
 };
+
+const int lbl_802C2C50[6] = {0, 1, 2, 3, 4, 5};
+const int lbl_802C2C68[4] = {6, 105, 105, 255};
 
 void playerUpdateTail(ModelFileHeader* unused1, ObjModel* unused2, f32* vec, int unused3, int mode, f32 angle) {
     f32 mtx1[12];
@@ -427,18 +435,18 @@ void playerUpdateTail(ModelFileHeader* unused1, ObjModel* unused2, f32* vec, int
 }
 
 void playerDoTailAnims(GameObject* obj, void* statep) {
-    ObjModel* state = statep;
+    ObjModel* state = (ObjModel*)statep;
     ModelFileHeader* v = state->file;
-    if (gPlayerModelChain != NULL) {
-        ObjModelChain_SetOrigin(gPlayerModelChain, gPlayerModelChainOriginX, gPlayerModelChainOriginY,
+    if ((void*)gPlayerModelChain != NULL) {
+        ObjModelChain_SetOrigin((ObjModelChain*)gPlayerModelChain, gPlayerModelChainOriginX, gPlayerModelChainOriginY,
                                 gPlayerModelChainOriginZ);
-        ObjModelChain_Update(state, v, gPlayerModelChain, playerUpdateTail);
+        ObjModelChain_Update(state, v, (ObjModelChain*)gPlayerModelChain, playerUpdateTail);
     }
 }
 
 static inline ObjModel* Player_GetActiveModel(GameObject* obj) {
     ObjAnimComponent* objAnim = (ObjAnimComponent*)obj;
-    return (ObjModel*)objAnim->modelBanks[objAnim->bankIndex];
+    return (ObjModel*)objAnim->banks[objAnim->bankIndex];
 }
 
 static inline ObjHitsPriorityState* Player_GetObjHitsState(GameObject* obj) {
@@ -449,15 +457,14 @@ static inline PlayerMoveSlot* playerGetMoveSlot(PlayerState* state, int index) {
     return &state->moveSlots[index];
 }
 
-static inline void playerFreeSpawnedObjects(GameObject** p, int i, GameObject* hi) {
-    do {
-        if (*p != NULL) {
-            Obj_FreeObject(*p);
-            *p = hi;
+static inline void playerFreeSpawnedObjects(GameObject** objects) {
+    int i;
+    for (i = 0; i < 7; i++) {
+        if (objects[i] != NULL) {
+            Obj_FreeObject(objects[i]);
+            objects[i] = NULL;
         }
-        p++;
-        i++;
-    } while (i < 7);
+    }
 }
 
 typedef struct {
@@ -479,12 +486,6 @@ static const PlayerPushMoveTable sPlayerPushMoveTable = {
 typedef struct {
     int a[6];
 } UiMsgBlock;
-
-typedef struct {
-    s16 rx, ry, rz;
-    f32 scale;
-    f32 x, y, z;
-} HitFxDesc;
 
 static inline void Player_ApplyStatusDamage(GameObject* obj, int param) {
     PlayerStatus* pc;
@@ -508,75 +509,67 @@ static inline void Player_ApplyStatusDamage(GameObject* obj, int param) {
 
 void playerUpdatePathEffectCountdown(GameObject* obj, PlayerState* inner) {
     f32 outvec[3];
-    struct {
-        u8 pad[0xc];
-        f32 x;
-        f32 y;
-        f32 z;
-    } buf;
+    PartFxSpawnParams buf;
     f32 mtx[12];
-
     u8 cnt = inner->stepDustCount;
-    if (cnt == 0) {
-        return;
-    }
 
-    if (!(cnt & 1)) {
+    if (cnt != 0) {
+        if (cnt & 1) {
+            int t;
+            memcpy(mtx, (void*)ObjPath_GetPointModelMtx(obj, 5), 0x30);
+            mtx[3] = 0.0f;
+            mtx[7] = 0.0f;
+            mtx[11] = 0.0f;
+            buf.x = 0.0f;
+            buf.y = 0.0f;
+            t = inner->stepDustCount;
+            buf.z = -0.015f * (f32)(int)randomGetRange(t + 4, t + 8);
+            PSMTXMultVec((MtxPtr)mtx, (Vec*)&buf.x, (Vec*)outvec);
+            buf.x = 0.0f;
+            buf.y = -1.0f;
+            buf.z = -2.5f;
+            ObjPath_GetPointWorldPosition(obj, 0xa, &buf.x, &buf.y, &buf.z, 1);
+            (*gPartfxInterface)->spawnEffect(obj, 0x7e5, &buf, 0x200001, -1, outvec);
+        }
         inner->stepDustCount -= 1;
-        return;
     }
-
-    memcpy(mtx, (void*)ObjPath_GetPointModelMtx(obj, 5), 0x30);
-    mtx[3] = 0.0f;
-    mtx[7] = 0.0f;
-    mtx[11] = 0.0f;
-    buf.x = 0.0f;
-    buf.y = 0.0f;
-    buf.z = -0.015f * (f32)randomGetRange(inner->stepDustCount + 4, inner->stepDustCount + 8);
-    PSMTXMultVec((MtxPtr)mtx, (Vec*)&buf.x, (Vec*)outvec);
-    buf.x = 0.0f;
-    buf.y = -1.0f;
-    buf.z = -2.5f;
-    ObjPath_GetPointWorldPosition(obj, 0xa, &buf.x, &buf.y, &buf.z, 1);
-    (*gPartfxInterface)->spawnObject((void*)obj, 0x7e5, &buf, 0x200001, -1, outvec);
-    inner->stepDustCount -= 1;
 }
 
 int playerStopRidingObject(GameObject* obj) {
-    if (obj == NULL) {
+    PlayerState* inner;
+    GameObject* sub;
+
+    if ((void*)obj == NULL) {
         return 0;
     }
-
-    PlayerState* inner = obj->extra;
-
+    inner = obj->extra;
     (*gCameraInterface)->loadTriggeredCamAction(0, 1, 0);
     (*gObjectTriggerInterface)->setCamVars(0x42, 4, 0, 0);
 
-    GameObject* sub = inner->focusObject;
-    if (sub == NULL) {
-        return 0;
+    sub = inner->focusObject;
+    if ((void*)sub != NULL) {
+        VEHICLE_INTERFACE(sub)->setMountState(sub, VEHICLE_NoRider);
+        (*gCameraInterface)->setFocus((void*)obj, 0);
+        obj->anim.flags &= ~8;
+        obj->anim.modelState->flags &= ~OBJ_MODEL_STATE_SHADOW_FADE_OUT;
+        inner->focusObject = NULL;
+        obj->anim.activeMove = -1;
+        (*gPlayerInterface)->setState(obj, &inner->baddie, 1);
+        inner->baddie.stateExitFn = (BaddieStateExitFn)playerStagedRestoreDefaultControl;
+        Music_Trigger(MUSICTRIG_inside_warlock, 0);
+        Music_Trigger(MUSICTRIG_drako_2, 0);
+        Music_Trigger(MUSICTRIG_starfox_rwing_1_e6, 0);
+        Music_Trigger(MUSICTRIG_WLC_Puzzle, 0);
+        return 1;
     }
-
-    VEHICLE_INTERFACE(sub)->setMountState(sub, VEHICLE_NoRider);
-    (*gCameraInterface)->setFocus((void*)obj, 0);
-    obj->anim.flags &= ~8;
-    obj->anim.modelState->flags = obj->anim.modelState->flags & ~(u64)OBJ_MODEL_STATE_SHADOW_FADE_OUT;
-    inner->focusObject = NULL;
-    obj->anim.activeMove = -1;
-    (*gPlayerInterface)->setState(obj, inner, 1);
-    inner->baddie.stateExitFn = (BaddieStateExitFn)playerStagedRestoreDefaultControl;
-    Music_Trigger(MUSICTRIG_inside_warlock, 0);
-    Music_Trigger(MUSICTRIG_drako_2, 0);
-    Music_Trigger(MUSICTRIG_starfox_rwing_1_e6, 0);
-    Music_Trigger(MUSICTRIG_WLC_Puzzle, 0);
-    return 1;
+    return 0;
 }
 
 PlayerAnimSpeedTuning gPlayerAnimSpeedThresholds = {
     {0.005f, 0.1f, 0.08f, 0.55f, 0.53f, 2.3993998f},
     {{0.0f, 0.0f, 0.0f}, {0.0f, 17.0f, 0.0f}},
     {0.0f, 5.0f, 0.0f},
-    {114, 908, 399, 1046, 1049, 140, 1156, 1048, 1812},
+    {114, SNOWBIKE_CR_BIKE_OBJ, 399, 1046, 1049, 140, 1156, 1048, 1812},
     {1156, 1049, 1048, 1812},
     {0.002f, 0.003f, 0.0015f, 0.008f},
     {0.0022f, 0.002f, 0.0015f, 0.008f},
@@ -1844,10 +1837,10 @@ void playerSetStateValue(GameObject* obj, int sel, f32 fval) {
         break;
     }
     case 6:
-        (*gPlayerInterface)->setState(obj, (void*)state, 0x3f);
+        (*gPlayerInterface)->setState(obj, &state->baddie, 0x3f);
         break;
     case 5:
-        (*gPlayerInterface)->setState(obj, (void*)state, 1);
+        (*gPlayerInterface)->setState(obj, &state->baddie, 1);
         state->baddie.stateExitFn = (BaddieStateExitFn)playerStagedRestoreDefaultControl;
         break;
     case 10:
@@ -1923,7 +1916,7 @@ void objSetPos(GameObject* obj, f32 x, f32 y, f32 z) {
     obj->anim.worldPosZ = z;
     obj->anim.localPosZ = z;
     playerRefreshCollisionState(obj, inner, 7);
-    (*gPlayerInterface)->setState(obj, (void*)inner, 1);
+    (*gPlayerInterface)->setState(obj, &inner->baddie, 1);
     inner->baddie.stateExitFn = (BaddieStateExitFn)playerStagedRestoreDefaultControl;
 }
 
@@ -2036,10 +2029,29 @@ void playerSetDisguised(GameObject* obj, int mode) {
     PlayerState* inner = obj->extra;
     ObjModel* oldModel;
     ObjModel* newModel;
+    void* tricky;
 
     objFindJointPoseVector(obj, 0);
     objFindJointPoseVector(obj, 9);
-    if (mode == 0) {
+    if (mode != 0) {
+        staffToggle(obj, 0);
+        inner->flags3F3.b08 = 1;
+        tricky = getTrickyObject();
+        if (tricky != NULL) {
+            trickyImpress(tricky);
+        }
+        mainSetBits(GAMEBIT_PlayerIsDisguised, 1);
+        Sfx_PlayFromObject(obj, SFXTRIG_en_lrope_powerup);
+        (*gBoneParticleEffectInterface)->spawnEffect((void*)obj, 0x801, NULL, 0x50, NULL);
+        oldModel = Obj_GetActiveModel(obj);
+        Obj_SetActiveModelIndex(obj, 2);
+        newModel = Obj_GetActiveModel(obj);
+        memcpy(newModel->animStateA, oldModel->animStateA, sizeof(ObjAnimState));
+        memcpy(newModel->animStateB, oldModel->animStateB, sizeof(ObjAnimState));
+        if (mode == 2) {
+            inner->flags3F4.b80 = 1;
+        }
+    } else {
         staffToggle(obj, 1);
         inner->flags3F3.b08 = 0;
         inner->flags3F4.b80 = 0;
@@ -2051,25 +2063,6 @@ void playerSetDisguised(GameObject* obj, int mode) {
         memcpy(newModel->animStateB, oldModel->animStateB, sizeof(ObjAnimState));
         mainSetBits(GAMEBIT_PlayerIsDisguised, 0);
         Sfx_PlayFromObject(obj, SFXTRIG_en_lrope_powerup);
-        return;
-    }
-
-    staffToggle(obj, 0);
-    inner->flags3F3.b08 = 1;
-    GameObject* tricky = getTrickyObject();
-    if (tricky != NULL) {
-        trickyImpress(tricky);
-    }
-    mainSetBits(GAMEBIT_PlayerIsDisguised, 1);
-    Sfx_PlayFromObject(obj, SFXTRIG_en_lrope_powerup);
-    (*gBoneParticleEffectInterface)->spawnEffect((void*)obj, 0x801, NULL, 0x50, NULL);
-    oldModel = Obj_GetActiveModel(obj);
-    Obj_SetActiveModelIndex(obj, 2);
-    newModel = Obj_GetActiveModel(obj);
-    memcpy(newModel->animStateA, oldModel->animStateA, sizeof(ObjAnimState));
-    memcpy(newModel->animStateB, oldModel->animStateB, sizeof(ObjAnimState));
-    if (mode == 2) {
-        inner->flags3F4.b80 = 1;
     }
 }
 
@@ -2216,10 +2209,10 @@ int playerCanUseCombatTargeting(GameObject* player) {
     return 0;
 }
 
-u8 playerIsPushingObject(GameObject* obj, GameObject* otherObj, u8* out) {
+u8 playerIsPushingObject(GameObject* obj, GameObject* otherObj, u8* outDirection) {
     PlayerState* inner = obj->extra;
-    *out = inner->surfaceDir;
-    return inner->baddie.controlMode == 0x1c && inner->contactObject == otherObj;
+    *outDirection = inner->pushDirection;
+    return inner->baddie.controlMode == PLAYER_STATE_PUSH_OBJECT && inner->contactObject == otherObj;
 }
 
 int playerGetFlags3F0Bit5(GameObject* obj) {
@@ -2261,9 +2254,9 @@ int playerHasSpell(GameObject* obj, int spell) {
 void objSetAnimStateFlags(GameObject* obj, int flag, int set) {
     PlayerState* inner = obj->extra;
     if (set != 0) {
-        inner->playerStatus->animStateFlags |= flag;
+        (inner->playerStatus)->animStateFlags |= flag;
     } else {
-        inner->playerStatus->animStateFlags &= ~flag;
+        (inner->playerStatus)->animStateFlags &= ~flag;
     }
 }
 
@@ -2284,7 +2277,7 @@ int playerSetHeldObject(GameObject* obj, GameObject* heldObj) {
 
     if (heldObj != NULL) {
         inner->heldObj = heldObj;
-        (*gPlayerInterface)->setState(obj, inner, 5);
+        (*gPlayerInterface)->setState(obj, &inner->baddie, 5);
         inner->baddie.stateExitFn = (BaddieStateExitFn)playerStagedMarkTeleported;
     } else if (inner->heldObj != NULL) {
         inner->isHoldingObject = 0;
@@ -2301,7 +2294,7 @@ int playerSetHeldObject(GameObject* obj, GameObject* heldObj) {
             inner->heldObj = NULL;
         }
         inner->flags360 |= PLAYER_FLAG_TELEPORTED;
-        (*gPlayerInterface)->setState(obj, inner, 1);
+        (*gPlayerInterface)->setState(obj, &inner->baddie, 1);
         inner->baddie.stateExitFn = (BaddieStateExitFn)playerStagedRestoreDefaultControl;
     }
     return inner->heldObj != NULL;
@@ -2398,31 +2391,34 @@ void playerPullOutStaff(GameObject* obj, int mode) {
 
 int playerGetMoney(GameObject* player) {
     PlayerState* inner = player->extra;
-    return inner->playerStatus->money;
+    return (inner->playerStatus)->money;
 }
 
 void playerAddMoney(GameObject* obj, int amount) {
     PlayerState* inner = obj->extra;
     int cap;
+    int total;
     if (mainGetBit(GAMEBIT_ITEM_200ScarabBag_Got)) {
-        cap = 200;
+        cap = 0xc8;
     } else if (mainGetBit(GAMEBIT_ITEM_100ScarabBag_Got)) {
-        cap = 100;
+        cap = 0x64;
     } else if (mainGetBit(GAMEBIT_ITEM_50ScarabBag_Got)) {
-        cap = 50;
+        cap = 0x32;
     } else {
-        cap = 10;
+        cap = 0xa;
     }
-    int total = inner->playerStatus->money;
+    total = (inner->playerStatus)->money;
     total += amount;
-
-    // Remember the largest amount added, idk why this is here, it's never used anywhere else
     if (amount > inner->maxMoneyAddAmount) {
         inner->maxMoneyAddAmount = (u8)amount;
     }
-
-    inner->playerStatus->money = CLAMP_EXPR(total, 0, cap);
-    mainSetBits(GAMEBIT_ITEM_GiveScarabs_Count, CLAMP_EXPR(total, 0, cap));
+    if (total < 0) {
+        total = 0;
+    } else if (total > cap) {
+        total = cap;
+    }
+    (inner->playerStatus)->money = (u8)total;
+    mainSetBits(GAMEBIT_ITEM_GiveScarabs_Count, total);
 }
 
 void playerGetAimAngles(GameObject* obj, s16* out1, s16* out2) {
@@ -2445,13 +2441,20 @@ int playerGetSurfaceType(GameObject* obj) {
 
 int playerGetCurMagic(GameObject* player) {
     PlayerState* inner = player->extra;
-    return inner->playerStatus->magic;
+    return (inner->playerStatus)->magic;
 }
 
 void playerAddRemoveMagic(GameObject* obj, int amount) {
     PlayerState* inner = obj->extra;
-    PlayerStatus* status = inner->playerStatus;
-    status->magic = CLAMP_EXPR(status->magic + amount, 0, status->maxMagic);
+    PlayerStatus* deref = inner->playerStatus;
+    int m = deref->magic;
+    m += amount;
+    if (m < 0) {
+        m = 0;
+    } else if (m > deref->maxMagic) {
+        m = deref->maxMagic;
+    }
+    deref->magic = (s16)m;
     if (amount > 0) {
         Sfx_PlayFromObject(0, SFXTRIG_id_21c);
     }
@@ -2476,19 +2479,25 @@ void playerAddMaxMagic(GameObject* obj, int delta) {
 
 int playerGetMaxHealth(GameObject* obj) {
     PlayerState* inner = obj->extra;
-    return inner->playerStatus->maxHealth;
+    return (inner->playerStatus)->maxHealth;
 }
 
 int playerGetCurHealth(GameObject* obj) {
     PlayerState* inner = obj->extra;
-    return inner->playerStatus->health;
+    return (inner->playerStatus)->health;
 }
 
 void playerAddHealth(GameObject* obj, int amount) {
     PlayerState* inner = obj->extra;
-    inner->playerStatus->health = CLAMP_EXPR(inner->playerStatus->health + amount, 0, inner->playerStatus->maxHealth);
-
-    if (inner->playerStatus->health <= 0) {
+    int h = (inner->playerStatus)->health;
+    h += amount;
+    if (h < 0) {
+        h = 0;
+    } else if (h > (inner->playerStatus)->maxHealth) {
+        h = (inner->playerStatus)->maxHealth;
+    }
+    (inner->playerStatus)->health = (s8)h;
+    if ((inner->playerStatus)->health <= 0) {
         playerDie(obj);
     }
 }
@@ -2516,7 +2525,7 @@ void playerDisableHitDetect(GameObject* obj) {
 
 void cameraGetPrevPos2(GameObject* obj, f32* x, f32* y, f32* z) {
     PlayerState* inner = obj->extra;
-    CurvesCollisionState* collision = &inner->baddie.curvesCollision;
+    ObjCollisionState* collision = &inner->baddie.objectCollision;
     *x = collision->points[2][0];
     *y = collision->points[2][1];
     *z = collision->points[2][2];
@@ -2533,7 +2542,7 @@ void playerLock(GameObject* obj, int lock) {
 
 int playerStatusIsPositive(GameObject* obj) {
     PlayerState* inner = obj->extra;
-    return inner->playerStatus->health > 0;
+    return (inner->playerStatus)->health > 0;
 }
 
 int playerIsDead(GameObject* obj) {
@@ -2593,7 +2602,7 @@ void playerReleaseLedgeGrabOn(GameObject* obj, GameObject* parentObj) {
             inner->heldObj->userData2 = 0;
             inner->heldObj = 0;
         }
-        (*gPlayerInterface)->setState(obj, (void*)state, 2);
+        (*gPlayerInterface)->setState(obj, &state->baddie, 2);
         state->baddie.stateExitFn = (BaddieStateExitFn)playerStagedRestoreDefaultControl;
     }
 }
@@ -2778,6 +2787,7 @@ int playerState41(GameObject* obj, PlayerState* state, f32 fv) {
     inner->flags360 |= 0x2000000LL;
     state->baddie.flags0 |= 0x200000;
     if (0.0f == inner->verticalVel) {
+        GameObject* sub;
         inner->flags3F0.b80 = 0;
         inner->flags3F0.b10 = 0;
         inner->flags3F0.b08 = 0;
@@ -2789,10 +2799,10 @@ int playerState41(GameObject* obj, PlayerState* state, f32 fv) {
         inner->flags3F0.b04 = 1;
         inner->flags3F4.b10 = 0;
         inner->isHoldingObject = 0;
-        GameObject* sub = inner->heldObj;
+        sub = inner->heldObj;
         if (sub != NULL) {
-            if (sub->anim.romDefNo == SMALLBASKET_SEQUENCE_VARIANT_A ||
-                sub->anim.romDefNo == SMALLBASKET_SEQUENCE_DISGUISE_GATED) {
+            s16 id = sub->anim.romDefNo;
+            if (id == SMALLBASKET_SEQUENCE_VARIANT_A || id == SMALLBASKET_SEQUENCE_DISGUISE_GATED) {
                 SmallBasket_throw(sub);
             } else {
                 Carryable_putDownAndSavePos(sub);
@@ -2807,12 +2817,18 @@ int playerState41(GameObject* obj, PlayerState* state, f32 fv) {
     if (state->baddie.moveJustStartedA != 0) {
         ObjAnim_SetCurrentMove(obj, 0x12, 0.0f, 1);
     }
-
-    f32 w = (1.0f + inner->verticalVel) / 2.0f;
-    f32 clamped = w < 0.0f ? 0.0f : w > 1.0f ? 1.0f : w;
-
-    ObjAnim_SetMoveProgress(&obj->anim, 1.0f - clamped);
-    (*gPlayerInterface)->applyDirectionalVelocity((void*)obj, (void*)state, inner->inputHeading, fv, 1.0f);
+    {
+        f32 one = 1.0f;
+        f32 v = one + inner->verticalVel;
+        f32 w;
+        f32 clamped;
+        GameObject* o;
+        w = v / 2.0f;
+        o = obj;
+        clamped = (w < 0.0f) ? 0.0f : ((w > one) ? one : w);
+        ObjAnim_SetMoveProgress(o, one - clamped);
+    }
+    (*gPlayerInterface)->applyDirectionalVelocity(obj, &state->baddie, fv, 1.0f, inner->inputHeading);
     state->baddie.velSmoothTime = 16.0f;
     state->baddie.moveSpeed = 0.01f;
     obj->anim.velocityY = inner->verticalVel * fv;
@@ -2862,6 +2878,8 @@ void playerStagedEndGuardAndMarkTeleported(GameObject* obj) {
 
 int playerState3D(GameObject* obj, PlayerState* state, f32 fv) {
     PlayerState* inner = obj->extra;
+    int r;
+    s16 hdr;
 
     if (state->baddie.moveJustStartedA != 0) {
         ObjAnim_SetCurrentMove(obj, gPlayerMoveSlotTable[gPlayerMoveSlotData[7].moveTableIndex], 0.0f, 0);
@@ -2873,14 +2891,15 @@ int playerState3D(GameObject* obj, PlayerState* state, f32 fv) {
         obj->anim.velocityY = 0.0f;
         obj->anim.velocityZ = 0.0f;
     }
-    int r = playerState28(obj, state, fv);
+    r = playerState28(obj, state, fv);
     if (r != 0) {
         return r;
     }
-    (*gPlayerInterface)->rotateTowardTarget((void*)obj, (void*)state, fv, 0x10);
-    inner->yaw = obj->anim.rotX;
-    inner->targetYaw = obj->anim.rotX;
-    (*gPlayerInterface)->updateAnimRootMotion((void*)obj, (void*)state, fv, 1);
+    (*gPlayerInterface)->rotateTowardTarget(obj, &state->baddie, fv, 0x10);
+    hdr = *(s16*)obj;
+    inner->yaw = hdr;
+    inner->targetYaw = hdr;
+    (*gPlayerInterface)->updateAnimRootMotion(obj, &state->baddie, fv, 1);
     if (state->baddie.eventFlags & 0x200) {
         doRumble(5.0f);
         Sfx_PlayFromObject(obj, SFXTRIG_rserv1_c);
@@ -2917,6 +2936,8 @@ int playerState3D(GameObject* obj, PlayerState* state, f32 fv) {
 
 int playerState3C(GameObject* obj, PlayerState* state, f32 fv) {
     PlayerState* inner = obj->extra;
+    int r;
+    s16 hdr;
 
     if (state->baddie.moveJustStartedA != 0) {
         ObjAnim_SetCurrentMove(obj, gPlayerMoveSlotTable[gPlayerMoveSlotData[6].moveTableIndex], 0.0f, 0);
@@ -2928,14 +2949,15 @@ int playerState3C(GameObject* obj, PlayerState* state, f32 fv) {
         obj->anim.velocityY = 0.0f;
         obj->anim.velocityZ = 0.0f;
     }
-    int r = playerState28(obj, state, fv);
+    r = playerState28(obj, state, fv);
     if (r != 0) {
         return r;
     }
-    (*gPlayerInterface)->rotateTowardTarget(obj, (void*)state, fv, 0x10);
-    inner->yaw = obj->anim.rotX;
-    inner->targetYaw = obj->anim.rotX;
-    (*gPlayerInterface)->updateAnimRootMotion(obj, (void*)state, fv, 1);
+    (*gPlayerInterface)->rotateTowardTarget(obj, &state->baddie, fv, 0x10);
+    hdr = *(s16*)obj;
+    inner->yaw = hdr;
+    inner->targetYaw = hdr;
+    (*gPlayerInterface)->updateAnimRootMotion(obj, &state->baddie, fv, 1);
     if ((state->baddie.moveEventFlags & 1) == 0 && obj->anim.currentMoveProgress > 0.2f) {
         Sfx_PlayFromObject(obj, SFXTRIG_sp_sa_def01);
         state->baddie.moveEventFlags |= 1;
@@ -2967,6 +2989,8 @@ int playerState3C(GameObject* obj, PlayerState* state, f32 fv) {
 
 int playerState3B(GameObject* obj, PlayerState* state, f32 fv) {
     PlayerState* inner = obj->extra;
+    int r;
+    s16 hdr;
 
     if (state->baddie.moveJustStartedA != 0) {
         ObjAnim_SetCurrentMove(obj, gPlayerMoveSlotTable[gPlayerMoveSlotData[9].moveTableIndex], 0.0f, 0);
@@ -2979,14 +3003,15 @@ int playerState3B(GameObject* obj, PlayerState* state, f32 fv) {
         obj->anim.velocityY = 0.0f;
         obj->anim.velocityZ = 0.0f;
     }
-    int r = playerState28(obj, state, fv);
+    r = playerState28(obj, state, fv);
     if (r != 0) {
         return r;
     }
-    (*gPlayerInterface)->rotateTowardTarget(obj, (void*)state, fv, 1);
-    inner->yaw = obj->anim.rotX;
-    inner->targetYaw = obj->anim.rotX;
-    (*gPlayerInterface)->updateAnimRootMotion(obj, (void*)state, fv, 2);
+    (*gPlayerInterface)->rotateTowardTarget(obj, &state->baddie, fv, 1);
+    hdr = *(s16*)obj;
+    inner->yaw = hdr;
+    inner->targetYaw = hdr;
+    (*gPlayerInterface)->updateAnimRootMotion(obj, &state->baddie, fv, 2);
     if (state->baddie.eventFlags & 0x200) {
         doRumble(5.0f);
         Sfx_PlayFromObject(obj, SFXTRIG_rserv1_c);
@@ -3019,6 +3044,8 @@ int playerState3B(GameObject* obj, PlayerState* state, f32 fv) {
 
 int playerState3A(GameObject* obj, PlayerState* state, f32 fv) {
     PlayerState* inner = obj->extra;
+    int r;
+    s16 hdr;
 
     if (state->baddie.moveJustStartedA != 0) {
         ObjAnim_SetCurrentMove(obj, gPlayerMoveSlotTable[gPlayerMoveSlotData[8].moveTableIndex], 0.0f, 0);
@@ -3031,14 +3058,15 @@ int playerState3A(GameObject* obj, PlayerState* state, f32 fv) {
         obj->anim.velocityY = 0.0f;
         obj->anim.velocityZ = 0.0f;
     }
-    int r = playerState28(obj, state, fv);
+    r = playerState28(obj, state, fv);
     if (r != 0) {
         return r;
     }
-    (*gPlayerInterface)->rotateTowardTarget(obj, (void*)state, fv, 1);
-    inner->yaw = obj->anim.rotX;
-    inner->targetYaw = obj->anim.rotX;
-    (*gPlayerInterface)->updateAnimRootMotion(obj, (void*)state, fv, 2);
+    (*gPlayerInterface)->rotateTowardTarget(obj, &state->baddie, fv, 1);
+    hdr = *(s16*)obj;
+    inner->yaw = hdr;
+    inner->targetYaw = hdr;
+    (*gPlayerInterface)->updateAnimRootMotion(obj, &state->baddie, fv, 2);
     if (state->baddie.eventFlags & 0x200) {
         doRumble(5.0f);
         Sfx_PlayFromObject(obj, SFXTRIG_rserv1_c);
@@ -3071,24 +3099,29 @@ int playerState3A(GameObject* obj, PlayerState* state, f32 fv) {
 
 int playerState39(GameObject* obj, PlayerState* state, f32 fv) {
     PlayerState* inner = obj->extra;
+    int r;
+    f32 k;
+    s16 hdr;
 
     inner->flags360 |= PLAYER_FLAG_GUARDING;
     if (state->baddie.moveJustStartedA != 0) {
         state->baddie.moveSpeed = 0.01f;
-        state->baddie.animSpeedC = 0.0f;
-        state->baddie.animSpeedB = 0.0f;
-        state->baddie.animSpeedA = 0.0f;
-        obj->anim.velocityX = 0.0f;
-        obj->anim.velocityY = 0.0f;
-        obj->anim.velocityZ = 0.0f;
+        k = 0.0f;
+        state->baddie.animSpeedC = k;
+        state->baddie.animSpeedB = k;
+        state->baddie.animSpeedA = k;
+        obj->anim.velocityX = k;
+        obj->anim.velocityY = k;
+        obj->anim.velocityZ = k;
     }
-    int r = playerState28(obj, state, fv);
+    r = playerState28(obj, state, fv);
     if (r != 0) {
         return r;
     }
-    (*gPlayerInterface)->rotateTowardTarget(obj, (void*)state, fv, 1);
-    inner->yaw = obj->anim.rotX;
-    inner->targetYaw = obj->anim.rotX;
+    (*gPlayerInterface)->rotateTowardTarget(obj, &state->baddie, fv, 1);
+    hdr = *(s16*)obj;
+    inner->yaw = hdr;
+    inner->targetYaw = hdr;
     if ((padGetTriggers(0) & 0x20) == 0) {
         state->baddie.nextStateExitFn = playerStagedEndIceSpellAndSettleHeading;
         return 0x25;
@@ -3108,9 +3141,9 @@ int playerState39(GameObject* obj, PlayerState* state, f32 fv) {
         }
     } else {
         state->baddie.moveSpeed = 0.01f;
-        if (obj->anim.currentMove != 0x458 && ObjAnim_GetCurrentEventCountdown(&obj->anim) == 0) {
+        if (obj->anim.currentMove != 0x458 && ObjAnim_GetCurrentEventCountdown(obj) == 0) {
             ObjAnim_SetCurrentMove(obj, 0x458, obj->anim.currentMoveProgress, 0);
-            ObjAnim_SetCurrentEventStepFrames(&obj->anim, 8);
+            ObjAnim_SetCurrentEventStepFrames(obj, 8);
         }
     }
     state->baddie.animSpeedA = state->baddie.animSpeedA * powfBitEstimate(inner->animSpeedDecay, timeDelta);
@@ -3119,6 +3152,7 @@ int playerState39(GameObject* obj, PlayerState* state, f32 fv) {
 
 int playerState38(GameObject* obj, PlayerState* state, f32 fv) {
     PlayerState* inner = obj->extra;
+    int r;
 
     if (state->baddie.moveJustStartedA != 0) {
         ObjAnim_SetCurrentMove(obj, 0xfb, 0.0f, 0);
@@ -3131,15 +3165,14 @@ int playerState38(GameObject* obj, PlayerState* state, f32 fv) {
         obj->anim.velocityZ = 0.0f;
     }
 
-    int r = playerState28(obj, state, fv);
+    r = playerState28(obj, state, fv);
     if (r != 0) {
         return r;
     }
 
-    (*gPlayerInterface)->rotateTowardTarget(obj, (void*)state, fv, 1);
-    inner->yaw = obj->anim.rotX;
-    inner->targetYaw = inner->yaw;
-    (*gPlayerInterface)->updateAnimRootMotion(obj, (void*)state, fv, 2);
+    (*gPlayerInterface)->rotateTowardTarget(obj, &state->baddie, fv, 1);
+    inner->targetYaw = inner->yaw = obj->anim.rotX;
+    (*gPlayerInterface)->updateAnimRootMotion(obj, &state->baddie, fv, 2);
 
     if (state->baddie.moveDone != 0) {
         state->baddie.nextStateExitFn = playerStagedEndIceSpellAndSettleHeading;
@@ -3164,16 +3197,18 @@ int playerState38(GameObject* obj, PlayerState* state, f32 fv) {
 
 int playerState37(GameObject* obj, PlayerState* state) {
     PlayerState* inner = obj->extra;
+    u8 v;
     inner->flags3F6.b20 = 1;
-    if (state->baddie.inputSector == 3) {
+    v = state->baddie.inputSector;
+    if (v == 3) {
         state->baddie.nextStateExitFn = (BaddieStateExitFn)playerStagedEndGuardAndMarkTeleported;
         return 0x3c;
     }
-    if (state->baddie.inputSector == 4) {
+    if (v == 4) {
         state->baddie.nextStateExitFn = (BaddieStateExitFn)playerStagedEndGuardAndMarkTeleported;
         return 0x3e;
     }
-    if (state->baddie.inputSector == 1) {
+    if (v == 1) {
         state->baddie.nextStateExitFn = (BaddieStateExitFn)playerStagedEndGuardAndMarkTeleported;
         return 0x3b;
     }
@@ -3222,14 +3257,15 @@ int playerStateSuperQuake(GameObject* obj, PlayerState* state, f32 fv) {
             int amt;
             PlayerStatus* r35c;
             int v;
+            int hi;
             Sfx_PlayFromObject(obj, SFXTRIG_fox_roll2);
             amt = -inner->chargeCapacity;
             r35c = ((PlayerState*)obj->extra)->playerStatus;
             v = r35c->magic + amt;
             if (v < 0) {
                 v = 0;
-            } else if (v > r35c->maxMagic) {
-                v = r35c->maxMagic;
+            } else if (v > (hi = r35c->maxMagic)) {
+                v = hi;
             }
             r35c->magic = v;
             if (amt > 0) {
@@ -3375,16 +3411,18 @@ int playerState35(GameObject* obj, PlayerState* state) {
 
 int playerState34(GameObject* obj, PlayerState* state) {
     PlayerState* inner = obj->extra;
+    f32 k;
 
     if (state->baddie.moveJustStartedA != 0) {
         ObjHits_MarkObjectPositionDirty(&obj->anim);
     }
-    state->baddie.animSpeedC = 0.0f;
-    state->baddie.animSpeedB = 0.0f;
-    state->baddie.animSpeedA = 0.0f;
-    obj->anim.velocityX = 0.0f;
-    obj->anim.velocityY = 0.0f;
-    obj->anim.velocityZ = 0.0f;
+    k = 0.0f;
+    state->baddie.animSpeedC = k;
+    state->baddie.animSpeedB = k;
+    state->baddie.animSpeedA = k;
+    obj->anim.velocityX = k;
+    obj->anim.velocityY = k;
+    obj->anim.velocityZ = k;
 
     switch (obj->anim.currentMove) {
     case 0xdd:
@@ -3402,7 +3440,7 @@ int playerState34(GameObject* obj, PlayerState* state) {
         }
         break;
     default:
-        ObjAnim_SetCurrentMove(obj, 0xdd, 0.0f, 0);
+        ObjAnim_SetCurrentMove(obj, 0xdd, k, 0);
         staffactivated_calcInteractionTargetXZ(gPlayerInteractTarget, &obj->anim.localPosX, &obj->anim.localPosZ);
         state->baddie.moveSpeed = 0.01f;
         state->baddie.moveEventFlags = 0;
@@ -3423,12 +3461,15 @@ int playerStateStaffLiftRock(GameObject* obj, PlayerState* state, f32 fv) {
         ObjHits_MarkObjectPositionDirty((ObjAnimComponent*)obj);
     }
     setBButtonIcon(0xa);
-    state->baddie.animSpeedC = 0.0f;
-    state->baddie.animSpeedB = 0.0f;
-    state->baddie.animSpeedA = 0.0f;
-    obj->anim.velocityX = 0.0f;
-    obj->anim.velocityY = 0.0f;
-    obj->anim.velocityZ = 0.0f;
+    {
+        f32 zero = 0.0f;
+        state->baddie.animSpeedC = zero;
+        state->baddie.animSpeedB = zero;
+        state->baddie.animSpeedA = zero;
+        obj->anim.velocityX = zero;
+        obj->anim.velocityY = zero;
+        obj->anim.velocityZ = zero;
+    }
     switch (obj->anim.currentMove) {
     case 0xab:
         setAButtonIcon(2);
@@ -3444,14 +3485,16 @@ int playerStateStaffLiftRock(GameObject* obj, PlayerState* state, f32 fv) {
         }
         break;
     case 0xb1: {
+        int flags;
         setAButtonIcon(2);
         staffactivated_setLiftHeight(gPlayerInteractTarget, 0);
-        if ((inner->buttonsJustPressed & 0x100) != 0) {
+        flags = inner->buttonsJustPressed;
+        if ((flags & 0x100) != 0) {
             buttonDisable(0, PAD_BUTTON_A);
             gPlayerLiftRockPullAccum = 10.0f;
             ObjAnim_SetCurrentMove(obj, 0xac, 0.0f, 0);
             state->baddie.moveSpeed = 0.0f;
-        } else if ((inner->buttonsJustPressed & 0x200) != 0) {
+        } else if ((flags & 0x200) != 0) {
             buttonDisable(0, PAD_BUTTON_B);
             Sfx_PlayFromObject(obj, SFXTRIG_staff_rocket_boost);
             ObjAnim_SetCurrentMove(obj, 0xd1, 0.0f, 0);
@@ -3473,10 +3516,10 @@ int playerStateStaffLiftRock(GameObject* obj, PlayerState* state, f32 fv) {
         gPlayerLiftRockPullAccum -= 1.0f;
         if ((inner->buttonsJustPressedIfNotBusy & PAD_BUTTON_A) != 0 || getCurSeqNo() != 0) {
             buttonDisable(0, PAD_BUTTON_A);
-            gPlayerStaffSfxTimer = gPlayerStaffSfxTimer - fv;
+            gPlayerStaffSfxTimer -= fv;
             if (gPlayerStaffSfxTimer < 0.0f) {
                 Sfx_PlayFromObject(obj, (u16)(inner->characterId == 0 ? SFXTRIG_impact3 : SFXTRIG_literun116));
-                gPlayerStaffSfxTimer = (f32)randomGetRange(0xa, 0x12);
+                gPlayerStaffSfxTimer = randomGetRange(0xa, 0x12);
             }
             switch (staffactivated_getPullRateMode(gPlayerInteractTarget)) {
             case 2:
@@ -3514,7 +3557,7 @@ int playerStateStaffLiftRock(GameObject* obj, PlayerState* state, f32 fv) {
             ObjAnim_SetCurrentMove(obj, 0xd0, 0.0f, 0);
             state->baddie.moveSpeed = 0.05f;
         } else {
-            ObjAnim_SetMoveProgress((ObjAnimComponent*)obj, prog + (f32)randomGetRange(-0x64, 0x64) / 20000.0f);
+            ObjAnim_SetMoveProgress(obj, prog + randomGetRange(-0x64, 0x64) / 20000.0f);
         }
         staffactivated_setLiftHeight(gPlayerInteractTarget, count);
         break;
@@ -3682,8 +3725,8 @@ int playerStateStaffBoost(GameObject* obj, PlayerState* state, f32 fv) {
         f32 p;
         obj->anim.velocityY = obj->anim.velocityY - 0.1 * fv;
         p = powfBitEstimate(0.98f, fv);
-        obj->anim.velocityY = obj->anim.velocityY * p;
-        (*gPlayerInterface)->updateAnimRootMotion(obj, (void*)state, fv, 1);
+        obj->anim.velocityY *= p;
+        (*gPlayerInterface)->updateAnimRootMotion(obj, &state->baddie, fv, 1);
         if (state->baddie.moveDone != 0) {
             inner->flags360 |= PLAYER_FLAG_TELEPORTED;
             obj->anim.velocityY = 0.0f;
@@ -3696,7 +3739,7 @@ int playerStateStaffBoost(GameObject* obj, PlayerState* state, f32 fv) {
     default: {
         f32 fromVec[3];
         f32 toVec[3];
-        TrackBBoxHit hitBuf;
+        TrackLineIntersectResult hitBuf;
         f32 zero = 0.0f;
         state->baddie.animSpeedC = zero;
         state->baddie.animSpeedB = zero;
@@ -3805,17 +3848,20 @@ int playerState31(GameObject* obj, PlayerState* p2) {
     return 0x27;
 }
 
+static inline void playerSpawnIceSpellParticles(PartFxSpawnParams* pfx) {
+    PartfxFlags spawnFlags;
+    ObjPath_GetPointWorldPosition(gPlayerPathObject, 5, &pfx->posX, &pfx->posY, &pfx->posZ, 0);
+    pfx->scale = 2.5f;
+    spawnFlags = PARTFXFLAG_200000;
+    pfx->arg3 = 0;
+    (*gPartfxInterface)->spawnEffect(gPlayerPathObject, 0x7f5, pfx, spawnFlags + PARTFXFLAG_1, -1, NULL);
+    pfx->arg3 = 1;
+    (*gPartfxInterface)->spawnEffect(gPlayerPathObject, 0x7f5, pfx, spawnFlags + PARTFXFLAG_1, -1, NULL);
+}
+
 int playerState30(GameObject* obj, PlayerState* state, f32 fv) {
     PlayerState* inner = obj->extra;
-    PartfxFlags spawnFlags;
-    struct {
-        u8 pad[6];
-        u16 mode;
-        f32 scale;
-        f32 x;
-        f32 y;
-        f32 z;
-    } pfx;
+    PartFxSpawnParams pfx;
     f32 timer;
 
     if (gPlayerIceSpellSustaining != 0) {
@@ -3833,29 +3879,11 @@ int playerState30(GameObject* obj, PlayerState* state, f32 fv) {
             sub->magic = v;
             inner->stateTimer = 15.0f;
         }
-        ObjPath_GetPointWorldPosition(gPlayerPathObject, 5, &pfx.x, &pfx.y, &pfx.z, 0);
-        pfx.scale = 2.5f;
-        spawnFlags = PARTFXFLAG_200000;
-        pfx.mode = 0;
-        (*gPartfxInterface)->spawnObject(gPlayerPathObject, 0x7f5, &pfx, spawnFlags + PARTFXFLAG_1, -1, NULL);
-        pfx.mode = 1;
-        (*gPartfxInterface)->spawnObject(gPlayerPathObject, 0x7f5, &pfx, spawnFlags + PARTFXFLAG_1, -1, NULL);
+        playerSpawnIceSpellParticles(&pfx);
         if ((inner->buttonsHeld & gPlayerHeldButtonMask) == 0 ||
             (((PlayerState*)obj->extra)->playerStatus)->magic == 0 || getCurSeqNo() != 0) {
-            int z[2];
-            GameObject** p[1];
-            z[0] = 0;
-            gPlayerIceSpellSustaining = z[0];
-            z[1] = gPlayerIceSpellSustaining;
-            p[0] = gPlayerSpawnedObjects;
-            do {
-                if (*p[0] != NULL) {
-                    Obj_FreeObject((*p[0]));
-                    *p[0] = NULL;
-                }
-                p[0]++;
-                z[1]++;
-            } while (z[1] < 7);
+            gPlayerIceSpellSustaining = 0;
+            playerFreeSpawnedObjects(gPlayerSpawnedObjects);
             if (gPlayerResource != NULL) {
                 Resource_Release(gPlayerResource);
                 gPlayerResource = NULL;
@@ -4020,7 +4048,7 @@ int playerStateFireLaser(GameObject* obj, PlayerState* state, f32 fv) {
     }
     if (30.0f == gPlayerFireLaserCountdown || 25.0f == gPlayerFireLaserCountdown ||
         20.0f == gPlayerFireLaserCountdown) {
-        playerSpawnRapidFireLaser(obj, state, inner->aimInputZ, (f32)randomGetRange(-0xc8, 0xc8) / 100.0f);
+        playerSpawnRapidFireLaser(obj, state, inner->aimInputZ, randomGetRange(-0xc8, 0xc8) / 100.0f);
     }
     gPlayerFireLaserCountdown -= 1.0f;
     if (gPlayerFireLaserCountdown < 0.0f) {
@@ -4038,25 +4066,10 @@ int playerStateFireLaser(GameObject* obj, PlayerState* state, f32 fv) {
 
 int playerStateShootFireball(GameObject* obj, PlayerState* state, f32 fv) {
     PlayerState* inner = obj->extra;
-    PartfxFlags spawnFlags;
     int r;
     f32 timer;
-    struct {
-        u8 pad[6];
-        u16 mode;
-        f32 scale;
-        f32 x;
-        f32 y;
-        f32 z;
-    } pfx2;
-    struct {
-        u8 pad[6];
-        u16 mode;
-        f32 scale;
-        f32 x;
-        f32 y;
-        f32 z;
-    } pfx;
+    PartFxSpawnParams pfx2;
+    PartFxSpawnParams pfx;
 
     if (state->baddie.targetObj == NULL) {
         f32 z = 0.0f;
@@ -4088,29 +4101,11 @@ int playerStateShootFireball(GameObject* obj, PlayerState* state, f32 fv) {
             sub->magic = v;
             inner->stateTimer = 15.0f;
         }
-        ObjPath_GetPointWorldPosition(gPlayerPathObject, 5, &pfx.x, &pfx.y, &pfx.z, 0);
-        pfx.scale = 2.5f;
-        spawnFlags = PARTFXFLAG_200000;
-        pfx.mode = 0;
-        (*gPartfxInterface)->spawnObject(gPlayerPathObject, 0x7f5, &pfx, spawnFlags + PARTFXFLAG_1, -1, NULL);
-        pfx.mode = 1;
-        (*gPartfxInterface)->spawnObject(gPlayerPathObject, 0x7f5, &pfx, spawnFlags + PARTFXFLAG_1, -1, NULL);
+        playerSpawnIceSpellParticles(&pfx);
         if ((inner->buttonsHeld & gPlayerHeldButtonMask) == 0 ||
             (((PlayerState*)obj->extra)->playerStatus)->magic == 0 || getCurSeqNo() != 0) {
-            int z[2];
-            GameObject** p[1];
             gPlayerIceSpellSustaining = 0;
-            z[0] = 0;
-            z[1] = 0;
-            p[0] = gPlayerSpawnedObjects;
-            do {
-                if (*p[0] != NULL) {
-                    Obj_FreeObject((*p[0]));
-                    *p[0] = NULL;
-                }
-                p[0]++;
-                z[1]++;
-            } while (z[1] < 7);
+            playerFreeSpawnedObjects(gPlayerSpawnedObjects);
             if (gPlayerResource != NULL) {
                 Resource_Release(gPlayerResource);
                 gPlayerResource = NULL;
@@ -4152,7 +4147,7 @@ int playerStateShootFireball(GameObject* obj, PlayerState* state, f32 fv) {
         int v;
         ObjPath_GetPointWorldPosition(gPlayerPathObject, 0, &pfx2.x, &pfx2.y, &pfx2.z, 0);
         for (i = 0; i < 0x28; i++) {
-            (*gPartfxInterface)->spawnObject(gPlayerPathObject, 0x3ed, &pfx2, 0x200001, -1, NULL);
+            (*gPartfxInterface)->spawnEffect(gPlayerPathObject, 0x3ed, &pfx2, 0x200001, -1, NULL);
         }
         sub = ((PlayerState*)obj->extra)->playerStatus;
         v = sub->magic - 2;
@@ -4183,17 +4178,9 @@ int playerStateShootFireball(GameObject* obj, PlayerState* state, f32 fv) {
 
 int playerStateTryCastSpell(GameObject* obj, PlayerState* state, f32 fv) {
     PlayerState* inner = obj->extra;
-    PartfxFlags spawnFlags;
     s16 deferredCmd;
     f32 timer;
-    struct {
-        u8 pad[6];
-        u16 mode;
-        f32 scale;
-        f32 x;
-        f32 y;
-        f32 z;
-    } pfx;
+    PartFxSpawnParams pfx;
 
     if (gPlayerIceSpellSustaining != 0) {
         Sfx_KeepAliveLoopedObjectSound(obj, SFXTRIG_whit3_c);
@@ -4210,30 +4197,12 @@ int playerStateTryCastSpell(GameObject* obj, PlayerState* state, f32 fv) {
             sub->magic = v;
             inner->stateTimer = 15.0f;
         }
-        ObjPath_GetPointWorldPosition(gPlayerPathObject, 5, &pfx.x, &pfx.y, &pfx.z, 0);
-        pfx.scale = 2.5f;
-        spawnFlags = PARTFXFLAG_200000;
-        pfx.mode = 0;
-        (*gPartfxInterface)->spawnObject(gPlayerPathObject, 0x7f5, &pfx, spawnFlags + PARTFXFLAG_1, -1, NULL);
-        pfx.mode = 1;
-        (*gPartfxInterface)->spawnObject(gPlayerPathObject, 0x7f5, &pfx, spawnFlags + PARTFXFLAG_1, -1, NULL);
+        playerSpawnIceSpellParticles(&pfx);
         if ((inner->buttonsHeld & gPlayerHeldButtonMask) == 0 ||
             (((PlayerState*)obj->extra)->playerStatus)->magic == 0 || getCurSeqNo() != 0) {
-            int cleanupCounters[2];
-            GameObject** spawnedObjectCursors[1];
             inner->animState = -1;
-            cleanupCounters[1] = 0;
             gPlayerIceSpellSustaining = 0;
-            cleanupCounters[0] = 0;
-            spawnedObjectCursors[0] = gPlayerSpawnedObjects;
-            do {
-                if (*spawnedObjectCursors[0] != NULL) {
-                    Obj_FreeObject((*spawnedObjectCursors[0]));
-                    *spawnedObjectCursors[0] = NULL;
-                }
-                spawnedObjectCursors[0]++;
-                cleanupCounters[0]++;
-            } while (cleanupCounters[0] < 7);
+            playerFreeSpawnedObjects(gPlayerSpawnedObjects);
             if (gPlayerResource != NULL) {
                 Resource_Release(gPlayerResource);
                 gPlayerResource = NULL;
@@ -4257,7 +4226,7 @@ int playerStateTryCastSpell(GameObject* obj, PlayerState* state, f32 fv) {
                 (hasYButtonItem == 1 &&
                  (itemId == GAMEBIT_STAFF_ABILITY_FIRE_BLASTER || itemId == GAMEBIT_STAFF_ABILITY_FREEZE_BLAST))) {
                 buttonDisable(0, 0x900);
-                inner->buttonsJustPressed = inner->buttonsJustPressed & ~0x900;
+                inner->buttonsJustPressed &= ~0x900;
                 gPlayerSelectedItem = itemId;
                 if (itemId != inner->animState) {
                     playerCastSpell(obj, inner, itemId);
@@ -4318,7 +4287,6 @@ int playerStateTryCastSpell(GameObject* obj, PlayerState* state, f32 fv) {
 
 int playerStateAimStaff(GameObject* obj, PlayerState* state, f32 fv) {
     PlayerState* inner = obj->extra;
-    PartfxFlags spawnFlags;
     int r;
     f32 spin;
     PartFxSpawnParams pfx;
@@ -4346,10 +4314,10 @@ int playerStateAimStaff(GameObject* obj, PlayerState* state, f32 fv) {
         f32 a;
         t = state->baddie.moveInputZ / 56.0f;
         c = (t < -1.0f) ? -1.0f : ((t > 1.0f) ? 1.0f : t);
-        inner->aimInputZ = inner->aimInputZ + interpolate(c - inner->aimInputZ, 0.1f, timeDelta);
+        inner->aimInputZ += interpolate(c - inner->aimInputZ, 0.1f, timeDelta);
         t = state->baddie.moveInputX / 56.0f;
         c = (t < -1.0f) ? -1.0f : ((t > 1.0f) ? 1.0f : t);
-        inner->aimInputX = inner->aimInputX + interpolate(c - inner->aimInputX, 0.1f, timeDelta);
+        inner->aimInputX += interpolate(c - inner->aimInputX, 0.1f, timeDelta);
         t = inner->aimInputX;
         if (t > 0.0f) {
             spin = t - 0.75f;
@@ -4364,9 +4332,9 @@ int playerStateAimStaff(GameObject* obj, PlayerState* state, f32 fv) {
         }
         a = inner->aimInputZ;
         if (a > 0.0f) {
-            Object_ObjAnimSetSecondaryBlendMove((ObjAnimComponent*)obj, 0x441, (int)(16384.0f * a));
+            ObjAnim_SetCurrentBlendMove(obj, 0x441, (int)(16384.0f * a));
         } else {
-            Object_ObjAnimSetSecondaryBlendMove((ObjAnimComponent*)obj, 0x440, (int)(16384.0f * -a));
+            ObjAnim_SetCurrentBlendMove(obj, 0x440, (int)(16384.0f * -a));
         }
         inner->bodyLeanHalf = -10240.0f * inner->aimInputX;
         objFindJointPoseVector(obj, 9);
@@ -4408,29 +4376,12 @@ int playerStateAimStaff(GameObject* obj, PlayerState* state, f32 fv) {
                 sub->magic = v;
                 inner->stateTimer = 15.0f;
             }
-            ObjPath_GetPointWorldPosition(gPlayerPathObject, 5, &pfx.posX, &pfx.posY, &pfx.posZ, 0);
-            pfx.scale = 2.5f;
-            spawnFlags = PARTFXFLAG_200000;
-            pfx.arg3 = 0;
-            (*gPartfxInterface)->spawnObject(gPlayerPathObject, 0x7f5, &pfx, spawnFlags + PARTFXFLAG_1, -1, NULL);
-            pfx.arg3 = 1;
-            (*gPartfxInterface)->spawnObject(gPlayerPathObject, 0x7f5, &pfx, spawnFlags + PARTFXFLAG_1, -1, NULL);
+            playerSpawnIceSpellParticles(&pfx);
             if ((inner->buttonsHeld & gPlayerHeldButtonMask) == 0 ||
-                ((PlayerState*)obj->extra)->playerStatus->magic == 0 || getCurSeqNo() != 0) {
-                int z[2];
-                GameObject** p[1];
-                z[0] = 0;
+                ((PlayerState*)obj->extra)->playerStatus->magic == 0 ||
+                getCurSeqNo() != 0) {
                 gPlayerIceSpellSustaining = 0;
-                z[1] = 0;
-                p[0] = gPlayerSpawnedObjects;
-                do {
-                    if (*p[0] != NULL) {
-                        Obj_FreeObject((*p[0]));
-                        *p[0] = NULL;
-                    }
-                    p[0]++;
-                    z[1]++;
-                } while (z[1] < 7);
+                playerFreeSpawnedObjects(gPlayerSpawnedObjects);
                 if (gPlayerResource != NULL) {
                     Resource_Release(gPlayerResource);
                     gPlayerResource = NULL;
@@ -4452,7 +4403,7 @@ int playerStateAimStaff(GameObject* obj, PlayerState* state, f32 fv) {
                 (yitem == 1 &&
                  (item == GAMEBIT_STAFF_ABILITY_FIRE_BLASTER || item == GAMEBIT_STAFF_ABILITY_FREEZE_BLAST))) {
                 buttonDisable(0, 0x900);
-                inner->buttonsJustPressed = inner->buttonsJustPressed & ~0x900;
+                inner->buttonsJustPressed &= ~0x900;
                 gPlayerSelectedItem = item;
                 if (item != inner->animState) {
                     playerCastSpell(obj, inner, item);
@@ -4699,8 +4650,8 @@ int playerState27(GameObject* obj, PlayerState* state, f32 fv) {
         } else if (gPlayerHitReactionVariant > 2) {
             gPlayerHitReactionVariant = 2;
         }
-        state->baddie.moveSpeed = lbl_803DC690[gPlayerHitReactionVariant - 1];
-        ObjAnim_SetCurrentMove(obj, lbl_803DC688[gPlayerHitReactionVariant - 1], 0.0f, 0);
+        state->baddie.moveSpeed = gPlayerHitReactionMoveSpeeds[gPlayerHitReactionVariant - 1];
+        ObjAnim_SetCurrentMove(obj, gPlayerHitReactionMoves[gPlayerHitReactionVariant - 1], 0.0f, 0);
         gPlayerHitReactionVariant = 0;
     }
     if (state->baddie.moveDone != 0) {
@@ -4714,7 +4665,7 @@ int playerState27(GameObject* obj, PlayerState* state, f32 fv) {
         state->baddie.nextStateExitFn = playerStagedRestoreDefaultControl;
         return 2;
     }
-    (*gPlayerInterface)->updateAnimRootMotion(obj, (void*)state, fv, 1);
+    (*gPlayerInterface)->updateAnimRootMotion(obj, &state->baddie, fv, 1);
     return 0;
 }
 
@@ -4744,12 +4695,12 @@ int playerStateAttack(GameObject* obj, PlayerState* state, f32 fv) {
             if ((state->baddie.eventFlags & 0x200) != 0) {
                 doRumble(5.0f);
                 Sfx_PlayFromObject(obj, SFXTRIG_rserv1_c);
-                inner->pendingFxFlags = inner->pendingFxFlags | 4;
+                inner->pendingFxFlags |= 4;
             }
             if ((state->baddie.eventFlags & 0x400) != 0) {
                 doRumble(5.0f);
                 Sfx_PlayFromObject(obj, SFXTRIG_rserv1_c);
-                inner->pendingFxFlags = inner->pendingFxFlags | 4;
+                inner->pendingFxFlags |= 4;
             }
             if ((state->baddie.moveEventFlags & 1) == 0 && obj->anim.currentMoveProgress > slot->sfxProgressA) {
                 u16 sfx;
@@ -4759,11 +4710,11 @@ int playerStateAttack(GameObject* obj, PlayerState* state, f32 fv) {
                     sfx = 0x1c;
                 }
                 Sfx_PlayFromObject(obj, sfx);
-                state->baddie.moveEventFlags = state->baddie.moveEventFlags | 1;
+                state->baddie.moveEventFlags |= 1;
             }
             if ((state->baddie.moveEventFlags & 2) == 0 && obj->anim.currentMoveProgress > slot->sfxProgressB) {
                 Sfx_PlayFromObject(obj, SFXTRIG_sswsh);
-                state->baddie.moveEventFlags = state->baddie.moveEventFlags | 2;
+                state->baddie.moveEventFlags |= 2;
             }
         }
         {
@@ -4788,7 +4739,7 @@ int playerStateAttack(GameObject* obj, PlayerState* state, f32 fv) {
                     inner->moveChainIndex = state->baddie.inputSector;
                 }
                 if ((state->baddie.moveChainFlags & 4) != 0 && (state->baddie.moveChainFlags & 2) != 0) {
-                    f32 v = (f32)enemy_getFreezeRecoverSeconds((GameObject*)state->baddie.targetObj);
+                    f32 v = (f32)(u8)enemy_getFreezeRecoverSeconds((GameObject*)state->baddie.targetObj);
                     if (v >= slot->unk8C) {
                         inner->moveSlotIndex = slot->nextMoveSlots[inner->moveChainIndex];
                     } else {
@@ -4842,7 +4793,7 @@ int playerStateAttack(GameObject* obj, PlayerState* state, f32 fv) {
         obj->anim.weaponDaTable = &slot->weaponDa;
         if (obj->anim.currentMove != gPlayerMoveSlotTable[slot->moveTableIndex]) {
             ObjAnim_SetCurrentMove(obj, gPlayerMoveSlotTable[slot->moveTableIndex], slot->animSpeed, 0);
-            ObjAnim_SetCurrentEventStepFrames(&obj->anim, 2);
+            ObjAnim_SetCurrentEventStepFrames(obj, 2);
         }
         state->baddie.moveChainFlags = state->baddie.moveChainFlags & ~0xef;
         state->baddie.moveSpeed = slot->moveSpeed;
@@ -4852,9 +4803,9 @@ int playerStateAttack(GameObject* obj, PlayerState* state, f32 fv) {
         state->baddie.moveEventFlags = 0;
         if (state->baddie.targetObj != NULL) {
             if (inner->moveSlotIndex >= 5 && inner->moveSlotIndex <= 9) {
-                (*gPlayerInterface)->rotateTowardTarget(obj, (void*)state, fv, 1);
+                (*gPlayerInterface)->rotateTowardTarget(obj, &state->baddie, fv, 1);
             } else {
-                (*gPlayerInterface)->rotateTowardTarget(obj, (void*)state, fv, 2);
+                (*gPlayerInterface)->rotateTowardTarget(obj, &state->baddie, fv, 2);
             }
             {
                 s16 v = obj->anim.rotX;
@@ -4869,7 +4820,8 @@ int playerStateAttack(GameObject* obj, PlayerState* state, f32 fv) {
         if (((GameObject*)path)->anim.classId == 0x2d) {
             objSetAnimField48to0((GameObject*)path);
             STAFF_INTERFACE(path)->func10((GameObject*)path, slot->unk5C);
-            STAFF_INTERFACE(path)->startSwipe((GameObject*)path, slot->unk48, slot->unk4C);
+            STAFF_INTERFACE(path)->startSwipe((GameObject*)path, inner->moveSlotIndex, slot->swipeStart,
+                                              slot->swipeLengthScale);
         }
         {
             f32 z = 0.0f;
@@ -4954,7 +4906,7 @@ int playerStateAttack(GameObject* obj, PlayerState* state, f32 fv) {
             }
         }
     }
-    (*gPlayerInterface)->updateAnimRootMotion(obj, (void*)state, fv, 3);
+    (*gPlayerInterface)->updateAnimRootMotion(obj, &state->baddie, fv, 3);
     if (state->baddie.moveDone != 0) {
         Player_GetObjHitsState(obj)->suppressOutgoingHits = 0;
         if (state->baddie.targetObj != NULL) {
@@ -4971,7 +4923,7 @@ int playerStateAttack(GameObject* obj, PlayerState* state, f32 fv) {
             if ((state->baddie.pressedButtons & 0x100) != 0) {
                 Player_GetObjHitsState(obj)->suppressOutgoingHits = 0;
                 inner->activeHitWindow = -1;
-                (*gPlayerInterface)->rotateTowardTarget(obj, (void*)state, fv, 2);
+                (*gPlayerInterface)->rotateTowardTarget(obj, &state->baddie, fv, 2);
                 {
                     s16 v = obj->anim.rotX;
                     inner->yaw = v;
@@ -5030,6 +4982,7 @@ void playerStagedEndIceSpellAndSettleHeading(GameObject* obj, BaddieState* p2) {
 }
 
 int playerState25(GameObject* obj, PlayerState* state, f32 updateRate) {
+    f32 smoothVelZ, absAnimSpeedZ, smoothVelX;
     PlayerState* inner = obj->extra;
     f32 inputScale, sinYaw, cosYaw, targetVelX, moveProgress, moveSpeed;
     f32 targetVelZ;
@@ -5048,8 +5001,7 @@ int playerState25(GameObject* obj, PlayerState* state, f32 updateRate) {
     }
     {
         f32 ang = 3.1415927f * (f32)inner->inputHeading / 32768.0f;
-        targetVelX = inputScale * -mathSinf(ang);
-        targetVelX = inner->maxSpeed * targetVelX;
+        targetVelX = inner->maxSpeed * (inputScale * -mathSinf(ang));
     }
     {
         f32 ang = 3.1415927f * (f32)inner->inputHeading / 32768.0f;
@@ -5078,17 +5030,19 @@ int playerState25(GameObject* obj, PlayerState* state, f32 updateRate) {
         cosYaw = mathCosf(ang);
     }
     {
-        f32 smoothVelZ = inner->smoothVelZ;
-        f32 smoothVelX;
+        f32 forwardVelocity;
+        smoothVelZ = inner->smoothVelZ;
+        forwardVelocity = -smoothVelZ;
         smoothVelX = inner->smoothVelX;
-        state->baddie.animSpeedA += interpolate(-smoothVelZ * cosYaw - smoothVelX * sinYaw - state->baddie.animSpeedA,
-                                                inner->targetAnimSpeed, timeDelta);
+        forwardVelocity = forwardVelocity * cosYaw - smoothVelX * sinYaw;
+        state->baddie.animSpeedA +=
+            interpolate(forwardVelocity - state->baddie.animSpeedA, inner->targetAnimSpeed, timeDelta);
         state->baddie.animSpeedB += interpolate(smoothVelX * cosYaw - smoothVelZ * sinYaw - state->baddie.animSpeedB,
                                                 inner->targetAnimSpeed, timeDelta);
     }
     moveProgress = obj->anim.currentMoveProgress;
     {
-        u8 phase = (u8)inner->gaitLevel;
+        u8 phase = *(u8*)&((PlayerState*)inner)->gaitLevel;
         int idx = (u8)((s8)phase >> 1);
         if (state->baddie.animSpeedC < gPlayerAnimSpeedThresholds.gaitSpeedThresholds[idx]) {
             if ((s8)phase == 4) {
@@ -5097,22 +5051,23 @@ int playerState25(GameObject* obj, PlayerState* state, f32 updateRate) {
                     return 0x25;
                 }
             } else {
-                inner->gaitLevel -= 4;
+                *(u8*)&((PlayerState*)inner)->gaitLevel -= 4;
             }
         } else {
-            if (state->baddie.animSpeedC >= gPlayerAnimSpeedThresholds.gaitSpeedThresholds[idx + 1] && (s8)phase < 8) {
+            if (((PlayerState*)state)->baddie.animSpeedC >= gPlayerAnimSpeedThresholds.gaitSpeedThresholds[idx + 1] &&
+                (s8)phase < 8) {
                 if ((s8)phase == 0) {
                     moveProgress = 0.0f;
                 }
                 if (state->baddie.animSpeedC < inner->maxSpeed) {
-                    inner->gaitLevel += 4;
+                    *(u8*)&((PlayerState*)inner)->gaitLevel += 4;
                 }
             }
         }
     }
     {
         f32 absAnimSpeedX;
-        f32 absAnimSpeedZ = state->baddie.animSpeedB;
+        absAnimSpeedZ = state->baddie.animSpeedB;
         if (absAnimSpeedZ < 0.0f) {
             absAnimSpeedZ = -absAnimSpeedZ;
         }
@@ -5120,7 +5075,7 @@ int playerState25(GameObject* obj, PlayerState* state, f32 updateRate) {
         if (absAnimSpeedX < 0.0f) {
             absAnimSpeedX = -absAnimSpeedX;
         }
-        if (ObjAnim_SampleRootCurvePhase((ObjAnimComponent*)obj, state->baddie.animSpeedC, &moveSpeed) != 0) {
+        if (ObjAnim_SampleRootCurvePhase(obj, state->baddie.animSpeedC, &moveSpeed) != 0) {
             state->baddie.moveSpeed = moveSpeed;
         }
         if (absAnimSpeedX > absAnimSpeedZ) {
@@ -5128,10 +5083,10 @@ int playerState25(GameObject* obj, PlayerState* state, f32 updateRate) {
                 state->baddie.moveSpeed = -state->baddie.moveSpeed;
             }
             if (obj->anim.currentMove != gPlayerMoveTableB[inner->gaitLevel]) {
-                if (ObjAnim_GetCurrentEventCountdown((ObjAnimComponent*)obj) == 0) {
+                if (ObjAnim_GetCurrentEventCountdown(obj) == 0) {
                     ObjAnim_SetCurrentMove(obj, gPlayerMoveTableB[inner->gaitLevel], moveProgress, 0);
                     if (state->baddie.moveJustStartedA == 0) {
-                        ObjAnim_SetCurrentEventStepFrames((ObjAnimComponent*)obj, 0xc);
+                        ObjAnim_SetCurrentEventStepFrames(obj, 0xc);
                     }
                 }
             }
@@ -5140,10 +5095,10 @@ int playerState25(GameObject* obj, PlayerState* state, f32 updateRate) {
                 state->baddie.moveSpeed = -state->baddie.moveSpeed;
             }
             if (obj->anim.currentMove != (gPlayerMoveTableB + 2)[inner->gaitLevel]) {
-                if (ObjAnim_GetCurrentEventCountdown((ObjAnimComponent*)obj) == 0) {
+                if (ObjAnim_GetCurrentEventCountdown(obj) == 0) {
                     ObjAnim_SetCurrentMove(obj, (gPlayerMoveTableB + 2)[inner->gaitLevel], moveProgress, 0);
                     if (state->baddie.moveJustStartedA == 0) {
-                        ObjAnim_SetCurrentEventStepFrames((ObjAnimComponent*)obj, 0xc);
+                        ObjAnim_SetCurrentEventStepFrames(obj, 0xc);
                     }
                 }
             }
@@ -5202,7 +5157,7 @@ int playerState24(GameObject* obj, PlayerState* state, f32 fv) {
     if (obj->anim.currentMove != 0x8c) {
         ObjAnim_SetCurrentMove(obj, 0x8c, 0.0f, 0);
         if (state->baddie.prevControlMode == 0x39) {
-            ObjAnim_SetCurrentEventStepFrames(&obj->anim, 8);
+            ObjAnim_SetCurrentEventStepFrames(obj, 8);
         }
         state->baddie.moveSpeed = 0.012f;
     }
@@ -5246,7 +5201,7 @@ int playerState23(GameObject* obj, PlayerState* state, f32 fv) {
         inner->yaw = inner->targetYaw;
     }
     state->baddie.animSpeedA = state->baddie.animSpeedA * powfBitEstimate(inner->animSpeedDecay, fv);
-    (*gPlayerInterface)->updateAnimRootMotion(obj, (void*)state, fv, 2);
+    (*gPlayerInterface)->updateAnimRootMotion(obj, &state->baddie, fv, 2);
     if (state->baddie.moveDone != 0) {
         state->baddie.nextStateExitFn = playerStagedRestoreDefaultControl;
         return 2;
@@ -5365,7 +5320,7 @@ int playerState20(GameObject* obj, PlayerState* state, f32 fv) {
         }
         break;
     }
-    (*gPlayerInterface)->updateAnimRootMotion(obj, (void*)state, fv, 1);
+    (*gPlayerInterface)->updateAnimRootMotion(obj, &state->baddie, fv, 1);
     return 0;
 }
 
@@ -5396,7 +5351,7 @@ int playerState1F(GameObject* obj, PlayerState* state, f32 fv) {
         }
         break;
     }
-    (*gPlayerInterface)->updateAnimRootMotion(obj, (void*)state, fv, 1);
+    (*gPlayerInterface)->updateAnimRootMotion(obj, &state->baddie, fv, 1);
     return 0;
 }
 
@@ -5404,7 +5359,7 @@ int playerState1E(GameObject* obj, PlayerState* state, f32 fv) {
     state->baddie.stateTag = 3;
     state->baddie.moveSpeed = 0.022f;
     state->baddie.animSpeedA = 0.0f;
-    (*gPlayerInterface)->updateAnimRootMotion((void*)obj, (void*)state, fv, 2);
+    (*gPlayerInterface)->updateAnimRootMotion(obj, &state->baddie, fv, 2);
     if (state->baddie.moveDone != 0) {
         state->baddie.nextStateExitFn = playerStagedRestoreDefaultControl;
         return 2;
@@ -5423,7 +5378,7 @@ void playerStagedRestoreCameraAndSyncPosition(GameObject* obj, BaddieState* stat
     ObjHits_SyncObjectPositionIfDirty(obj);
 }
 
-s16 playerSetMoveBlendFromPlane(GameObject* obj, int baseMoveId, int blendMoveId, f32* blendAnchor, f32* blendPlane,
+s16 playerSetMoveBlendFromPlane(GameObject* obj, int baseMoveId, int blendMoveId, int* blendAnchor, int* blendPlane,
                                 f32 samplePhase, f32 moveStepScale, int axis, int flags);
 
 PlayerModelChainEntry gPlayerModelChainDefault = {lbl_80332EC0, 5};
@@ -5434,12 +5389,11 @@ f32 gPlayerModelChainOriginY = 0.675f;
 f32 gPlayerModelChainOriginZ = 0.15f;
 f32 lbl_803DC67C = 0.1f;
 f32 lbl_803DC680 = 2.3f;
-f32 lbl_803DC684 = 1.0f;
-int lbl_803DC688[2] = {210, 212};
-f32 lbl_803DC690[2] = {0.030000001f, 0.030000001f};
-s16 lbl_803DC698 = 102;
-s16 lbl_803DC69A = 103;
-s16 lbl_803DC69C[2] = {240, 241};
+f32 gPlayerFallAnimSpeed = 1.0f;
+int gPlayerHitReactionMoves[2] = {210, 212};
+f32 gPlayerHitReactionMoveSpeeds[2] = {0.030000001f, 0.030000001f};
+s16 gPlayerClimbOntoWallMoves[2] = {102, 103};
+s16 gPlayerClimbOntoWallAltMoves[2] = {240, 241};
 s16 gPlayerCurrentMoveId = -1;
 s16 gPlayerPrevMoveId = -1;
 u8 lbl_803DC6A4[4] = {10, 8, 5, 0};
@@ -5449,9 +5403,9 @@ f32 lbl_803DC6B8[2] = {0.05f, 8.5f};
 f32 lbl_803DC6C0 = 8.5f;
 int lbl_803DC6C4[2] = {24, 26};
 s16 gPlayerStopMoves[4] = {27, 28, 29, 33};
-f32 lbl_803DC6D4 = 0.03f;
-f32 lbl_803DC6D8 = 0.03f;
-f32 lbl_803DC6DC = 0.03f;
+f32 gPlayerCloudRunnerAimZResponse = 0.03f;
+f32 gPlayerCloudRunnerAimXResponse = 0.03f;
+f32 gPlayerCloudRunnerTurnScale = 0.03f;
 f32 lbl_803DC6E0 = -0.3f;
 f32 lbl_803DC6E4 = 0.05f;
 
@@ -5492,7 +5446,7 @@ f32 gPlayerClimbStartY;
 GameObject* gPlayerInteractTarget;
 f32 lbl_803DE430;
 u8 gPlayerIceSpellSustaining;
-Shader* gPlayerHeldObject;
+Shader* gPlayerKrazoaShader;
 int gPlayerPendingHealth;
 ObjModelChain* gPlayerModelChain;
 
@@ -5540,7 +5494,7 @@ int playerState1D(GameObject* obj, PlayerState* state, f32 fv) {
         }
         inner->flags3F2.b01 = 1;
         ObjAnim_SetCurrentMove(obj, 0x5f, 0.0f, 0);
-        ObjAnim_SetCurrentEventStepFrames((ObjAnimComponent*)obj, 8);
+        ObjAnim_SetCurrentEventStepFrames(obj, 8);
         state->baddie.moveSpeed = 0.01f;
         {
             f32 z = 0.0f;
@@ -5557,10 +5511,10 @@ int playerState1D(GameObject* obj, PlayerState* state, f32 fv) {
         state->baddie.animSpeedA = z;
         state->baddie.animSpeedB = z;
     }
-    sub = inner->contactObject;
+    sub = (GameObject*)inner->contactObject;
     switch (self->anim.currentMove) {
     case 0x5f:
-        if ((state->baddie.heldButtons & 0x100) == 0) {
+        if ((*(int*)&state->baddie.heldButtons & 0x100) == 0) {
             inner->flags360 |= PLAYER_FLAG_TELEPORTED;
             state->baddie.nextStateExitFn = playerStagedRestoreDefaultControl;
             return 2;
@@ -5627,7 +5581,7 @@ int playerState1D(GameObject* obj, PlayerState* state, f32 fv) {
         inner->stickTargetX += k * (xT - inner->stickTargetX);
         inner->stickTargetY += k * (yT - inner->stickTargetY);
     }
-    if (inner->flags3F3.b80 == 0 && ((state->baddie.heldButtons & 0x100) == 0 || inner->stickEdgeLatch != 0 ||
+    if (inner->flags3F3.b80 == 0 && ((*(int*)&state->baddie.heldButtons & 0x100) == 0 || inner->stickEdgeLatch != 0 ||
                                      (inner->flags3F1.b01 == 0 && state->baddie.unk1B0 >= 15.0f))) {
         if (inner->stickDirection != 0) {
             ObjAnim_SetCurrentMove(obj, tbl->moveA[inner->stickDirection], 0.5f, 0);
@@ -5642,16 +5596,16 @@ int playerState1D(GameObject* obj, PlayerState* state, f32 fv) {
     }
     if (inner->flags3F3.b80 == 0) {
         if (inner->stickDirection != 0) {
-            gPlayerSfxTimerD = gPlayerSfxTimerD - framesThisStep;
+            gPlayerSfxTimerD -= framesThisStep;
             if (gPlayerSfxTimerD <= 0) {
                 gPlayerSfxTimerD = randomGetRange(0xb4, 0xf0);
                 Sfx_PlayFromObject(obj, SFXTRIG_literun116);
             }
             inner->flags360 |= 0x200LL;
-            if (inner->stickDirection != prev || inner->latchedStickDir == 0) {
+            if (inner->stickDirection != prev || *(s8*)&inner->latchedStickDir == 0) {
                 inner->flags3F2.b01 = 1;
                 inner->latchedStickDir = 0;
-            } else if (inner->stickDirection == inner->latchedStickDir) {
+            } else if (inner->stickDirection == *(s8*)&inner->latchedStickDir) {
                 if (inner->flags3F3.b08 != 0 && inner->flags3F3.b01 == 0) {
                     inner->flags3F2.b01 = 1;
                     inner->latchedStickDir = 0;
@@ -5663,10 +5617,10 @@ int playerState1D(GameObject* obj, PlayerState* state, f32 fv) {
                 state->baddie.moveSpeed = 0.01f * state->baddie.inputMagnitude + tbl->spdD[inner->stickDirection];
                 nextMove = tbl->moveC[inner->stickDirection];
             } else {
-                tblB = tbl->moveB;
-                if (self->anim.currentMove != tblB[inner->stickDirection] || self->anim.currentMoveProgress >= 0.985f) {
+                if (self->anim.currentMove != (tblB = tbl->moveB)[inner->stickDirection] ||
+                    self->anim.currentMoveProgress >= 0.985f) {
                     state->baddie.moveSpeed =
-                        0.005f * ((f32)randomGetRange(0, 100) / 100.0f) + tbl->spdE[inner->stickDirection];
+                        0.005f * (randomGetRange(0, 100) / 100.0f) + tbl->spdE[inner->stickDirection];
                 }
                 nextMove = tblB[inner->stickDirection];
             }
@@ -5700,12 +5654,12 @@ int playerState1D(GameObject* obj, PlayerState* state, f32 fv) {
         }
     }
     if (nextMove != -1 && self->anim.currentMove != nextMove &&
-        ObjAnim_GetCurrentEventCountdown((ObjAnimComponent*)obj) == 0) {
+        ObjAnim_GetCurrentEventCountdown(obj) == 0) {
         ObjAnim_SetCurrentMove(obj, nextMove, 0.0f, 0);
-        ObjAnim_SetCurrentEventStepFrames((ObjAnimComponent*)obj, 0xa);
+        ObjAnim_SetCurrentEventStepFrames(obj, 0xa);
     }
     if (camCall != 0) {
-        (*gPlayerInterface)->updateAnimRootMotion((void*)obj, state, fv, 3);
+        (*gPlayerInterface)->updateAnimRootMotion(obj, &state->baddie, fv, 3);
     }
     if (doXform != 0) {
         Obj_TransformLocalPointToWorld(inner->contactPointX, inner->contactPointY, inner->contactPointZ,
@@ -5720,15 +5674,15 @@ int playerState1D(GameObject* obj, PlayerState* state, f32 fv) {
     return 0;
 }
 
-int playerState1C(GameObject* obj, PlayerState* state) {
+int playerStatePushObject(GameObject* obj, PlayerState* state) {
     PlayerState* inner = obj->extra;
     f32 k;
     f32 a, b;
     u8 s1, s2;
 
     if (state->baddie.moveJustStartedA != 0) {
-        state->baddie.stateId = 0x1c;
-        inner->stateHandler = NULL;
+        state->baddie.stateId = PLAYER_STATE_PUSH_OBJECT;
+        inner->stateHandler = 0;
     }
     k = 0.0f;
     state->baddie.animSpeedC = k;
@@ -5752,15 +5706,15 @@ int playerState1C(GameObject* obj, PlayerState* state) {
         }
         if (a > b) {
             if (s1) {
-                inner->surfaceDir = 0;
+                inner->pushDirection = PLAYER_PUSH_POS_X;
             } else {
-                inner->surfaceDir = 1;
+                inner->pushDirection = PLAYER_PUSH_NEG_X;
             }
         } else {
             if (s2) {
-                inner->surfaceDir = 2;
+                inner->pushDirection = PLAYER_PUSH_POS_Z;
             } else {
-                inner->surfaceDir = 3;
+                inner->pushDirection = PLAYER_PUSH_NEG_Z;
             }
         }
         ObjAnim_SetCurrentMove(obj, 0x57, 0.0f, 0);
@@ -5786,8 +5740,8 @@ int playerState1B(GameObject* obj, PlayerState* state, f32 fv) {
     }
     {
         PlayerState* in2 = obj->extra;
-        in2->flags360 = in2->flags360 & ~2LL;
-        in2->flags360 |= 0x2000LL;
+        in2->flags360 &= ~PLAYER_FLAG_HITDETECT;
+        in2->flags360 |= PLAYER_FLAG_NO_POS_VELOCITY;
     }
     state->baddie.flags4 |= 0x100000;
     {
@@ -5825,7 +5779,7 @@ int playerState1B(GameObject* obj, PlayerState* state, f32 fv) {
             active = 0;
         }
         if (active != 0) {
-            gPlayerSfxTimerC = gPlayerSfxTimerC - framesThisStep;
+            gPlayerSfxTimerC -= framesThisStep;
             if (gPlayerSfxTimerC <= 0) {
                 gPlayerSfxTimerC = randomGetRange(0x1e, 0x2d);
                 Sfx_PlayFromObject(0, SFXTRIG_foot_ladder3);
@@ -5847,7 +5801,7 @@ int playerState1B(GameObject* obj, PlayerState* state, f32 fv) {
                 if (obj->anim.currentMove != 0x40d) {
                     ObjAnim_SetCurrentMove(obj, 0x40d, 0.0f, 0);
                 }
-                ObjAnim_SampleRootCurvePhase(&obj->anim, state->baddie.animSpeedC, &state->baddie.moveSpeed);
+                ObjAnim_SampleRootCurvePhase(obj, state->baddie.animSpeedC, &state->baddie.moveSpeed);
             }
         }
         atDest = inner->traveledDistance > inner->travelTargetDistance || inner->traveledDistance < 0.0f;
@@ -5868,7 +5822,7 @@ int playerState1B(GameObject* obj, PlayerState* state, f32 fv) {
     }
     case 0x40f:
         state->baddie.moveSpeed = 0.015f;
-        (*gPlayerInterface)->updateAnimRootMotion(obj, (void*)state, fv, 1);
+        (*gPlayerInterface)->updateAnimRootMotion(obj, &state->baddie, fv, 1);
         if (state->baddie.moveDone != 0) {
             u8 anim = inner->curAnimId;
             if (anim != 0x48 && anim != 0x47) {
@@ -5881,7 +5835,7 @@ int playerState1B(GameObject* obj, PlayerState* state, f32 fv) {
         break;
     case 0x40e:
         state->baddie.moveSpeed = 0.015f;
-        (*gPlayerInterface)->updateAnimRootMotion(obj, (void*)state, fv, 1);
+        (*gPlayerInterface)->updateAnimRootMotion(obj, &state->baddie, fv, 1);
         inner->targetYaw = (s16)getAngle(inner->hitNormalX, inner->hitNormalZ);
         inner->yaw = inner->targetYaw;
         sqrtf(inner->hitNormalX * inner->hitNormalX + inner->hitNormalZ * inner->hitNormalZ);
@@ -5908,9 +5862,9 @@ int playerState1B(GameObject* obj, PlayerState* state, f32 fv) {
             inner->yaw = inner->targetYaw;
             sqrtf(inner->hitNormalX * inner->hitNormalX + inner->hitNormalZ * inner->hitNormalZ);
             obj->anim.rotY = 0;
-            found = (*gRomCurveInterface)->getRandomUnblockedLink(pt, -1);
+            found = (*gRomCurveInterface)->getRandomForwardLink(pt, -1);
             if (found == -1) {
-                found = (*gRomCurveInterface)->getRandomBlockedLink(pt, -1);
+                found = (*gRomCurveInterface)->getRandomBackwardLink(pt, -1);
             }
             pt2 = (*gRomCurveInterface)->getById(found);
             inner->curveEndX = pt2->x;
@@ -5933,7 +5887,7 @@ int playerState1B(GameObject* obj, PlayerState* state, f32 fv) {
     }
     }
     PSVECScale((Vec*)&inner->travelDirX, (Vec*)vec, inner->traveledDistance);
-    PSVECAdd((Vec*)&inner->curveStartX, (Vec*)vec, (Vec*)&obj->anim.localPosX);
+    PSVECAdd((Vec*)&inner->curveStartX, (Vec*)vec, &obj->anim.localPos);
     playerRefreshCollisionState(obj, inner, 7);
     return 0;
 }
@@ -5980,7 +5934,7 @@ int playerStateOnCloudRunner(GameObject* obj, PlayerState* state) {
     if (obj->anim.alpha > 1) {
         obj->anim.alpha = 1;
     }
-    inner->actionCooldown = inner->actionCooldown - timeDelta;
+    inner->actionCooldown -= timeDelta;
     if (inner->actionCooldown < 0.0f) {
         inner->actionCooldown = 0.0f;
     }
@@ -5999,18 +5953,18 @@ int playerStateOnCloudRunner(GameObject* obj, PlayerState* state) {
                                                         : state->baddie.moveInputZ / 56.0f;
         hit = inner->focusObject;
         if (hit != NULL && hit->anim.romDefNo == 0x484) {
-            c = c + lbl_803DC6E0;
+            c += lbl_803DC6E0;
         }
         if (hit == NULL) {
-            c = c + lbl_803DC6E4;
+            c += lbl_803DC6E4;
         }
-        inner->aimInputZ += interpolate(c - inner->aimInputZ, lbl_803DC6D4, timeDelta);
+        inner->aimInputZ += interpolate(c - inner->aimInputZ, gPlayerCloudRunnerAimZResponse, timeDelta);
     }
     {
         f32 x = state->baddie.moveInputX / 56.0f;
         f32 c;
         c = (x < -1.0f) ? -1.0f : ((x > 1.0f) ? 1.0f : x);
-        inner->aimInputX += interpolate(c - inner->aimInputX, lbl_803DC6D8, timeDelta);
+        inner->aimInputX += interpolate(c - inner->aimInputX, gPlayerCloudRunnerAimXResponse, timeDelta);
     }
     {
         f32 d = inner->aimInputX;
@@ -6027,14 +5981,14 @@ int playerStateOnCloudRunner(GameObject* obj, PlayerState* state) {
         }
         {
             f32 p = -1000.0f * d;
-            inner->targetYaw = (s16)(p * lbl_803DC6DC + (f32)inner->targetYaw);
+            inner->targetYaw = (s16)(p * gPlayerCloudRunnerTurnScale + (f32)inner->targetYaw);
         }
         inner->yaw = inner->targetYaw;
     }
     if (inner->aimInputZ > 0.0f) {
-        Object_ObjAnimSetSecondaryBlendMove(&obj->anim, 0x441, (int)(16384.0f * inner->aimInputZ));
+        ObjAnim_SetCurrentBlendMove(obj, 0x441, (int)(16384.0f * inner->aimInputZ));
     } else {
-        Object_ObjAnimSetSecondaryBlendMove(&obj->anim, 0x440, (int)(16384.0f * -inner->aimInputZ));
+        ObjAnim_SetCurrentBlendMove(obj, 0x440, (int)(16384.0f * -inner->aimInputZ));
     }
     inner->headPitch = (f32)inner->headPitch * powfBitEstimate(0.9f, timeDelta);
     inner->headYaw = (f32)inner->headYaw * powfBitEstimate(0.85f, timeDelta);
@@ -6077,8 +6031,8 @@ int playerState19(GameObject* obj, PlayerState* state) {
     }
     {
         PlayerState* inner2 = obj->extra;
-        inner2->flags360 = inner2->flags360 & ~2LL;
-        inner2->flags360 |= 0x2000;
+        inner2->flags360 &= ~PLAYER_FLAG_HITDETECT;
+        inner2->flags360 |= PLAYER_FLAG_NO_POS_VELOCITY;
     }
     state->baddie.flags4 |= 0x100000;
     {
@@ -6095,7 +6049,7 @@ int playerState19(GameObject* obj, PlayerState* state) {
     if (state->baddie.moveJustStartedA != 0) {
         VEHICLE_INTERFACE(sub)->getRiderPosition(sub, &obj->anim.localPosX, &obj->anim.localPosY, &obj->anim.localPosZ);
         switch (sub->anim.romDefNo) {
-        case 0x38c:
+        case SNOWBIKE_CR_BIKE_OBJ:
         case 0x72:
             (*gCameraInterface)->setMode(0x42, 0, 1, 0, NULL, 0x64, 0xff);
             break;
@@ -6126,10 +6080,10 @@ int playerState19(GameObject* obj, PlayerState* state) {
         ang[1] = 0;
         ang[2] = 0;
         vecRotateZXY(ang, pos2);
-        pos2[0] = pos2[0] + obj->anim.localPosX;
-        pos2[2] = pos2[2] + obj->anim.localPosZ;
+        pos2[0] += obj->anim.localPosX;
+        pos2[2] += obj->anim.localPosZ;
         obj->anim.localPosY -= pos1[1];
-        t = (*gPathControlInterface)->sampleHeight((void*)obj, pos2[0], obj->anim.localPosY, pos2[2], 20.0f);
+        t = (*gObjCollisionInterface)->sampleHeight(obj, pos2[0], obj->anim.localPosY, pos2[2], 20.0f);
         inner->warpStartX = pos2[0];
         inner->warpStartY = t;
         inner->warpStartZ = pos2[2];
@@ -6176,7 +6130,7 @@ int playerState19(GameObject* obj, PlayerState* state) {
             inner->yaw = inner->targetYaw;
         }
         ObjAnim_SetCurrentMove(obj, 0, 0.0f, 1);
-        ObjAnim_WriteStateWord(&obj->anim, OBJANIM_STATE_INDEX_CURRENT, OBJANIM_STATE_WORD_EVENT_COUNTDOWN, 0);
+        ObjAnim_WriteStateWord(obj, OBJANIM_STATE_INDEX_CURRENT, OBJANIM_STATE_WORD_EVENT_COUNTDOWN, 0);
         VEHICLE_INTERFACE(sub)->setMountState(sub, VEHICLE_NoRider);
         playerRefreshCollisionState(obj, inner, 7);
         ObjHits_EnableObject(obj);
@@ -6190,7 +6144,7 @@ int playerState19(GameObject* obj, PlayerState* state) {
 void playerStagedClearActiveMove(GameObject* obj) {
     ObjModelState* modelState = obj->anim.modelState;
     s16* v;
-    modelState->flags &= ~(u64)OBJ_MODEL_STATE_SHADOW_FADE_OUT;
+    modelState->flags &= 0xFFFFEFFFLL;
     obj->anim.flags &= ~0x8;
     obj->anim.activeMove = -1;
     v = objFindJointPoseVector(obj, 9);
@@ -6229,7 +6183,7 @@ int playerStateOnBike(GameObject* obj, PlayerState* state) {
         ObjAnim_AdvanceCurrentMove(obj, 0.0f, 0.0f, NULL);
     }
     if ((inner->moveSequenceFlags & 0x4) != 0) {
-        ObjAnim_SetMoveProgress(&obj->anim, sub->anim.currentMoveProgress);
+        ObjAnim_SetMoveProgress(obj, sub->anim.currentMoveProgress);
         state->baddie.moveSpeed = 0.0f;
     } else {
         ret = VEHICLE_INTERFACE(sub)->getNormalizedSpeed(sub, &out);
@@ -6246,9 +6200,9 @@ int playerStateOnBike(GameObject* obj, PlayerState* state) {
             blend = -blend;
         }
         if (b != 0) {
-            Object_ObjAnimSetSecondaryBlendMove(&obj->anim, inner->moveSequence[5], blend);
+            ObjAnim_SetCurrentBlendMove(obj, inner->moveSequence[5], blend);
         } else {
-            Object_ObjAnimSetSecondaryBlendMove(&obj->anim, inner->moveSequence[4], blend);
+            ObjAnim_SetCurrentBlendMove(obj, inner->moveSequence[4], blend);
         }
     } else if ((inner->moveSequenceFlags & 0x8) != 0) {
         VEHICLE_INTERFACE(sub)->getPlayerAnim(sub, &c, &d);
@@ -6259,8 +6213,8 @@ int playerStateOnBike(GameObject* obj, PlayerState* state) {
         inner->headPitch = inner->bodyLeanAngle / 2;
     }
     if ((inner->moveSequenceFlags & 0x1) != 0) {
-        ObjAnim_WriteStateWord(&obj->anim, OBJANIM_STATE_INDEX_CURRENT, OBJANIM_STATE_WORD_PREV_EVENT_STATE, 0);
-        ObjAnim_WriteStateWord(&obj->anim, OBJANIM_STATE_INDEX_ACTIVE, OBJANIM_STATE_WORD_PREV_EVENT_STATE, 0);
+        ObjAnim_WriteStateWord(obj, OBJANIM_STATE_INDEX_CURRENT, OBJANIM_STATE_WORD_PREV_EVENT_STATE, 0);
+        ObjAnim_WriteStateWord(obj, OBJANIM_STATE_INDEX_ACTIVE, OBJANIM_STATE_WORD_PREV_EVENT_STATE, 0);
     }
     if (VEHICLE_INTERFACE(sub)->canDismount(sub, obj) != 0) {
         state->baddie.nextStateExitFn = NULL;
@@ -6285,8 +6239,8 @@ int playerStateMountBike(GameObject* obj, PlayerState* state, f32 fv) {
     f32 j1[3];
     f32 wpos[3];
 
-    inner->flags360 = inner->flags360 & ~2LL;
-    inner->flags360 |= 0x2000;
+    inner->flags360 &= ~PLAYER_FLAG_HITDETECT;
+    inner->flags360 |= PLAYER_FLAG_NO_POS_VELOCITY;
     state->baddie.flags4 |= 0x100000;
     {
         f32 z = 0.0f;
@@ -6299,7 +6253,7 @@ int playerStateMountBike(GameObject* obj, PlayerState* state, f32 fv) {
     state->baddie.physicsActive = 0;
     if (state->baddie.moveJustStartedA != 0) {
         state->baddie.stateId = 0x16;
-        inner->stateHandler = NULL;
+        inner->stateHandler = 0;
     }
     ObjHits_DisableObject(obj);
     obj->anim.velocityY = 0.0f;
@@ -6316,11 +6270,11 @@ int playerStateMountBike(GameObject* obj, PlayerState* state, f32 fv) {
             inner->moveSequence = gPlayerMotionTuning.moveSequences[0];
             inner->moveSequenceFlags = 3;
             if (coordsToMapCell(obj->anim.localPosX, obj->anim.localPosZ) == 0x13) {
-                mainSetBits(0xf0a, 1);
+                mainSetBits(GAMEBIT_PlayerBoardedVehicle0F0A, 1);
             }
             (*gCameraInterface)->setMode(0x45, 1, 0, 0, NULL, 0, 0xff);
             break;
-        case 0x38c:
+        case SNOWBIKE_CR_BIKE_OBJ:
             inner->moveSequence = gPlayerMotionTuning.moveSequences[0];
             inner->moveSequenceFlags = 3;
             (*gCameraInterface)->setFocus((void*)sub, 0);
@@ -6366,9 +6320,9 @@ int playerStateMountBike(GameObject* obj, PlayerState* state, f32 fv) {
         ObjModel_SampleJointTransform(joint, 0, 0, 0.0f, obj->anim.rootMotionScale, j0, scratch);
         ObjModel_SampleJointTransform(joint, 0, 0, 1.0f, obj->anim.rootMotionScale, j1, scratch);
         VEHICLE_INTERFACE(sub)->getRiderPosition(sub, &wpos[0], &wpos[1], &wpos[2]);
-        wpos[0] = wpos[0] - obj->anim.localPosX;
-        wpos[1] = wpos[1] - obj->anim.localPosY;
-        wpos[2] = wpos[2] - obj->anim.localPosZ;
+        wpos[0] -= obj->anim.localPosX;
+        wpos[1] -= obj->anim.localPosY;
+        wpos[2] -= obj->anim.localPosZ;
         inner->warpStartX = obj->anim.localPosX;
         inner->warpStartY = obj->anim.localPosY;
         inner->warpStartZ = obj->anim.localPosZ;
@@ -6391,7 +6345,7 @@ int playerStateMountBike(GameObject* obj, PlayerState* state, f32 fv) {
                           obj->anim.currentMoveProgress * (wpos[2] - inner->warpStartZ) + inner->warpStartZ);
     }
     if (state->baddie.moveJustStartedA == 0 && state->baddie.moveDone != 0) {
-        ObjAnim_SetCurrentMove(obj, inner->moveSequence[0], 0.0f, 1);
+        ObjAnim_SetCurrentMove(obj, *inner->moveSequence, 0.0f, 1);
         VEHICLE_INTERFACE(sub)->setMountState(sub, VEHICLE_Mounted);
         if (arrayIndexOf(gPlayerAnimSpeedThresholds.rideableObjectIds, 4, sub->anim.romDefNo) != -1) {
             state->baddie.nextStateExitFn = (BaddieStateExitFn)playerStagedClearActiveMove;
@@ -6440,7 +6394,7 @@ int playerStateClimbDownFromWall(GameObject* obj, PlayerState* state) {
             (*gCameraInterface)->setMode(0x42, 0, 1, 0, NULL, 0x3c, 0xff);
         }
         ObjAnim_SetCurrentMove(obj, lbl_80332F48[0x13], 0.0f, 1);
-        Object_ObjAnimSetSecondaryBlendMove(&obj->anim, lbl_80332F48[0x14], 0);
+        ObjAnim_SetCurrentBlendMove(obj, lbl_80332F48[0x14], 0);
         state->baddie.moveSpeed = 0.015f;
         model = Player_GetActiveModel(obj);
         ObjModel_SampleJointTransform(model, 0, 0, 1.0f, obj->anim.rootMotionScale, buf1, buf2);
@@ -6464,7 +6418,7 @@ int playerStateClimbDownFromWall(GameObject* obj, PlayerState* state) {
     obj->anim.velocityZ = fz;
     state->baddie.flags4 |= 0x8000000;
     obj->anim.velocityY = fz;
-    ObjAnim_WriteStateWord(&obj->anim, OBJANIM_STATE_INDEX_CURRENT, OBJANIM_STATE_WORD_EVENT_STATE,
+    ObjAnim_WriteStateWord(obj, OBJANIM_STATE_INDEX_CURRENT, OBJANIM_STATE_WORD_EVENT_STATE,
                            inner->animEventState);
     if ((state->baddie.eventFlags & 0x200) != 0) {
         doRumble(5.0f);
@@ -6473,14 +6427,14 @@ int playerStateClimbDownFromWall(GameObject* obj, PlayerState* state) {
     if (obj98 > 0.99f) {
         obj->anim.worldPosX = inner->savedPosX;
         obj->anim.worldPosZ = inner->savedPosZ;
-        if (obj->anim.parent != NULL) {
-            obj->anim.worldPosX = obj->anim.worldPosX + playerMapOffsetX;
-            obj->anim.worldPosZ = obj->anim.worldPosZ + playerMapOffsetZ;
+        if ((void*)obj->anim.parent != NULL) {
+            obj->anim.worldPosX += playerMapOffsetX;
+            obj->anim.worldPosZ += playerMapOffsetZ;
         }
         Obj_TransformWorldPointToLocal(obj->anim.worldPosX, 0.0f, obj->anim.worldPosZ, &obj->anim.localPosX, &outY,
                                        &obj->anim.localPosZ, obj->anim.parent);
         playerRefreshCollisionState(obj, inner, 5);
-        ObjAnim_SetCurrentMove(obj, inner->moveAnimIds[0], 0.0f, 1);
+        ObjAnim_SetCurrentMove(obj, *inner->moveAnimIds, 0.0f, 1);
         inner->flags360 |= PLAYER_FLAG_TELEPORTED;
         state->baddie.nextStateExitFn = playerStagedRestoreDefaultControl;
         return -1;
@@ -6511,7 +6465,7 @@ int playerStateClimbUpFromWall(GameObject* obj, PlayerState* state) {
             (*gCameraInterface)->setMode(0x42, 0, 1, 0, NULL, 0x3c, 0xff);
         }
         ObjAnim_SetCurrentMove(obj, lbl_80332F48[0x11], 0.0f, 1);
-        Object_ObjAnimSetSecondaryBlendMove(&obj->anim, lbl_80332F48[0x12], 0);
+        ObjAnim_SetCurrentBlendMove(obj, lbl_80332F48[0x12], 0);
         state->baddie.moveSpeed = 0.012f;
         model = Player_GetActiveModel(obj);
         ObjModel_SampleJointTransform(model, 0, 0, 1.0f, obj->anim.rootMotionScale, buf1, buf2);
@@ -6535,20 +6489,20 @@ int playerStateClimbUpFromWall(GameObject* obj, PlayerState* state) {
     obj->anim.velocityZ = fz;
     state->baddie.flags4 |= 0x8000000;
     obj->anim.velocityY = fz;
-    ObjAnim_WriteStateWord(&obj->anim, OBJANIM_STATE_INDEX_CURRENT, OBJANIM_STATE_WORD_EVENT_STATE,
+    ObjAnim_WriteStateWord(obj, OBJANIM_STATE_INDEX_CURRENT, OBJANIM_STATE_WORD_EVENT_STATE,
                            inner->animEventState);
     obj98 = obj->anim.currentMoveProgress;
     if (obj98 > 0.99f) {
         obj->anim.worldPosX = inner->savedPosX;
         obj->anim.worldPosZ = inner->savedPosZ;
-        if (obj->anim.parent != NULL) {
-            obj->anim.worldPosX = obj->anim.worldPosX + playerMapOffsetX;
-            obj->anim.worldPosZ = obj->anim.worldPosZ + playerMapOffsetZ;
+        if ((void*)obj->anim.parent != NULL) {
+            obj->anim.worldPosX += playerMapOffsetX;
+            obj->anim.worldPosZ += playerMapOffsetZ;
         }
         Obj_TransformWorldPointToLocal(obj->anim.worldPosX, 0.0f, obj->anim.worldPosZ, &obj->anim.localPosX, &outY,
                                        &obj->anim.localPosZ, obj->anim.parent);
         playerRefreshCollisionState(obj, inner, 5);
-        ObjAnim_SetCurrentMove(obj, inner->moveAnimIds[0], 0.0f, 1);
+        ObjAnim_SetCurrentMove(obj, *inner->moveAnimIds, 0.0f, 1);
         inner->flags360 |= PLAYER_FLAG_TELEPORTED;
         state->baddie.nextStateExitFn = playerStagedRestoreDefaultControl;
         return -1;
@@ -6561,7 +6515,8 @@ int playerStateClimbUpFromWall(GameObject* obj, PlayerState* state) {
     return 0;
 }
 
-int playerStateClimbWall(GameObject* obj, PlayerState* stateArg) {
+int playerStateClimbWall(GameObject* obj, struct PlayerState* stateArg) {
+    PlayerState* inner;
     int mask;
     int movingUp;
     int movingDown;
@@ -6570,26 +6525,26 @@ int playerStateClimbWall(GameObject* obj, PlayerState* stateArg) {
     int dir;
     PlayerState* state = stateArg;
     ObjModel* model;
-    PlayerState* inner = obj->extra;
     s16 i;
     f32 oldSpd;
     f32 dx;
     f32 dy;
     f32 ph;
-    TrackBBoxHit hit;
+    TrackLineIntersectResult hit;
     f32 out1[3];
     f32 pnt[3];
     f32 dst[3];
     s16 tmp[3];
 
-    if (state->baddie.moveJustStartedA != 0) {
+    inner = obj->extra;
+    if ((s8)state->baddie.moveJustStartedA != 0) {
         gPlayerCurrentMoveId = 0x10;
         ObjHits_MarkObjectPositionDirty(&obj->anim);
     }
     {
         PlayerState* player = obj->extra;
-        player->flags360 = player->flags360 & ~2LL;
-        player->flags360 |= 0x2000;
+        player->flags360 &= ~PLAYER_FLAG_HITDETECT;
+        player->flags360 |= PLAYER_FLAG_NO_POS_VELOCITY;
     }
     state->baddie.flags4 |= 0x100000;
     {
@@ -6605,7 +6560,7 @@ int playerStateClimbWall(GameObject* obj, PlayerState* stateArg) {
     model = Player_GetActiveModel(obj);
     ph = state->baddie.moveSpeed;
     gPlayerPrevMoveId = gPlayerCurrentMoveId;
-    switch (gPlayerCurrentMoveId) {
+    switch ((s16)gPlayerCurrentMoveId) {
     case 0x10:
         if (obj->anim.currentMove == 0x66) {
             inner->moveAltToggle = 0;
@@ -6681,7 +6636,7 @@ int playerStateClimbWall(GameObject* obj, PlayerState* stateArg) {
                 gPlayerCurrentMoveId =
                     (((getAngle(state->baddie.moveInputX, -state->baddie.moveInputZ) & 0xffff) + 0x1000) >> 13) & 7;
                 gPlayerPrevMoveId = -1;
-                if (gPlayerCurrentMoveId == 4 || gPlayerCurrentMoveId == 0) {
+                if ((s16)gPlayerCurrentMoveId == 4 || (s16)gPlayerCurrentMoveId == 0) {
                     inner->moveAltToggle ^= 1;
                 }
                 movingUp = 0;
@@ -6760,7 +6715,7 @@ int playerStateClimbWall(GameObject* obj, PlayerState* stateArg) {
                         return 0x16;
                     }
                 }
-                Object_ObjAnimSetMove(obj, lbl_80332F48[gPlayerCurrentMoveId], 0.0f, 1);
+                ObjAnim_SetLayeredMove(obj, lbl_80332F48[gPlayerCurrentMoveId], 0.0f, 1);
                 ObjModel_SampleJointTransform(model, 1, 0, 1.0f, obj->anim.rootMotionScale, out1, tmp);
                 obj->anim.activeMove = -1;
                 inner->moveOffsetX = inner->slopeTangentX * -out1[0];
@@ -6839,7 +6794,7 @@ int playerStateClimbWall(GameObject* obj, PlayerState* stateArg) {
                         inner->moveOffsetZ = z;
                     }
                     {
-                        int st2 = gPlayerCurrentMoveId;
+                        int st2 = (s16)gPlayerCurrentMoveId;
                         if (st2 == 4 || st2 == 0 || ((st2 == 0xc) | (st2 == 8)) != 0) {
                             inner->moveAltToggle ^= 1;
                         }
@@ -6854,7 +6809,7 @@ int playerStateClimbWall(GameObject* obj, PlayerState* stateArg) {
                         gPlayerCurrentMoveId = ns;
                     }
                     if (obj->anim.currentMove == lbl_80332F48[21] || obj->anim.currentMove == lbl_80332F48[22]) {
-                        gPlayerPrevMoveId = gPlayerCurrentMoveId;
+                        gPlayerPrevMoveId = *(s16*)&gPlayerCurrentMoveId;
                         obj->anim.currentMoveProgress = oldSpd;
                     }
                     ph = 0.006f;
@@ -6887,8 +6842,7 @@ int playerStateClimbWall(GameObject* obj, PlayerState* stateArg) {
     state->baddie.moveSpeed = ph;
     {
         s16 cur;
-        cur = gPlayerCurrentMoveId;
-        if (gPlayerPrevMoveId != cur) {
+        if (gPlayerPrevMoveId != (cur = gPlayerCurrentMoveId)) {
             ObjAnim_SetCurrentMove(obj, lbl_80332F48[cur], 0.0f, 1);
         }
     }
@@ -6952,17 +6906,17 @@ int playerStateClimbOntoWall(GameObject* obj, PlayerState* state) {
         obj->anim.localPosX = inner->climbStartPosX;
         obj->anim.localPosZ = inner->climbStartPosZ;
         if (flag549 != 0) {
-            tbl = lbl_803DC69C;
+            tbl = gPlayerClimbOntoWallAltMoves;
         } else {
-            tbl = &lbl_803DC698;
+            tbl = gPlayerClimbOntoWallMoves;
         }
         flags = 0x25;
         if (flag549 != 0) {
             flags |= 0x40;
         }
         {
-            inner->animEventState = playerSetMoveBlendFromPlane(obj, tbl[0], tbl[1], inner->unk598,
-                                                                &inner->groundNormalX, 0.0f, 0.0f, 2, (u8)flags);
+            inner->animEventState = playerSetMoveBlendFromPlane(obj, tbl[0], tbl[1], (int*)inner->unk598,
+                                                                (int*)&inner->groundNormalX, 0.0f, 0.0f, 2, (u8)flags);
         }
         model = Player_GetActiveModel(obj);
         ObjModel_SampleJointTransform(model, 0, 0, 1.0f, obj->anim.rootMotionScale, buf1, buf2);
@@ -6982,7 +6936,7 @@ int playerStateClimbOntoWall(GameObject* obj, PlayerState* state) {
             return 0x14;
         }
     }
-    ObjAnim_WriteStateWord(&obj->anim, OBJANIM_STATE_INDEX_CURRENT, OBJANIM_STATE_WORD_EVENT_STATE,
+    ObjAnim_WriteStateWord(obj, OBJANIM_STATE_INDEX_CURRENT, OBJANIM_STATE_WORD_EVENT_STATE,
                            inner->animEventState);
     (*gCameraInterface)
         ->overridePos(obj->anim.localPosX, inner->moveOffsetY * obj->anim.currentMoveProgress + obj->anim.localPosY,
@@ -7186,7 +7140,7 @@ int playerStateSlideDownLadder(GameObject* obj, PlayerState* state, f32 fv) {
             doRumble(5.0f);
             if (inner->waterDepth > 0.0f) {
                 (*gWaterfxInterface)
-                    ->spawnSplashBurst((void*)obj, obj->anim.localPosX, obj->anim.localPosY, obj->anim.localPosZ, 8.0f);
+                    ->spawnSplashBurst(obj, obj->anim.localPosX, obj->anim.localPosY, obj->anim.localPosZ, 8.0f);
             }
         }
         if (state->baddie.moveDone != 0) {
@@ -7200,7 +7154,7 @@ int playerStateSlideDownLadder(GameObject* obj, PlayerState* state, f32 fv) {
             Obj_TransformWorldPointToLocal(obj->anim.worldPosX, 0.0f, obj->anim.worldPosZ, &obj->anim.localPosX, &local,
                                            &obj->anim.localPosZ, obj->anim.parent);
             playerRefreshCollisionState(obj, inner, 5);
-            ObjAnim_SetCurrentMove(obj, inner->moveAnimIds[0], 0.0f, 1);
+            ObjAnim_SetCurrentMove(obj, *inner->moveAnimIds, 0.0f, 1);
             inner->flags360 |= PLAYER_FLAG_TELEPORTED;
             state->baddie.nextStateExitFn = playerStagedRestoreDefaultControl;
             return 2;
@@ -7235,7 +7189,7 @@ int playerStateSlideDownLadder(GameObject* obj, PlayerState* state, f32 fv) {
     return 0;
 }
 
-int playerStateOnLadder(GameObject* obj, PlayerState* state) {
+int playerStateOnLadder(GameObject* obj, struct PlayerState* state) {
     ObjModel* jt;
     PlayerState* inner;
     f32 t;
@@ -7274,7 +7228,7 @@ int playerStateOnLadder(GameObject* obj, PlayerState* state) {
         f32 z = 0.0f;
         state->baddie.animSpeedA = z;
         state->baddie.animSpeedB = z;
-        state->baddie.flags0 |= 0x200000;
+        *(int*)state |= 0x200000;
         obj->anim.velocityX = z;
         obj->anim.velocityZ = z;
         state->baddie.flags4 |= 0x8000000;
@@ -7307,7 +7261,7 @@ int playerStateOnLadder(GameObject* obj, PlayerState* state) {
             break;
         }
     }
-    switch (gPlayerCurrentMoveId) {
+    switch ((s16)gPlayerCurrentMoveId) {
     case 8:
     case 9:
     case 12:
@@ -7316,8 +7270,7 @@ int playerStateOnLadder(GameObject* obj, PlayerState* state) {
         obj->anim.activeMove = -1;
         inner->climbingUp = 0;
         inner->climbStartY = inner->climbTargetY;
-        spd = 0.0f;
-        ph = 0.0f;
+        ph = spd = 0.0f;
         if ((gPlayerCurrentMoveId & 1) != 0) {
             gPlayerCurrentMoveId = 1;
         } else {
@@ -7347,7 +7300,7 @@ int playerStateOnLadder(GameObject* obj, PlayerState* state) {
             doRumble(5.0f);
             if (inner->waterDepth > 0.0f) {
                 (*gWaterfxInterface)
-                    ->spawnSplashBurst((void*)obj, obj->anim.localPosX, obj->anim.localPosY, obj->anim.localPosZ, 8.0f);
+                    ->spawnSplashBurst(obj, obj->anim.localPosX, obj->anim.localPosY, obj->anim.localPosZ, 8.0f);
             }
         }
         if (state->baddie.moveDone != 0) {
@@ -7373,9 +7326,9 @@ int playerStateOnLadder(GameObject* obj, PlayerState* state) {
     case 4:
     case 5:
         if (state->baddie.moveInputZ > 5.0f) {
-            ObjAnim_SetMoveProgress((ObjAnimComponent*)obj, 0.0f);
+            ObjAnim_SetMoveProgress(obj, 0.0f);
         } else if (state->baddie.moveInputZ < -5.0f) {
-            ObjAnim_SetMoveProgress((ObjAnimComponent*)obj, 0.0f);
+            ObjAnim_SetMoveProgress(obj, 0.0f);
         } else {
             if ((state->baddie.pressedButtons & 0x100) != 0 && inner->climbStep > 3) {
                 state->baddie.nextStateExitFn = playerStagedRestoreCameraUnlessClimbing;
@@ -7395,15 +7348,15 @@ int playerStateOnLadder(GameObject* obj, PlayerState* state) {
             if (state->baddie.moveInputZ < -5.0f) {
                 inner->climbingUp = 0;
                 ph = -(0.01f * t + 0.025f);
-                if (gPlayerCurrentMoveId <= 1) {
+                if ((s16)gPlayerCurrentMoveId <= 1) {
                     gPlayerCurrentMoveId += 2;
                     spd = 0.99f;
                 }
             } else {
-                inner->climbStep += 1;
+                *(u8*)&inner->climbStep += 1;
                 inner->climbingUp = 1;
                 ph = 0.0f;
-                if (gPlayerCurrentMoveId <= 1) {
+                if ((s16)gPlayerCurrentMoveId <= 1) {
                     gPlayerCurrentMoveId ^= 1;
                     spd = ph;
                 }
@@ -7438,7 +7391,7 @@ int playerStateOnLadder(GameObject* obj, PlayerState* state) {
                     }
                     spd = z2;
                     ph = 0.012f * t + 0.025f;
-                    if (gPlayerCurrentMoveId > 1) {
+                    if ((s16)gPlayerCurrentMoveId > 1) {
                         if ((gPlayerCurrentMoveId & 1) != 0) {
                             gPlayerCurrentMoveId = 1;
                         } else {
@@ -7446,7 +7399,7 @@ int playerStateOnLadder(GameObject* obj, PlayerState* state) {
                         }
                     }
                 } else if (state->baddie.moveInputZ < -5.0f) {
-                    inner->climbStep -= 1;
+                    *(u8*)&inner->climbStep -= 1;
                     inner->climbingUp = 0;
                     if (inner->climbStep < 1) {
                         if (inner->curAnimId != 0x48 && inner->curAnimId != 0x47 && inner->curAnimId != 0x42) {
@@ -7489,11 +7442,12 @@ int playerStateOnLadder(GameObject* obj, PlayerState* state) {
                             inner->flags3F4.b10 = 1;
                             inner->isHoldingObject = 0;
                             if (inner->heldObj != NULL) {
-                                if ((inner->heldObj)->anim.romDefNo == SMALLBASKET_SEQUENCE_VARIANT_A ||
-                                    (inner->heldObj)->anim.romDefNo == SMALLBASKET_SEQUENCE_DISGUISE_GATED) {
-                                    SmallBasket_throw(inner->heldObj);
+                                if (((GameObject*)inner->heldObj)->anim.romDefNo == SMALLBASKET_SEQUENCE_VARIANT_A ||
+                                    ((GameObject*)inner->heldObj)->anim.romDefNo ==
+                                        SMALLBASKET_SEQUENCE_DISGUISE_GATED) {
+                                    SmallBasket_throw((GameObject*)(inner->heldObj));
                                 } else {
-                                    Carryable_putDownAndSavePos(inner->heldObj);
+                                    Carryable_putDownAndSavePos((GameObject*)inner->heldObj);
                                 }
                                 inner->heldObj->anim.flags &= ~0x4000;
                                 inner->heldObj->userData2 = 0;
@@ -7523,7 +7477,7 @@ int playerStateOnLadder(GameObject* obj, PlayerState* state) {
                         }
                     }
                 } else {
-                    if (ObjAnim_GetCurrentEventCountdown((ObjAnimComponent*)obj) == 0) {
+                    if (ObjAnim_GetCurrentEventCountdown(obj) == 0) {
                         spd = 0.0f;
                         ph = 0.01f;
                         if ((gPlayerCurrentMoveId & 1) != 0 && gPlayerCurrentMoveId != 5) {
@@ -7553,11 +7507,11 @@ int playerStateOnLadder(GameObject* obj, PlayerState* state) {
     state->baddie.moveSpeed = ph;
     if (gPlayerPrevMoveId != gPlayerCurrentMoveId) {
         ObjAnim_SetCurrentMove(obj, lbl_80332F2C[gPlayerCurrentMoveId], spd, 1);
-        if (gPlayerCurrentMoveId <= 1 && inner->climbSampleDone == 0) {
+        if ((s16)gPlayerCurrentMoveId <= 1 && inner->climbSampleDone == 0) {
             ObjModel_SampleJointTransform(jt, 0, 0, 0.0f, obj->anim.rootMotionScale, buf1, tmp);
             ObjModel_SampleJointTransform(jt, 0, 0, 1.0f, obj->anim.rootMotionScale, buf2, tmp);
             inner->moveStartPosY = buf2[1] - buf1[1];
-            inner->climbSampleDone = 1;
+            *(u8*)&inner->climbSampleDone = 1;
         }
     }
     {
@@ -7567,7 +7521,7 @@ int playerStateOnLadder(GameObject* obj, PlayerState* state) {
         f32 y;
         f32 zz = obj->anim.localPosZ;
         f32 zzOut = zz;
-        switch (gPlayerCurrentMoveId) {
+        switch ((s16)gPlayerCurrentMoveId) {
         case 0:
         case 1:
         case 2:
@@ -7693,18 +7647,18 @@ int playerStateClimbOntoLadder(GameObject* obj, PlayerState* state, f32 fv) {
         } else {
             tbl = lbl_80332F78;
         }
-        inner->eventCountdown = playerSetMoveBlendFromPlane(obj, tbl[sel], tbl[sel + 2], inner->blendAnchor, &vb.vx,
-                                                            0.0f, state->baddie.moveSpeed, 2, 9);
+        inner->eventCountdown = playerSetMoveBlendFromPlane(obj, tbl[sel], tbl[sel + 2], (int*)inner->blendAnchor,
+                                                            (int*)&vb.vx, 0.0f, state->baddie.moveSpeed, 2, 9);
         {
             int f9 = 0x34;
             if (flag) {
                 f9 |= 0x40;
             }
-            playerSetMoveBlendFromPlane(obj, tbl[sel], tbl[sel + 1], inner->blendAnchor, inner->blendPlane, 0.0f,
-                                        state->baddie.moveSpeed, 0, (u8)f9);
+            playerSetMoveBlendFromPlane(obj, tbl[sel], tbl[sel + 1], (int*)inner->blendAnchor, (int*)inner->blendPlane,
+                                        0.0f, state->baddie.moveSpeed, 0, (u8)f9);
         }
-        playerSetMoveBlendFromPlane(obj, tbl[sel + 2], tbl[sel + 3], inner->blendAnchor, inner->blendPlane, 0.0f,
-                                    state->baddie.moveSpeed, 0, 0x1a);
+        playerSetMoveBlendFromPlane(obj, tbl[sel + 2], tbl[sel + 3], (int*)inner->blendAnchor, (int*)inner->blendPlane,
+                                    0.0f, state->baddie.moveSpeed, 0, 0x1a);
         inner->climbTargetY = inner->climbStepHeight * (f32)(int)inner->climbStep + inner->climbBaseY;
         inner->climbStartY = obj->anim.localPosY;
         {
@@ -7722,7 +7676,7 @@ int playerStateClimbOntoLadder(GameObject* obj, PlayerState* state, f32 fv) {
         }
     } else {
         if (obj->anim.currentMoveProgress > 0.9f) {
-            Object_ObjAnimAdvanceMove(obj, state->baddie.moveSpeed, fv, NULL);
+            ObjAnim_AdvanceLayeredMove(obj, state->baddie.moveSpeed, fv, NULL);
             state->baddie.nextStateExitFn = playerStagedRestoreCameraUnlessClimbing;
             return 0x10;
         }
@@ -7736,11 +7690,11 @@ int playerStateClimbOntoLadder(GameObject* obj, PlayerState* state, f32 fv) {
             obj->anim.localPosY = c * (gPlayerClimbEndY - gPlayerClimbStartY) + inner->climbStartY;
         }
     }
-    ObjAnim_WriteStateWord(&obj->anim, OBJANIM_STATE_INDEX_CURRENT, OBJANIM_STATE_WORD_PREV_EVENT_STATE, 0);
-    ObjAnim_WriteStateWord(&obj->anim, OBJANIM_STATE_INDEX_ACTIVE, OBJANIM_STATE_WORD_PREV_EVENT_STATE, 0);
-    ObjAnim_WriteStateWord(&obj->anim, OBJANIM_STATE_INDEX_ACTIVE, OBJANIM_STATE_WORD_EVENT_COUNTDOWN,
+    ObjAnim_WriteStateWord(obj, OBJANIM_STATE_INDEX_CURRENT, OBJANIM_STATE_WORD_PREV_EVENT_STATE, 0);
+    ObjAnim_WriteStateWord(obj, OBJANIM_STATE_INDEX_ACTIVE, OBJANIM_STATE_WORD_PREV_EVENT_STATE, 0);
+    ObjAnim_WriteStateWord(obj, OBJANIM_STATE_INDEX_ACTIVE, OBJANIM_STATE_WORD_EVENT_COUNTDOWN,
                            inner->eventCountdown);
-    Object_ObjAnimAdvanceMove(obj, state->baddie.moveSpeed, fv, NULL);
+    ObjAnim_AdvanceLayeredMove(obj, state->baddie.moveSpeed, fv, NULL);
     (*gCameraInterface)
         ->overridePos(obj->anim.localPosX,
                       obj->anim.currentMoveProgress * (inner->climbTargetY - obj->anim.localPosY) + obj->anim.localPosY,
@@ -7773,7 +7727,7 @@ int playerStateClimbLedge(GameObject* obj, PlayerState* state, f32 fv) {
 
     if (state->baddie.moveJustStartedA != 0) {
         state->baddie.stateId = 0xc;
-        inner->stateHandler = NULL;
+        inner->stateHandler = 0;
         obj->anim.velocityY = 0.0f;
     }
     z = 0.0f;
@@ -7786,7 +7740,7 @@ int playerStateClimbLedge(GameObject* obj, PlayerState* state, f32 fv) {
     state->baddie.flags4 |= 0x100000;
     state->baddie.animSpeedA = z;
     state->baddie.animSpeedB = z;
-    state->baddie.flags0 |= 0x200000;
+    *(int*)state |= 0x200000;
     obj->anim.velocityX = z;
     obj->anim.velocityZ = z;
     state->baddie.flags4 |= 0x8000000;
@@ -7796,7 +7750,7 @@ int playerStateClimbLedge(GameObject* obj, PlayerState* state, f32 fv) {
         t = (obj->anim.localPosY - inner->moveStartY) / (diff - inner->moveStartY);
         obj->anim.localPosX = t * (inner->moveEnd2X - inner->moveStartX) + inner->moveStartX;
         obj->anim.localPosZ = t * (inner->moveEnd2Z - inner->moveStartZ) + inner->moveStartZ;
-        (*gPlayerInterface)->updateAnimRootMotion((void*)obj, (void*)state, fv, 0x14);
+        (*gPlayerInterface)->updateAnimRootMotion(obj, &state->baddie, fv, 0x14);
         obj->anim.localPosY = state->baddie.rootMotionDelta * timeDelta + obj->anim.localPosY;
         if (state->baddie.moveDone != 0) {
             f32 v;
@@ -7835,7 +7789,8 @@ int playerStateClimbLedge(GameObject* obj, PlayerState* state, f32 fv) {
             if (state->baddie.moveInputZ > 5.0f) {
                 gPlayerCurrentMoveId = 5;
                 blend = 0.014f;
-                Sfx_PlayFromObject(obj, (u16)(inner->characterId == 0 ? SFXTRIG_jump3 : SFXTRIG_sabrepush));
+                Sfx_PlayFromObject(obj,
+                                   (u16)(inner->characterId == 0 ? SFXTRIG_jump3 : SFXTRIG_sabrepush));
                 if (inner->unk608 == 5) {
                     Sfx_PlayFromObject(obj, SFXTRIG_fox_swimstroke222);
                 }
@@ -7875,7 +7830,8 @@ int playerStateClimbLedge(GameObject* obj, PlayerState* state, f32 fv) {
             obj->anim.currentMoveProgress *
                 ((inner->launchDirX * (0.5f + lbl_803DC6C0) + inner->launchAnchorX) - inner->moveStartX) +
             inner->moveStartX;
-        obj->anim.localPosZ = obj->anim.currentMoveProgress * (y2 - inner->moveStartZ) + inner->moveStartZ;
+        obj->anim.localPosZ =
+            obj->anim.currentMoveProgress * (y2 - inner->moveStartZ) + inner->moveStartZ;
         obj->anim.velocityY = -(0.05f * timeDelta - obj->anim.velocityY);
         ang = -(32768.0f * obj->anim.currentMoveProgress - (f32)inner->launchYaw);
         inner->yaw = ang;
@@ -7900,17 +7856,17 @@ int playerStateClimbLedge(GameObject* obj, PlayerState* state, f32 fv) {
             inner->flags3F4.b10 = 1;
             inner->isHoldingObject = 0;
             if (inner->heldObj != NULL) {
-                s16 typ = (inner->heldObj)->anim.romDefNo;
+                s16 typ = ((GameObject*)inner->heldObj)->anim.romDefNo;
                 if (typ == SMALLBASKET_SEQUENCE_VARIANT_A || typ == SMALLBASKET_SEQUENCE_DISGUISE_GATED) {
-                    SmallBasket_throw(inner->heldObj);
+                    SmallBasket_throw((GameObject*)(inner->heldObj));
                 } else {
-                    Carryable_putDownAndSavePos(inner->heldObj);
+                    Carryable_putDownAndSavePos((GameObject*)inner->heldObj);
                 }
-                inner->heldObj->anim.flags = inner->heldObj->anim.flags & ~0x4000;
+                inner->heldObj->anim.flags &= ~0x4000;
                 inner->heldObj->userData2 = 0;
                 inner->heldObj = 0;
             }
-            state->baddie.nextStateExitFn = playerStagedRestoreDefaultControl;
+            state->baddie.nextStateExitFn = (BaddieStateExitFn)playerStagedRestoreDefaultControl;
             return 3;
         }
         break;
@@ -7925,7 +7881,7 @@ int playerStateClimbLedge(GameObject* obj, PlayerState* state, f32 fv) {
             state->baddie.flags4 &= ~0x100000;
             playerRefreshCollisionState(obj, inner, 5);
             inner->flags360 |= PLAYER_FLAG_TELEPORTED;
-            state->baddie.nextStateExitFn = playerStagedRestoreDefaultControl;
+            state->baddie.nextStateExitFn = (BaddieStateExitFn)playerStagedRestoreDefaultControl;
             return 2;
         }
         break;
@@ -7934,16 +7890,16 @@ int playerStateClimbLedge(GameObject* obj, PlayerState* state, f32 fv) {
         gPlayerPrevMoveId = 0;
         state->baddie.moveSpeed = 0.029f;
         ObjAnim_SetCurrentMove(obj, lbl_80332EF0[gPlayerCurrentMoveId], 0.0f, 0);
-        ObjAnim_SetCurrentEventStepFrames((ObjAnimComponent*)obj, 10);
+        ObjAnim_SetCurrentEventStepFrames(obj, 10);
         {
             s16 ang = getAngle(inner->launchDirX, inner->launchDirZ);
             inner->yaw = ang;
             inner->targetYaw = ang;
         }
         obj->anim.velocityY = 0.0f;
-        Obj_TransformWorldPointToLocal(obj->anim.worldPosX, obj->anim.worldPosY, obj->anim.worldPosZ,
-                                       &obj->anim.localPosX, &obj->anim.localPosY, &obj->anim.localPosZ,
-                                       obj->anim.parent);
+        Obj_TransformWorldPointToLocal(obj->anim.worldPosX, obj->anim.worldPosY,
+                                       obj->anim.worldPosZ, &obj->anim.localPosX, &obj->anim.localPosY,
+                                       &obj->anim.localPosZ, obj->anim.parent);
         Obj_SetParent(obj, inner->groundObject, 1);
         inner->moveStartX = obj->anim.localPosX;
         inner->moveStartY = obj->anim.localPosY;
@@ -7958,8 +7914,8 @@ int playerStateClimbLedge(GameObject* obj, PlayerState* state, f32 fv) {
                                                &inner->moveEndY, &inner->moveEndZ, inner->groundObject);
                 Obj_TransformWorldPointToLocal(inner->moveEnd2X, inner->moveEnd2Y, inner->moveEnd2Z, &inner->moveEnd2X,
                                                &inner->moveEnd2Y, &inner->moveEnd2Z, inner->groundObject);
-                inner->leapTargetY = inner->leapTargetY - inner->groundObject->anim.localPosY;
-                inner->leapBaseY = inner->leapBaseY - inner->groundObject->anim.localPosY;
+                inner->leapTargetY -= inner->groundObject->anim.localPosY;
+                inner->leapBaseY -= inner->groundObject->anim.localPosY;
                 inner->unk609 = 0;
             }
         }
@@ -8020,33 +7976,29 @@ int playerState0B(GameObject* obj, PlayerState* state) {
             lo = 23.0f;
             hi = 34.0f;
             state->baddie.moveSpeed = 0.017f;
+        } else if ((v = inner->leapSpeed) >= 23.0f) {
+            gPlayerCurrentMoveId = 0xe;
+            lo = 23.0f;
+            hi = 30.0f;
+            state->baddie.moveSpeed = 0.018f;
+        } else if (v >= 12.1f) {
+            gPlayerCurrentMoveId = 0x16;
+            lo = 12.1f;
+            hi = 23.0f;
+            state->baddie.moveSpeed = 0.019f;
         } else {
-            v = inner->leapSpeed;
-            if (v >= 23.0f) {
-                gPlayerCurrentMoveId = 0xe;
-                lo = 23.0f;
-                hi = 30.0f;
-                state->baddie.moveSpeed = 0.018f;
-            } else if (v >= 12.1f) {
-                gPlayerCurrentMoveId = 0x16;
-                lo = 12.1f;
-                hi = 23.0f;
-                state->baddie.moveSpeed = 0.019f;
-            } else {
-                gPlayerCurrentMoveId = 0x12;
-                lo = 8.0f;
-                hi = 12.1f;
-                state->baddie.moveSpeed = 0.019f;
-            }
+            gPlayerCurrentMoveId = 0x12;
+            lo = 8.0f;
+            hi = 12.1f;
+            state->baddie.moveSpeed = 0.019f;
         }
         t = (inner->leapSpeed - lo) / (hi - lo);
         t *= 16384.0f;
         r = (t < 0.0f) ? 0.0f : ((t > 16384.0f) ? 16384.0f : t);
         inner->secondaryBlendAmount = (s16)r;
         ObjAnim_SetCurrentMove(obj, lbl_80332EF0[gPlayerCurrentMoveId], 0.0f, 0);
-        ObjAnim_SetCurrentEventStepFrames(&obj->anim, 0xa);
-        inner->yaw = (s16)getAngle(inner->launchDirX, inner->launchDirZ);
-        inner->targetYaw = inner->yaw;
+        ObjAnim_SetCurrentEventStepFrames(obj, 0xa);
+        inner->targetYaw = inner->yaw = (s16)getAngle(inner->launchDirX, inner->launchDirZ);
         Obj_TransformWorldPointToLocal(obj->anim.worldPosX, obj->anim.worldPosY, obj->anim.worldPosZ,
                                        &obj->anim.localPosX, &obj->anim.localPosY, &obj->anim.localPosZ,
                                        obj->anim.parent);
@@ -8062,8 +8014,8 @@ int playerState0B(GameObject* obj, PlayerState* state) {
                                            &inner->moveEndY, &inner->moveEndZ, inner->groundObject);
             Obj_TransformWorldPointToLocal(inner->moveEnd2X, inner->moveEnd2Y, inner->moveEnd2Z, &inner->moveEnd2X,
                                            &inner->moveEnd2Y, &inner->moveEnd2Z, inner->groundObject);
-            inner->leapTargetY = inner->leapTargetY - inner->groundObject->anim.localPosY;
-            inner->leapBaseY = inner->leapBaseY - inner->groundObject->anim.localPosY;
+            inner->leapTargetY -= inner->groundObject->anim.localPosY;
+            inner->leapBaseY -= inner->groundObject->anim.localPosY;
             inner->unk609 = 0;
         }
         break;
@@ -8072,7 +8024,7 @@ int playerState0B(GameObject* obj, PlayerState* state) {
     obj->anim.localPosX = obj->anim.currentMoveProgress * (inner->moveEndX - inner->moveStartX) + inner->moveStartX;
     obj->anim.localPosY = obj->anim.currentMoveProgress * (inner->moveEndY - inner->moveStartY) + inner->moveStartY;
     obj->anim.localPosZ = obj->anim.currentMoveProgress * (inner->moveEndZ - inner->moveStartZ) + inner->moveStartZ;
-    Object_ObjAnimSetSecondaryBlendMove(&obj->anim, lbl_80332EF0[gPlayerCurrentMoveId + 2],
+    ObjAnim_SetCurrentBlendMove(obj, lbl_80332EF0[gPlayerCurrentMoveId + 2],
                                         inner->secondaryBlendAmount);
     playerRefreshCollisionState(obj, inner, 5);
     return 0;
@@ -8085,7 +8037,7 @@ int playerStateGrabLedge(GameObject* obj, PlayerState* state) {
         GameObject* sub;
         Sfx_PlayFromObject(obj, (u16)(inner->characterId == 0 ? SFXTRIG_foxcom_heel : SFXTRIG_sa_def01));
         state->baddie.stateId = 0xa;
-        inner->stateHandler = NULL;
+        inner->stateHandler = 0;
         inner->isHoldingObject = 0;
         sub = inner->heldObj;
         if (sub != NULL) {
@@ -8174,8 +8126,8 @@ int playerStateGrabLedge(GameObject* obj, PlayerState* state) {
                                            &inner->moveEndY, &inner->moveEndZ, inner->groundObject);
             Obj_TransformWorldPointToLocal(inner->moveEnd2X, inner->moveEnd2Y, inner->moveEnd2Z, &inner->moveEnd2X,
                                            &inner->moveEnd2Y, &inner->moveEnd2Z, inner->groundObject);
-            inner->leapTargetY = inner->leapTargetY - inner->groundObject->anim.localPosY;
-            inner->leapBaseY = inner->leapBaseY - inner->groundObject->anim.localPosY;
+            inner->leapTargetY -= inner->groundObject->anim.localPosY;
+            inner->leapBaseY -= inner->groundObject->anim.localPosY;
             inner->unk609 = 0;
         }
         break;
@@ -8192,7 +8144,7 @@ int playerState09(GameObject* obj, PlayerState* state) {
     PlayerState* flagsBase;
     if (state->baddie.moveJustStartedA != 0) {
         state->baddie.stateId = 9;
-        inner->stateHandler = NULL;
+        inner->stateHandler = 0;
     }
     flagsBase = obj->extra;
     flagsBase->flags360 &= ~2LL;
@@ -8239,8 +8191,8 @@ int playerState09(GameObject* obj, PlayerState* state) {
                                            &inner->moveEndY, &inner->moveEndZ, inner->groundObject);
             Obj_TransformWorldPointToLocal(inner->moveEnd2X, inner->moveEnd2Y, inner->moveEnd2Z, &inner->moveEnd2X,
                                            &inner->moveEnd2Y, &inner->moveEnd2Z, inner->groundObject);
-            inner->leapTargetY = inner->leapTargetY - inner->groundObject->anim.localPosY;
-            inner->leapBaseY = inner->leapBaseY - inner->groundObject->anim.localPosY;
+            inner->leapTargetY -= inner->groundObject->anim.localPosY;
+            inner->leapBaseY -= inner->groundObject->anim.localPosY;
             inner->unk609 = 0;
         }
         break;
@@ -8250,7 +8202,7 @@ int playerState09(GameObject* obj, PlayerState* state) {
     return 0;
 }
 
-int playerState08(GameObject* obj, PlayerState* state, f32 fv) {
+int playerState08(GameObject* obj, struct PlayerState* state, f32 fv) {
     PlayerState* inner = obj->extra;
     s8 c;
     GameObject** list;
@@ -8317,7 +8269,7 @@ int playerState08(GameObject* obj, PlayerState* state, f32 fv) {
             return 0xb;
         case 0xb:
             state->baddie.nextStateExitFn = (BaddieStateExitFn)objUpdateHitboxPos;
-            return 0x1c;
+            return PLAYER_STATE_PUSH_OBJECT;
         case 10:
             state->baddie.nextStateExitFn = NULL;
             return 0x17;
@@ -8327,13 +8279,11 @@ int playerState08(GameObject* obj, PlayerState* state, f32 fv) {
         if (inner->heldObj == NULL && inner->flags3F4.b40) {
             GameObject** objects;
             objects = (GameObject**)objGetAllOfType(STAFF_ACTIVATED_OBJECT_GROUP, &cnt41);
-            i = 0;
-            list = objects;
-            for (; i < cnt41; i++) {
+            for (i = 0, list = objects; i < cnt41; i++) {
                 GameObject* o = *list;
                 gPlayerInteractTarget = o;
                 if ((o->anim.resetHitboxFlags & 4) != 0 && (o->anim.resetHitboxFlags & 0x10) == 0) {
-                    switch (staffactivated_getMode(gPlayerInteractTarget)) {
+                    switch ((u8)staffactivated_getMode(gPlayerInteractTarget)) {
                     case 2:
                         setAButtonIcon(2);
                         if ((state->baddie.pressedButtons & 0x100) != 0) {
@@ -8394,7 +8344,7 @@ int playerState08(GameObject* obj, PlayerState* state, f32 fv) {
                 inner->flags3F4.b08 = 1;
             }
             player = Obj_GetPlayerObject();
-            if (Obj_IsLoadingLocked() == 0) {
+            if ((u8)Obj_CanSetupObject() == 0) {
                 att = NULL;
             } else {
                 ObjPlacement* setup = Obj_AllocObjectSetup(0x24, 0x62d);
@@ -8410,32 +8360,30 @@ int playerState08(GameObject* obj, PlayerState* state, f32 fv) {
             }
             gPlayerChildObject = att;
             ObjLink_AttachChild(obj, (GameObject*)att, 1);
-            (*gObjectTriggerInterface)->runSequence(0xd, (void*)obj, -1);
+            (*gObjectTriggerInterface)->runSequence(0xd, obj, -1);
         }
     }
     if (inner->curAnimId != 0x44 && (*gGameUIInterface)->isAnyItemBeingUsed() != 0 &&
-        (*gGameUIInterface)->isItemBeingUsed(0x13e) != 0) {
-        objGetAllOfType(LANTERNFIREFLY_OBJGROUP, &cnt30);
-        if (cnt30 == 0) {
-            gameBitDecrement(0x13d);
-            if (Obj_IsLoadingLocked() != 0) {
-                PlayerEffectPlacement* setup =
-                    (PlayerEffectPlacement*)Obj_AllocObjectSetup(sizeof(PlayerEffectPlacement), 0x43b);
-                setup->base.objectId = 0x43b;
-                setup->base.size = 9;
-                setup->base.color[0] = 2;
-                setup->base.color[2] = 0xff;
-                setup->base.color[1] = 1;
-                setup->base.color[3] = 0xff;
-                setup->base.posX = obj->anim.localPosX;
-                setup->base.posY = 15.0f + obj->anim.localPosY;
-                setup->base.posZ = obj->anim.localPosZ;
-                setup->mode = 1;
-                objSetupObject(&setup->base, 5, -1, -1, obj->anim.parent);
-            }
-            (*gGameUIInterface)->pad10_slots[0]();
-            return 0;
+        (*gGameUIInterface)->isItemBeingUsed(0x13e) != 0 &&
+        (objGetAllOfType(LANTERNFIREFLY_OBJGROUP, &cnt30), cnt30 == 0)) {
+        gameBitDecrement(GAMEBIT_ITEM_Firefly_Count);
+        if ((u8)Obj_CanSetupObject() != 0) {
+            PlayerEffectPlacement* setup =
+                (PlayerEffectPlacement*)Obj_AllocObjectSetup(sizeof(PlayerEffectPlacement), 0x43b);
+            setup->base.objectId = 0x43b;
+            setup->base.size = 9;
+            setup->base.color[0] = 2;
+            setup->base.color[2] = 0xff;
+            setup->base.color[1] = 1;
+            setup->base.color[3] = 0xff;
+            setup->base.posX = obj->anim.localPosX;
+            setup->base.posY = 15.0f + obj->anim.localPosY;
+            setup->base.posZ = obj->anim.localPosZ;
+            setup->mode = 1;
+            objSetupObject(&setup->base, 5, -1, -1, obj->anim.parent);
         }
+        (*gGameUIInterface)->pad10_slots[0]();
+        return 0;
     }
     {
         if (inner->staffGrown != 0) {
@@ -8447,18 +8395,13 @@ int playerState08(GameObject* obj, PlayerState* state, f32 fv) {
             {
                 PlayerState* in2 = obj->extra;
                 u8 b;
-                if ((state->baddie.pressedButtons & 0x100) != 0) {
-                    b = in2->flags3F4.b40;
-                    if (b != 0) {
-                        if (gPlayerPathObject != NULL && b != 0) {
-                            in2->staffActionRequest = 4;
-                            in2->flags3F4.b08 = 1;
-                        }
-                        state->baddie.nextStateExitFn = NULL;
-                        r2 = 0x32;
-                    } else {
-                        r2 = 0;
+                if ((state->baddie.pressedButtons & 0x100) != 0 && (b = in2->flags3F4.b40, b != 0)) {
+                    if (gPlayerPathObject != NULL && b != 0) {
+                        in2->staffActionRequest = 4;
+                        in2->flags3F4.b08 = 1;
                     }
+                    state->baddie.nextStateExitFn = NULL;
+                    r2 = 0x32;
                 } else {
                     r2 = 0;
                 }
@@ -8567,27 +8510,24 @@ int playerState06(GameObject* obj, PlayerState* state) {
         state->baddie.stateId = 1;
         inner->stateHandler = playerStagedRestoreDefaultControl;
     }
-    if (state->baddie.eventFlags & 1) {
-        sub = inner->heldObj;
-        if (sub != NULL) {
-            switch (sub->anim.romDefNo) {
-            case 0x6d:
-            case 0x754:
-                Sfx_PlayFromObject(obj, SFXTRIG_barrel_putdown_31f);
-                break;
-            case 0x1f4:
-            case 0x1f5:
-            case 0x1f6:
-            case 0x1f7:
-            case 0x1f8:
-            case 0x1f9:
-            case 0x519:
-                Sfx_PlayFromObject(obj, SFXTRIG_weetinkoneshot);
-                break;
-            default:
-                Sfx_PlayFromObject(obj, SFXTRIG_vineclimb116);
-                break;
-            }
+    if ((state->baddie.eventFlags & 1) && (sub = inner->heldObj) != NULL) {
+        switch (sub->anim.romDefNo) {
+        case 0x6d:
+        case 0x754:
+            Sfx_PlayFromObject(obj, SFXTRIG_barrel_putdown_31f);
+            break;
+        case 0x1f4:
+        case 0x1f5:
+        case 0x1f6:
+        case 0x1f7:
+        case 0x1f8:
+        case 0x1f9:
+        case 0x519:
+            Sfx_PlayFromObject(obj, SFXTRIG_weetinkoneshot);
+            break;
+        default:
+            Sfx_PlayFromObject(obj, SFXTRIG_vineclimb116);
+            break;
         }
     }
     state->baddie.animSpeedA = 0.0f;
@@ -8686,7 +8626,7 @@ int playerState04(GameObject* obj, PlayerState* state, f32 fv) {
         ObjAnim_SetCurrentMove(obj, 0x92, 0.0f, 0);
         state->baddie.moveSpeed = 0.007f;
     }
-    (*gPlayerInterface)->updateAnimRootMotion((void*)obj, (void*)state, fv, 3);
+    (*gPlayerInterface)->updateAnimRootMotion(obj, &state->baddie, fv, 3);
     if (state->baddie.moveDone != 0) {
         state->baddie.nextStateExitFn = playerStagedRestoreDefaultControl;
         return 2;
@@ -8699,7 +8639,7 @@ int playerStateIceSpell(GameObject* obj, PlayerState* state, f32 fv) {
         ObjAnim_SetCurrentMove(obj, 0x8e, 0.0f, 0);
         state->baddie.moveSpeed = 0.007f;
     }
-    (*gPlayerInterface)->updateAnimRootMotion((void*)obj, (void*)state, fv, 3);
+    (*gPlayerInterface)->updateAnimRootMotion(obj, &state->baddie, fv, 3);
     if (state->baddie.moveDone != 0) {
         GameObject** p;
         int z[2];
@@ -8781,19 +8721,31 @@ void playerStagedRestoreDefaultControl(GameObject* obj, BaddieState* state) {
     gPlayerModelChainStyle = 1;
 }
 
-int playerStateMoving(GameObject* obj, PlayerState* state, f32 fv) {
+static inline int playerCanGuard(GameObject* obj, PlayerState* inner) {
+    if ((inner->flags3F4.b40) != 0 && inner->flags3F0.b20 == 0 && inner->flags3F0.b08 == 0 &&
+        inner->flags3F0.b04 == 0 && inner->curAnimId != 0x44 && inner->heldObj == NULL &&
+        inner->baddie.targetObj == NULL && (inner->flags3F6.b40) == 0 && inner->baddie.controlMode != 0x26 &&
+        (obj->objectFlags & OBJECT_OBJFLAG_PARENT_SLACK) == 0 && !inner->idleDelayTimer) {
+        return 1;
+    } else {
+        return 0;
+    }
+}
+
+int playerStateMoving(GameObject* obj, void* state, f32 fv) {
+    f32* moveParams;
     PlayerState* inner;
     int dir;
     f32 t;
     f32 spd;
     f32 ya;
 
-    inner = obj->extra;
+    inner = ((GameObject*)obj)->extra;
     inner->flags3F1.b02 = 0;
     inner->flags3F1.b04 = 0;
     inner->flags3F1.b08 = 0;
     inner->flags3F2.b10 = 0;
-    if (state->baddie.moveJustStartedA != 0) {
+    if (((PlayerState*)state)->baddie.moveJustStartedA != 0) {
         inner->flags360 |= 0x2000000LL;
         inner->flags3F0.b80 = 0;
         inner->flags3F0.b40 = 0;
@@ -8803,19 +8755,19 @@ int playerStateMoving(GameObject* obj, PlayerState* state, f32 fv) {
         inner->flags3F2.b10 = 1;
     }
     {
-        int r = playerCheckCommonTransitions(obj, state, inner, fv);
+        int r = playerCheckCommonTransitions((GameObject*)obj, (PlayerState*)state, inner, fv);
         if (r != 0) {
             return r;
         }
     }
-    playerSetMovingAnims(obj, inner);
+    playerSetMovingAnims((GameObject*)obj, inner);
     {
-        u32 fl = ByteFlags_GetRaw(&inner->flags3F0);
+        u32 fl = inner->flagByte3F0;
         if ((fl >> 5 & 1) != 0) {
-            state->baddie.flags0 |= 0x200000;
+            *(int*)state |= 0x200000;
             inner->flags360 |= PLAYER_FLAG_NO_POS_VELOCITY;
             inner->flags360 |= 0x2000000LL;
-            state->baddie.stateId = 2;
+            ((PlayerState*)state)->baddie.stateId = 2;
             inner->stateHandler = playerStagedRestoreDefaultControl;
             if ((inner->flags3F1.b20) != 0) {
                 inner->maxSpeed = 0.8f;
@@ -8824,21 +8776,21 @@ int playerStateMoving(GameObject* obj, PlayerState* state, f32 fv) {
             }
         } else if ((inner->flags3F1.b20) != 0) {
             inner->flags360 |= 0x2000000LL;
-            state->baddie.flags0 |= 0x800000;
-            state->baddie.stateId = 0;
+            *(int*)state |= 0x800000;
+            ((PlayerState*)state)->baddie.stateId = 0;
             inner->maxSpeed = 2.0f;
         } else if ((fl >> 3 & 1) != 0 || (fl >> 2 & 1) != 0) {
-            state->baddie.flags0 |= 0x200000;
+            *(int*)state |= 0x200000;
             inner->flags360 |= 0x2000000LL;
             inner->maxSpeed = 1.9f;
         } else {
             inner->flags360 |= 0x2000000LL;
-            state->baddie.flags0 |= 0x800000;
-            state->baddie.stateId = 0;
+            *(int*)state |= 0x800000;
+            ((PlayerState*)state)->baddie.stateId = 0;
             inner->maxSpeed = 2.3993998f;
         }
     }
-    if (state->baddie.moveJustStartedA != 0) {
+    if (((PlayerState*)state)->baddie.moveJustStartedA != 0) {
         if ((inner->flags3F1.b20) == 0 && (inner->flags3F0.b04) == 0) {
             inner->yaw = inner->yaw + inner->yawRate * 0xb6;
         }
@@ -8846,24 +8798,24 @@ int playerStateMoving(GameObject* obj, PlayerState* state, f32 fv) {
         inner->yawRate = 0;
     }
     {
-        t = ((state->baddie.inputMagnitude - 0.2f) / 0.8f < 0.0f)
+        t = ((((PlayerState*)state)->baddie.inputMagnitude - 0.2f) / 0.8f < 0.0f)
                 ? 0.0f
-                : (((state->baddie.inputMagnitude - 0.2f) / 0.8f > 1.0f)
+                : (((((PlayerState*)state)->baddie.inputMagnitude - 0.2f) / 0.8f > 1.0f)
                        ? 1.0f
-                       : (state->baddie.inputMagnitude - 0.2f) / 0.8f);
+                       : (((PlayerState*)state)->baddie.inputMagnitude - 0.2f) / 0.8f);
     }
     inner->currentSpeed = (inner->maxSpeed - 0.05f) * (t * inner->speedScale);
     {
-        u32 fl = ByteFlags_GetRaw(&inner->flags3F0);
+        u32 fl = inner->flagByte3F0;
         if ((fl >> 6 & 1) != 0) {
             inner->flags360 |= PLAYER_FLAG_HEADING_LOCK;
-            state->baddie.moveSpeed = 0.033f;
+            ((PlayerState*)state)->baddie.moveSpeed = 0.033f;
             {
-                s16 cd = (s16)(32768.0f * obj->anim.currentMoveProgress + (f32)inner->unk858);
+                s16 cd = (s16)(32768.0f * ((GameObject*)obj)->anim.currentMoveProgress + (f32)inner->unk858);
                 inner->targetYaw = cd;
                 inner->lastInputHeading = cd;
             }
-            if (state->baddie.moveDone != 0) {
+            if (((PlayerState*)state)->baddie.moveDone != 0) {
                 inner->flags3F0.b40 = 0;
                 {
                     int a = inner->yaw;
@@ -8874,17 +8826,19 @@ int playerStateMoving(GameObject* obj, PlayerState* state, f32 fv) {
                 inner->flags3F1.b04 = 1;
                 inner->flags3F1.b08 = 1;
             }
-            state->baddie.animSpeedC = inner->animSpeedRate * timeDelta + state->baddie.animSpeedC;
+            ((PlayerState*)state)->baddie.animSpeedC =
+                inner->animSpeedRate * timeDelta + ((PlayerState*)state)->baddie.animSpeedC;
             inner->currentSpeed = 0.0f;
-            if (obj->anim.currentMoveProgress > 0.1f && obj->anim.currentMoveProgress < 0.55f) {
+            if (((GameObject*)obj)->anim.currentMoveProgress > 0.1f &&
+                ((GameObject*)obj)->anim.currentMoveProgress < 0.55f) {
                 inner->pendingFxFlags |= 8;
             }
         } else if ((fl >> 4 & 1) != 0) {
-            playerUpdateStaffAttack(obj, inner, state);
+            playerUpdateStaffAttack((GameObject*)obj, inner, (PlayerState*)state);
         } else if ((fl >> 7 & 1) != 0) {
-            int r = playerUpdateQuickTurn(obj, inner, state);
+            int r = playerUpdateQuickTurn((GameObject*)obj, inner, (PlayerState*)state);
             if (r != 0) {
-                state->baddie.nextStateExitFn = playerStagedRestoreDefaultControl;
+                ((PlayerState*)state)->baddie.nextStateExitFn = (BaddieStateExitFn)playerStagedRestoreDefaultControl;
                 return 2;
             }
         } else if ((fl >> 1 & 1) != 0) {
@@ -8892,13 +8846,13 @@ int playerStateMoving(GameObject* obj, PlayerState* state, f32 fv) {
             inner->flags360 |= PLAYER_FLAG_GUARDING;
             {
                 f32 z = 0.0f;
-                state->baddie.animSpeedC = z;
-                state->baddie.animSpeedC = z;
-                state->baddie.animSpeedB = z;
-                state->baddie.animSpeedA = z;
-                obj->anim.velocityX = z;
-                obj->anim.velocityY = z;
-                obj->anim.velocityZ = z;
+                ((PlayerState*)state)->baddie.animSpeedC = z;
+                ((PlayerState*)state)->baddie.animSpeedC = z;
+                ((PlayerState*)state)->baddie.animSpeedB = z;
+                ((PlayerState*)state)->baddie.animSpeedA = z;
+                ((GameObject*)obj)->anim.velocityX = z;
+                ((GameObject*)obj)->anim.velocityY = z;
+                ((GameObject*)obj)->anim.velocityZ = z;
                 {
                     f32 w = 20.0f;
                     inner->targetYawSmoothRate = w;
@@ -8909,22 +8863,7 @@ int playerStateMoving(GameObject* obj, PlayerState* state, f32 fv) {
                 }
             }
             {
-                u32 fl2;
-                int stay;
-                if ((padGetTriggers(0) & 0x20) != 0 && (inner->flags3F4.b40) != 0) {
-                    fl2 = ByteFlags_GetRaw(&inner->flags3F0);
-                    if ((fl2 >> 5 & 1) == 0 && (fl2 >> 3 & 1) == 0 && (fl2 >> 2 & 1) == 0 && inner->curAnimId != 0x44 &&
-                        inner->heldObj == NULL && inner->baddie.targetObj == NULL && (inner->flags3F6.b40) == 0 &&
-                        inner->baddie.controlMode != 0x26 && (obj->objectFlags & OBJECT_OBJFLAG_PARENT_SLACK) == 0 &&
-                        !inner->idleDelayTimer) {
-                        stay = 1;
-                    } else {
-                        stay = 0;
-                    }
-                } else {
-                    stay = 0;
-                }
-                if (!stay) {
+                if ((padGetTriggers(0) & PAD_TRIGGER_R) == 0 || !playerCanGuard((GameObject*)obj, inner)) {
                     if (gPlayerPathObject != 0 && (inner->flags3F4.b40) != 0) {
                         inner->staffActionRequest = 1;
                         inner->flags3F4.b08 = 1;
@@ -8932,24 +8871,24 @@ int playerStateMoving(GameObject* obj, PlayerState* state, f32 fv) {
                     Shield_setMode(gPlayerStaffObject, 2);
                     inner->flags3F0.b02 = 0;
                     inner->flags360 |= PLAYER_FLAG_TELEPORTED;
-                    ObjHits_SyncObjectPositionIfDirty(obj);
+                    ObjHits_SyncObjectPositionIfDirty((GameObject*)obj);
                     leave = 1;
                 } else {
                     leave = 0;
                 }
             }
             if (leave) {
-                state->baddie.nextStateExitFn = playerStagedRestoreDefaultControl;
+                ((PlayerState*)state)->baddie.nextStateExitFn = (BaddieStateExitFn)playerStagedRestoreDefaultControl;
                 return 2;
             }
         } else if ((fl >> 5 & 1) != 0) {
-            playerUpdateWaterMotion(obj, inner, state);
+            playerUpdateWaterMotion((GameObject*)obj, inner, (PlayerState*)state);
         } else if ((fl >> 3 & 1) != 0) {
-            playerUpdateFallingMotion(obj, inner, state);
+            playerUpdateFallingMotion((GameObject*)obj, inner, (PlayerState*)state);
         } else if ((fl >> 2 & 1) != 0) {
-            int r = playerUpdateAirborneMotion(obj, inner, state);
+            int r = playerUpdateAirborneMotion((GameObject*)obj, inner, (PlayerState*)state);
             if (r != 0) {
-                state->baddie.nextStateExitFn = playerStagedRestoreDefaultControl;
+                ((PlayerState*)state)->baddie.nextStateExitFn = (BaddieStateExitFn)playerStagedRestoreDefaultControl;
                 return 2;
             }
         }
@@ -8957,7 +8896,7 @@ int playerStateMoving(GameObject* obj, PlayerState* state, f32 fv) {
     {
         int calm;
         {
-            u32 fl = ByteFlags_GetRaw(&inner->flags3F0);
+            u32 fl = inner->flagByte3F0;
             if ((fl >> 5 & 1) == 0 && (fl >> 6 & 1) == 0 && (fl >> 4 & 1) == 0 && (fl >> 2 & 1) == 0 &&
                 (fl >> 3 & 1) == 0 && (fl >> 1 & 1) == 0 && inner->heldObj == NULL && inner->curAnimId != 0x44) {
                 calm = 1;
@@ -8966,13 +8905,13 @@ int playerStateMoving(GameObject* obj, PlayerState* state, f32 fv) {
             }
         }
         if (calm && (inner->buttonsJustPressed & PAD_BUTTON_X) != 0) {
-            playerStartStaffAttack(obj, inner, state);
+            playerStartStaffAttack((GameObject*)obj, inner, (PlayerState*)state);
         }
     }
     {
         int ok;
         {
-            u32 fl = ByteFlags_GetRaw(&inner->flags3F0);
+            u32 fl = inner->flagByte3F0;
             if ((fl >> 5 & 1) == 0 && (fl >> 6 & 1) == 0 && (fl >> 7 & 1) == 0 && (fl >> 4 & 1) == 0 &&
                 (fl >> 2 & 1) == 0 && (fl >> 3 & 1) == 0 && (inner->flags3F1.b20) == 0) {
                 ok = 1;
@@ -8980,18 +8919,18 @@ int playerStateMoving(GameObject* obj, PlayerState* state, f32 fv) {
                 ok = 0;
             }
         }
-        if (ok && state->baddie.animSpeedC > 0.3f + inner->moveParamValues[5] &&
+        if (ok && ((PlayerState*)state)->baddie.animSpeedC > 0.3f + inner->moveParamValues[5] &&
             (inner->inputMagnitude < -0.3f || inner->yawRateSigned >= 0x96)) {
             inner->pendingFxFlags |= 8;
             inner->flags3F0.b80 = 1;
             inner->animSoundId = inner->altAnimSoundId;
             inner->flags360 |= PLAYER_FLAG_HEADING_LOCK;
-            inner->animSpeedRate = state->baddie.animSpeedA;
+            inner->animSpeedRate = ((PlayerState*)state)->baddie.animSpeedA;
             ObjAnim_SetCurrentMove(obj, inner->moveAnimIds[30], 0.0f, 0);
         }
     }
     {
-        u32 fl = ByteFlags_GetRaw(&inner->flags3F0);
+        u32 fl = inner->flagByte3F0;
         if ((fl >> 7 & 1) == 0 && (fl >> 6 & 1) == 0 && (inner->flags3F1.b20) == 0) {
             if (inner->yawRateSigned < 0x96) {
                 f32 d = interpolate((f32)inner->targetYawRateSigned, 1.0f / inner->targetYawSmoothRate, timeDelta);
@@ -9015,10 +8954,10 @@ int playerStateMoving(GameObject* obj, PlayerState* state, f32 fv) {
                 }
                 inner->yaw = (s16)(182.044f * d + (f32)inner->yaw);
             } else {
-                u32 fl3 = ByteFlags_GetRaw(&inner->flags3F0);
+                u32 fl3 = inner->flagByte3F0;
                 if ((fl3 >> 3 & 1) == 0 && (fl3 >> 2 & 1) == 0 && (fl3 >> 4 & 1) == 0 &&
-                    state->baddie.animSpeedC <= inner->moveParamValues[1] &&
-                    state->baddie.animSpeedA <= inner->moveParamValues[3]) {
+                    ((PlayerState*)state)->baddie.animSpeedC <= inner->moveParamValues[1] &&
+                    ((PlayerState*)state)->baddie.animSpeedA <= inner->moveParamValues[3]) {
                     inner->yaw = inner->yaw + inner->yawRate * 0xb6;
                 }
             }
@@ -9026,120 +8965,137 @@ int playerStateMoving(GameObject* obj, PlayerState* state, f32 fv) {
     }
     {
         u32 fl;
-        u32 fl1 = ByteFlags_GetRaw(&inner->flags3F1);
+        u32 fl1 = inner->flagByte3F1;
         if ((fl1 >> 5 & 1) != 0) {
-            spd = inner->maxSpeed * (t * -mathSinf((3.1415927f * (f32)inner->inputHeading) / 32768.0f));
-            ya = inner->maxSpeed * (t * -mathCosf((3.1415927f * (f32)inner->inputHeading) / 32768.0f));
+            spd = t * -mathSinf((3.1415927f * (f32)inner->inputHeading) / 32768.0f);
+            spd = inner->maxSpeed * spd;
+            ya = t * -mathCosf((3.1415927f * (f32)inner->inputHeading) / 32768.0f);
+            ya = inner->maxSpeed * ya;
             t = interpolate(spd - inner->smoothVelX, inner->velSmoothRate, timeDelta);
             {
                 f32 dy = interpolate(ya - inner->smoothVelZ, inner->velSmoothRate, timeDelta);
-                inner->smoothVelX = inner->smoothVelX + t;
-                inner->smoothVelZ = inner->smoothVelZ + dy;
+                inner->smoothVelX += t;
+                inner->smoothVelZ += dy;
             }
-            state->baddie.animSpeedC =
+            ((PlayerState*)state)->baddie.animSpeedC =
                 sqrtf(inner->smoothVelX * inner->smoothVelX + inner->smoothVelZ * inner->smoothVelZ);
             {
-                state->baddie.animSpeedC =
-                    (state->baddie.animSpeedC < inner->moveParamValues[0])
+                ((PlayerState*)state)->baddie.animSpeedC =
+                    (((PlayerState*)state)->baddie.animSpeedC < inner->moveParamValues[0])
                         ? inner->moveParamValues[0]
-                        : ((state->baddie.animSpeedC > inner->maxSpeed) ? inner->maxSpeed : state->baddie.animSpeedC);
+                        : ((((PlayerState*)state)->baddie.animSpeedC > inner->maxSpeed)
+                               ? inner->maxSpeed
+                               : ((PlayerState*)state)->baddie.animSpeedC);
             }
             t = mathSinf((3.1415927f * (f32)inner->targetYaw) / 32768.0f);
             {
+                f32 velocityZ;
+                f32 velocityX;
                 f32 cs = mathCosf((3.1415927f * (f32)inner->targetYaw) / 32768.0f);
-                ya = inner->smoothVelZ;
-                spd = -ya * cs - inner->smoothVelX * t;
-                ya = inner->smoothVelX * cs - ya * t;
-                state->baddie.animSpeedA = state->baddie.animSpeedA + interpolate(spd - state->baddie.animSpeedA,
-                                                                                  inner->targetAnimSpeed, timeDelta);
-                state->baddie.animSpeedB = state->baddie.animSpeedB + interpolate(ya - state->baddie.animSpeedB,
-                                                                                  inner->targetAnimSpeed, timeDelta);
+                velocityZ = inner->smoothVelZ;
+                spd = -velocityZ;
+                velocityX = inner->smoothVelX;
+                spd = spd * cs - velocityX * t;
+                velocityZ = velocityX * cs - velocityZ * t;
+                ((PlayerState*)state)->baddie.animSpeedA =
+                    ((PlayerState*)state)->baddie.animSpeedA +
+                    interpolate(spd - ((PlayerState*)state)->baddie.animSpeedA, inner->targetAnimSpeed, timeDelta);
+                ((PlayerState*)state)->baddie.animSpeedB =
+                    ((PlayerState*)state)->baddie.animSpeedB +
+                    interpolate(velocityZ - ((PlayerState*)state)->baddie.animSpeedB, inner->targetAnimSpeed,
+                                timeDelta);
             }
-            spd = state->baddie.animSpeedB;
+            spd = ((PlayerState*)state)->baddie.animSpeedB;
             spd = (spd < 0.0f) ? -spd : spd;
-            t = state->baddie.animSpeedA;
+            t = ((PlayerState*)state)->baddie.animSpeedA;
             t = (t < 0.0f) ? -t : t;
             {
-                int r = ObjAnim_SampleRootCurvePhase((ObjAnimComponent*)obj, state->baddie.animSpeedC,
-                                                     &state->baddie.moveSpeed);
+                int r = ObjAnim_SampleRootCurvePhase(obj, ((PlayerState*)state)->baddie.animSpeedC,
+                                                     &((PlayerState*)state)->baddie.moveSpeed);
                 if (r == 0) {
-                    state->baddie.moveSpeed = 0.005f;
+                    ((PlayerState*)state)->baddie.moveSpeed = 0.005f;
                 }
             }
             if ((inner->flags3F0.b20) != 0) {
-                state->baddie.moveSpeed *= 0.5f;
+                ((PlayerState*)state)->baddie.moveSpeed *= 0.5f;
             }
             if (t > spd) {
-                if (state->baddie.animSpeedA < 0.0f) {
+                if (((PlayerState*)state)->baddie.animSpeedA < 0.0f) {
                     dir = 1;
                 } else {
                     dir = 0;
                 }
-            } else if (state->baddie.animSpeedB >= 0.0f) {
+            } else if (((PlayerState*)state)->baddie.animSpeedB >= 0.0f) {
                 dir = 3;
             } else {
                 dir = 2;
             }
         } else {
-            fl = ByteFlags_GetRaw(&inner->flags3F0);
+            fl = inner->flagByte3F0;
             if ((fl >> 6 & 1) == 0 && (fl1 >> 2 & 1) == 0 && (fl >> 4 & 1) == 0 && (fl1 >> 1 & 1) == 0 &&
                 (fl >> 3 & 1) == 0 && (fl >> 2 & 1) == 0 && (fl >> 1 & 1) == 0) {
-                f32 d = interpolate(inner->currentSpeed - state->baddie.animSpeedC, inner->velSmoothRate, timeDelta);
+                f32 d = interpolate(inner->currentSpeed - ((PlayerState*)state)->baddie.animSpeedC,
+                                    inner->velSmoothRate, timeDelta);
                 d = (d < -0.1f * timeDelta) ? -0.1f * timeDelta : ((d > 0.1f * timeDelta) ? 0.1f * timeDelta : d);
                 if (inner->yawRateSigned >= 0x96 && d > 0.0f) {
                     d = 2.0f * -d;
                 }
-                state->baddie.animSpeedC = state->baddie.animSpeedC + d;
+                ((PlayerState*)state)->baddie.animSpeedC = ((PlayerState*)state)->baddie.animSpeedC + d;
                 {
-                    state->baddie.animSpeedC =
-                        (state->baddie.animSpeedC < inner->moveParamValues[0])
+                    ((PlayerState*)state)->baddie.animSpeedC =
+                        (((PlayerState*)state)->baddie.animSpeedC < inner->moveParamValues[0])
                             ? inner->moveParamValues[0]
-                            : ((state->baddie.animSpeedC > inner->maxSpeed) ? inner->maxSpeed
-                                                                            : state->baddie.animSpeedC);
+                            : ((((PlayerState*)state)->baddie.animSpeedC > inner->maxSpeed)
+                                   ? inner->maxSpeed
+                                   : ((PlayerState*)state)->baddie.animSpeedC);
                 }
-                state->baddie.animSpeedB = 0.0f;
+                ((PlayerState*)state)->baddie.animSpeedB = 0.0f;
             } else if (inner->flags3F0.b08 != 0 || inner->flags3F0.b04 != 0) {
                 f32 vz;
 
                 t = inner->currentSpeed * -mathSinf((3.1415927f * (182.044f * (f32)inner->yawRate)) / 32768.0f);
                 vz = inner->currentSpeed * mathCosf((3.1415927f * (182.044f * (f32)inner->yawRate)) / 32768.0f);
                 if ((inner->flags3F0.b04) != 0) {
-                    state->baddie.animSpeedC = state->baddie.animSpeedC * powfBitEstimate(0.98f, timeDelta);
+                    ((PlayerState*)state)->baddie.animSpeedC =
+                        ((PlayerState*)state)->baddie.animSpeedC * powfBitEstimate(0.98f, timeDelta);
                 } else {
-                    state->baddie.animSpeedC = -(0.025f * timeDelta - state->baddie.animSpeedC);
+                    ((PlayerState*)state)->baddie.animSpeedC =
+                        -(0.025f * timeDelta - ((PlayerState*)state)->baddie.animSpeedC);
                 }
                 {
                     f32 v2 = 0.03f * vz;
                     f32 m = (v2 < -0.075f) ? -0.075f : ((v2 > 0.075f) ? 0.075f : v2);
-                    state->baddie.animSpeedC = m * timeDelta + state->baddie.animSpeedC;
+                    ((PlayerState*)state)->baddie.animSpeedC = m * timeDelta + ((PlayerState*)state)->baddie.animSpeedC;
                 }
                 {
-                    f32 v = state->baddie.animSpeedC;
-                    state->baddie.animSpeedC =
+                    f32 v = ((PlayerState*)state)->baddie.animSpeedC;
+                    ((PlayerState*)state)->baddie.animSpeedC =
                         (v < 0.65f) ? 0.65f : ((v > 0.1f + inner->maxSpeed) ? 0.1f + inner->maxSpeed : v);
                 }
                 t *= 0.35f;
-                state->baddie.animSpeedB =
-                    state->baddie.animSpeedB + interpolate(t - state->baddie.animSpeedB, 0.075f, timeDelta);
+                ((PlayerState*)state)->baddie.animSpeedB =
+                    ((PlayerState*)state)->baddie.animSpeedB +
+                    interpolate(t - ((PlayerState*)state)->baddie.animSpeedB, 0.075f, timeDelta);
             } else {
                 f32 lim;
                 f32 v;
-                v = state->baddie.animSpeedC;
+                v = ((PlayerState*)state)->baddie.animSpeedC;
                 lim = inner->maxSpeed;
-                state->baddie.animSpeedC = (v < -lim) ? -lim : ((v > lim) ? lim : v);
+                ((PlayerState*)state)->baddie.animSpeedC = (v < -lim) ? -lim : ((v > lim) ? lim : v);
             }
             {
                 if ((inner->flags3F0.b10) == 0 && (inner->flags3F1.b02) == 0 && (inner->flags3F0.b02) == 0) {
-                    state->baddie.animSpeedA =
-                        state->baddie.animSpeedA + interpolate(state->baddie.animSpeedC - state->baddie.animSpeedA,
-                                                               inner->targetAnimSpeed, timeDelta);
+                    ((PlayerState*)state)->baddie.animSpeedA =
+                        ((PlayerState*)state)->baddie.animSpeedA +
+                        interpolate(((PlayerState*)state)->baddie.animSpeedC - ((PlayerState*)state)->baddie.animSpeedA,
+                                    inner->targetAnimSpeed, timeDelta);
                 }
             }
             dir = 0;
         }
     }
     {
-        u32 fl = ByteFlags_GetRaw(&inner->flags3F0);
+        u32 fl = inner->flagByte3F0;
         if ((fl >> 7 & 1) == 0 && (fl >> 6 & 1) == 0 && (fl >> 4 & 1) == 0 && (fl >> 2 & 1) == 0 &&
             (fl >> 3 & 1) == 0 && (fl >> 1 & 1) == 0) {
             int step;
@@ -9147,9 +9103,9 @@ int playerStateMoving(GameObject* obj, PlayerState* state, f32 fv) {
             locked = 0;
             if ((inner->flags3F1.b08) != 0) {
                 locked = 1;
-                spd = 0.0f;
+                ya = 0.0f;
             } else {
-                spd = obj->anim.currentMoveProgress;
+                ya = ((GameObject*)obj)->anim.currentMoveProgress;
             }
             step = inner->gaitLevel / 4 * 2;
             inner->gaitStepLevel = (step >> 1) + 1;
@@ -9166,49 +9122,44 @@ int playerStateMoving(GameObject* obj, PlayerState* state, f32 fv) {
                 inner->animSoundId = c;
             }
             {
-                f32 v = state->baddie.animSpeedC;
-                f32* tb = inner->moveParamValues;
-                if (v < tb[step]) {
+                f32 v = ((PlayerState*)state)->baddie.animSpeedC;
+                moveParams = inner->moveParamValues;
+                if (v < moveParams[step]) {
                     if (inner->gaitLevel == 4) {
-                        if (state->baddie.animSpeedA < tb[4] && state->baddie.inputMagnitude < 0.2f) {
-                            state->baddie.nextStateExitFn = playerStagedRestoreDefaultControl;
+                        if (((PlayerState*)state)->baddie.animSpeedA < moveParams[4] &&
+                            ((PlayerState*)state)->baddie.inputMagnitude < 0.2f) {
+                            ((PlayerState*)state)->baddie.nextStateExitFn = (BaddieStateExitFn)playerStagedRestoreDefaultControl;
                             return 2;
                         }
                     } else {
-                        inner->gaitLevel -= 4;
+                        *(u8*)&inner->gaitLevel -= 4;
                     }
-                } else if (v >= tb[step + 1]) {
-                    int cc = inner->gaitLevel;
-                    if (cc < 0x14) {
-                        if (cc == 0) {
-                            spd = 0.0f;
+                } else if (v >= moveParams[step + 1]) {
+                    u8 gaitLevel = inner->gaitLevel;
+                    if ((s8)gaitLevel < 0x14) {
+                        if ((s8)gaitLevel == 0) {
+                            ya = 0.0f;
                         }
                         if (v < inner->maxSpeed) {
-                            inner->gaitLevel += 4;
+                            *(u8*)&inner->gaitLevel += 4;
                         }
                     }
                 }
             }
             if (locked != 0 || inner->prevMoveAnimIds != inner->moveAnimIds ||
-                obj->anim.currentMove != inner->moveAnimIds[inner->gaitLevel + dir]) {
-                if (ObjAnim_GetCurrentEventCountdown((ObjAnimComponent*)obj) == 0 || inner->flags3F2.b10 != 0) {
-                    ObjAnim_SetCurrentMove(obj, inner->moveAnimIds[inner->gaitLevel + dir], spd, 0);
-                    if ((inner->flags3F1.b20) != 0 && state->baddie.moveJustStartedA == 0) {
-                        ObjAnim_SetCurrentEventStepFrames((ObjAnimComponent*)obj, 0xc);
+                ((GameObject*)obj)->anim.currentMove != inner->moveAnimIds[inner->gaitLevel + dir]) {
+                if (ObjAnim_GetCurrentEventCountdown(obj) == 0 || inner->flags3F2.b10 != 0) {
+                    ObjAnim_SetCurrentMove(obj, inner->moveAnimIds[inner->gaitLevel + dir], ya, 0);
+                    if ((inner->flags3F1.b20) != 0 && ((PlayerState*)state)->baddie.moveJustStartedA == 0) {
+                        ObjAnim_SetCurrentEventStepFrames(obj, 0xc);
                     }
                 }
             }
         }
     }
     {
-        f32 v = (f32)state->baddie.curvesCollision.tiltPitchTarget / 8192.0f;
-        if (v < -1.0f) {
-            t = -1.0f;
-        } else if (v > 1.0f) {
-            t = 1.0f;
-        } else {
-            t = v;
-        }
+        f32 v = (f32)((PlayerState*)state)->baddie.objectCollision.tiltPitchTarget / 8192.0f;
+        t = (v < (t = -1.0f)) ? t : ((v > (t = 1.0f)) ? t : v);
     }
     {
         f32 ad = t;
@@ -9222,28 +9173,28 @@ int playerStateMoving(GameObject* obj, PlayerState* state, f32 fv) {
             ad = -t;
         }
         if ((inner->flags3F1.b20) == 0) {
-            u32 fl = ByteFlags_GetRaw(&inner->flags3F0);
+            u32 fl = inner->flagByte3F0;
             if ((fl >> 7 & 1) == 0 && (fl >> 6 & 1) == 0 && (fl >> 4 & 1) == 0 && (fl >> 2 & 1) == 0 &&
                 (fl >> 3 & 1) == 0 && (fl >> 1 & 1) == 0) {
                 if ((fl >> 5 & 1) == 0) {
-                    Object_ObjAnimSetSecondaryBlendMove(
-                        (ObjAnimComponent*)obj, inner->moveAnimIds[inner->gaitLevel + pos + 1], (int)(16384.0f * ad));
+                    ObjAnim_SetCurrentBlendMove(
+                        obj, inner->moveAnimIds[inner->gaitLevel + pos + 1], (int)(16384.0f * ad));
                 }
                 {
-                    int r = ObjAnim_SampleRootCurvePhase((ObjAnimComponent*)obj, state->baddie.animSpeedC,
-                                                         &state->baddie.moveSpeed);
+                    int r = ObjAnim_SampleRootCurvePhase(obj, ((PlayerState*)state)->baddie.animSpeedC,
+                                                         &((PlayerState*)state)->baddie.moveSpeed);
                     if (r == 0) {
-                        state->baddie.moveSpeed = 0.005f;
+                        ((PlayerState*)state)->baddie.moveSpeed = 0.005f;
                     }
                 }
             }
         }
     }
-    playerUpdateLookAndLean(obj, (BaddieState*)state, inner, t);
+    playerUpdateLookAndLean((GameObject*)obj, (BaddieState*)state, inner, t);
     return 0;
 }
 
-int playerStateIdle(GameObject* obj, PlayerState* state, f32 fv) {
+int playerStateIdle(GameObject* obj, struct PlayerState* state, f32 fv) {
     PlayerState* inner;
     int move;
     f32 t;
@@ -9317,7 +9268,7 @@ int playerStateIdle(GameObject* obj, PlayerState* state, f32 fv) {
             }
         }
         if (obj->anim.currentMove == *inner->moveAnimIds) {
-            inner->idleHoldTimer = inner->idleHoldTimer + timeDelta;
+            inner->idleHoldTimer += timeDelta;
             v = inner->idleHoldTimer;
             inner->idleHoldTimer = (v < 0.0f) ? 0.0f : ((v > 60.0f) ? 60.0f : v);
             inner->idleWaitTimer = (f32)inner->idleWaitTimer - timeDelta;
@@ -9370,7 +9321,7 @@ int playerStateIdle(GameObject* obj, PlayerState* state, f32 fv) {
         playerUpdateWaterMotion(obj, inner, state);
     }
     {
-        u32 fl = ByteFlags_GetRaw(&inner->flags3F0);
+        u32 fl = inner->flagByte3F0;
         if ((fl >> 5 & 1) == 0 && (fl >> 6 & 1) == 0 && (fl >> 4 & 1) == 0 && (fl >> 2 & 1) == 0 &&
             (fl >> 3 & 1) == 0 && (fl >> 1 & 1) == 0 && inner->heldObj == NULL && inner->curAnimId != 0x44) {
             calm = 1;
@@ -9401,15 +9352,12 @@ int playerStateIdle(GameObject* obj, PlayerState* state, f32 fv) {
             if (state->baddie.prevControlMode == 2) {
                 int mA;
                 int mB;
-                mA = inner->moveAnimIds[24];
-                if (obj->anim.currentMove != mA) {
-                    mB = inner->moveAnimIds[25];
-                    if (obj->anim.currentMove != mB && inner->flags3F3.b40 == 0) {
-                        if (obj->anim.currentMoveProgress <= 0.5f) {
-                            ObjAnim_SetCurrentMove(obj, mA, 0.0f, 0);
-                        } else {
-                            ObjAnim_SetCurrentMove(obj, mB, 0.0f, 0);
-                        }
+                if (obj->anim.currentMove != (mA = inner->moveAnimIds[24]) &&
+                    (mB = inner->moveAnimIds[25], obj->anim.currentMove != mB) && inner->flags3F3.b40 == 0) {
+                    if (obj->anim.currentMoveProgress <= 0.5f) {
+                        ObjAnim_SetCurrentMove(obj, mA, 0.0f, 0);
+                    } else {
+                        ObjAnim_SetCurrentMove(obj, mB, 0.0f, 0);
                     }
                 }
                 state->baddie.moveSpeed = 0.030000001f;
@@ -9423,17 +9371,17 @@ int playerStateIdle(GameObject* obj, PlayerState* state, f32 fv) {
         }
     }
     if (obj->anim.currentMove == inner->moveAnimIds[24] || obj->anim.currentMove == inner->moveAnimIds[25]) {
-        if (state->baddie.moveDone != 0 && ObjAnim_GetCurrentEventCountdown((ObjAnimComponent*)obj) == 0) {
+        if (state->baddie.moveDone != 0 && ObjAnim_GetCurrentEventCountdown(obj) == 0) {
             ObjAnim_SetCurrentMove(obj, move, 0.0f, 0);
             state->baddie.moveSpeed = fv;
         }
     } else if (inner->flags3F0.b20 == 0 && inner->flags3F1.b20 == 0 && inner->targetYawRateSigned > 5) {
         if (obj->anim.currentMove != inner->moveAnimIds[31] &&
-            ObjAnim_GetCurrentEventCountdown((ObjAnimComponent*)obj) == 0) {
+            ObjAnim_GetCurrentEventCountdown(obj) == 0) {
             ObjAnim_SetCurrentMove(obj, inner->moveAnimIds[31], 0.0f, 0);
             state->baddie.moveSpeed = 0.04f;
         }
-    } else if (obj->anim.currentMove != move && ObjAnim_GetCurrentEventCountdown((ObjAnimComponent*)obj) == 0) {
+    } else if (obj->anim.currentMove != move && ObjAnim_GetCurrentEventCountdown(obj) == 0) {
         s16 cur = obj->anim.currentMove;
         if (cur == gPlayerStopMoves[0] || cur == gPlayerStopMoves[1] || cur == gPlayerStopMoves[2] ||
             cur == gPlayerStopMoves[3]) {
@@ -9445,7 +9393,7 @@ int playerStateIdle(GameObject* obj, PlayerState* state, f32 fv) {
             ObjAnim_SetCurrentMove(obj, move, 0.0f, 0);
             state->baddie.moveSpeed = fv;
             if (move == 0x5d) {
-                ObjAnim_SetCurrentEventStepFrames((ObjAnimComponent*)obj, 0x1e);
+                ObjAnim_SetCurrentEventStepFrames(obj, 0x1e);
             }
         }
     }
@@ -9458,7 +9406,7 @@ int playerStateIdle(GameObject* obj, PlayerState* state, f32 fv) {
         if (inner->targetYawRate < 0) {
             step = -step;
         }
-        inner->targetYaw = (u16)(182.044f * step + (f32)inner->targetYaw);
+        *(u16*)&inner->targetYaw = 182.044f * step + (f32)inner->targetYaw;
         step = interpolate((f32)inner->yawRateSigned, 1.0f / inner->yawSmoothRate, timeDelta);
         lim = inner->yawRateLimit * timeDelta;
         step = (step < lim) ? step : lim;
@@ -9478,8 +9426,8 @@ int playerStateIdle(GameObject* obj, PlayerState* state, f32 fv) {
         vz = inner->maxSpeed * vz;
         vx = interpolate(vx - inner->smoothVelX, inner->velSmoothRate, timeDelta);
         vz = interpolate(vz - inner->smoothVelZ, inner->velSmoothRate, timeDelta);
-        inner->smoothVelX = inner->smoothVelX + vx;
-        inner->smoothVelZ = inner->smoothVelZ + vz;
+        inner->smoothVelX += vx;
+        inner->smoothVelZ += vz;
         state->baddie.animSpeedC = sqrtf(inner->smoothVelX * inner->smoothVelX + inner->smoothVelZ * inner->smoothVelZ);
         state->baddie.animSpeedC =
             (state->baddie.animSpeedC < 0.0f)
@@ -9495,18 +9443,19 @@ int playerStateIdle(GameObject* obj, PlayerState* state, f32 fv) {
 int playerState00(GameObject* obj, PlayerState* state) {
     if (mainGetBit(GAMEBIT_CF_DoStandUpAnim)) {
         mainSetBits(GAMEBIT_CF_DoStandUpAnim, 0);
-        (*gObjectTriggerInterface)->runSequence(0x10, (void*)obj, -1);
+        (*gObjectTriggerInterface)->runSequence(0x10, obj, -1);
     }
     state->baddie.nextStateExitFn = playerStagedRestoreDefaultControl;
     return 2;
 }
 
-s16 playerSetMoveBlendFromPlane(GameObject* obj, int baseMoveId, int blendMoveId, f32* blendAnchor, f32* blendPlane,
+s16 playerSetMoveBlendFromPlane(GameObject* obj, int baseMoveId, int blendMoveId, int* blendAnchor, int* blendPlane,
                                 f32 samplePhase, f32 moveStepScale, int axis, int flags) {
     ObjModel* model;
     int controlFlags;
     u8 moveFlags;
-    int blendWeight;
+    int axisOffset;
+    s16 blendWeight;
     f32 baseDistance, blendDistance, blendFactor;
     f32 jointPosition[3];
     s16 jointRotation[3];
@@ -9531,29 +9480,32 @@ s16 playerSetMoveBlendFromPlane(GameObject* obj, int baseMoveId, int blendMoveId
         ObjModel_SampleJointTransform(model, 0, 0, samplePhase, obj->anim.rootMotionScale, jointPosition,
                                       jointRotation);
     } else {
-        Object_ObjAnimSetMove(obj, baseMoveId, 0.0f, moveFlags);
-        Object_ObjAnimAdvanceMove(obj, moveStepScale, 0.0f, NULL);
+        ObjAnim_SetLayeredMove(obj, baseMoveId, 0.0f, moveFlags);
+        ObjAnim_AdvanceLayeredMove(obj, moveStepScale, 0.0f, NULL);
         ObjModel_SampleJointTransform(model, 1, 0, samplePhase, obj->anim.rootMotionScale, jointPosition,
                                       jointRotation);
     }
-    baseDistance = jointPosition[(u8)axis];
+    axisOffset = (u8)axis << 2;
+    baseDistance = *(f32*)((char*)jointPosition + axisOffset);
     if (baseDistance < 0.0f) {
         baseDistance = -baseDistance;
     }
     if (controlFlags & 0x4) {
-        Object_ObjAnimSetSecondaryBlendMove((ObjAnimComponent*)obj, blendMoveId, 0);
+        ObjAnim_SetCurrentBlendMove(obj, blendMoveId, 0);
         ObjModel_SampleJointTransform(model, 0, 2, samplePhase, obj->anim.rootMotionScale, jointPosition,
                                       jointRotation);
     } else {
-        Object_ObjAnimSetPrimaryBlendMove((ObjAnimComponent*)obj, blendMoveId, 0);
+        ObjAnim_SetLayeredBlendMove(obj, blendMoveId, 0);
         ObjModel_SampleJointTransform(model, 1, 2, samplePhase, obj->anim.rootMotionScale, jointPosition,
                                       jointRotation);
     }
-    blendDistance = jointPosition[(u8)axis];
+    blendDistance = *(f32*)((char*)jointPosition + axisOffset);
     if (blendDistance < 0.0f) {
         blendDistance = -blendDistance;
     }
-    blendFactor = blendPlane[3] + blendAnchor[0] * blendPlane[0] + blendAnchor[2] * blendPlane[2];
+    blendFactor =
+        *(f32*)((char*)blendPlane + 0xc) + (*(f32*)((char*)blendAnchor + 0x0) * *(f32*)((char*)blendPlane + 0x0) +
+                                            *(f32*)((char*)blendAnchor + 0x8) * *(f32*)((char*)blendPlane + 0x8));
     if (blendFactor < 0.0f) {
         blendFactor = -blendFactor;
     }
@@ -9570,11 +9522,11 @@ s16 playerSetMoveBlendFromPlane(GameObject* obj, int baseMoveId, int blendMoveId
     if (blendFactor > 1.0f) {
         blendFactor = 1.0f;
     }
-    blendWeight = (int)(16384.0f * blendFactor);
+    blendWeight = (s16)(16384.0f * blendFactor);
     if (controlFlags & 0x4) {
-        Object_ObjAnimSetSecondaryBlendMove((ObjAnimComponent*)obj, blendMoveId, (s16)blendWeight);
+        ObjAnim_SetCurrentBlendMove(obj, blendMoveId, (s16)blendWeight);
     } else {
-        Object_ObjAnimSetPrimaryBlendMove((ObjAnimComponent*)obj, blendMoveId, (s16)blendWeight);
+        ObjAnim_SetLayeredBlendMove(obj, blendMoveId, (s16)blendWeight);
     }
     return blendWeight;
 }
@@ -9596,16 +9548,8 @@ int playerCheckIfClimbingOntoWall(GameObject* obj, PlayerState* state, PlayerSta
     f32* sc0p = sc0;
     u8 dirs[13] = {0xb, 4, 6, 0xa, 0xa, 3, 3, 2, 0xe, 0x10, 0x12, 0x13, 5};
     u16 dirMasks[13] = {1, 2, 4, 8, 8, 0x10, 0x10, 0x40, 0x80, 0x100, 1, 0x20, 0xffff};
-    struct {
-        u8 pad[2];
-        u16 mode;
-        u8 pad2[4];
-        f32 scale;
-        f32 x;
-        f32 y;
-        f32 z;
-    } pfx;
-    TrackBBoxHit buf;
+    PartFxSpawnParams pfx;
+    TrackLineIntersectResult buf;
     u8 useAlt;
     f32 hd;
     f32 dp;
@@ -9616,12 +9560,14 @@ int playerCheckIfClimbingOntoWall(GameObject* obj, PlayerState* state, PlayerSta
     s8 flagB;
     s8 flagA;
     u8 hit;
-    int ai;
+    int inputYawDelta;
 
-    ai = (u16)getAngle(state2->baddie.moveInputX, -state2->baddie.moveInputZ) - state2->baddie.cameraYaw;
-    rot[0] = -mathSinf((3.1415927f * (f32)ai) / 32768.0f);
+    inputYawDelta = getAngle(state2->baddie.moveInputX, -state2->baddie.moveInputZ);
+    inputYawDelta &= 0xffff;
+    inputYawDelta -= state2->baddie.cameraYaw;
+    rot[0] = -mathSinf((3.1415927f * (f32)inputYawDelta) / 32768.0f);
     rot[1] = 0.0f;
-    rot[2] = -mathCosf((3.1415927f * (f32)ai) / 32768.0f);
+    rot[2] = -mathCosf((3.1415927f * (f32)inputYawDelta) / 32768.0f);
     playerGetMovementOrFacingDirection(obj, state, vec);
     sc1p[0] = 50.0f * rot[0];
     sc1p[1] = 50.0f * rot[1];
@@ -9960,8 +9906,8 @@ int playerCheckIfClimbingOntoWall(GameObject* obj, PlayerState* state, PlayerSta
                         lo = buf.lineStartZ;
                         pfx.z = lo + (buf.lineEndZ - lo) * (f32)randomGetRange(0, 100) / 100.0f;
                         pfx.scale = 1.0f;
-                        pfx.mode = 0x3c;
-                        (*gPartfxInterface)->spawnObject((void*)obj, 0x804, &pfx, 0x200001, -1, NULL);
+                        pfx.arg1 = 0x3c;
+                        (*gPartfxInterface)->spawnEffect(obj, 0x804, &pfx, 0x200001, -1, NULL);
                     }
                     state->particleBurstCooldown = 30.0f;
                 }
@@ -9977,7 +9923,7 @@ int playerCheckIfClimbingOntoWall(GameObject* obj, PlayerState* state, PlayerSta
         GameObject** focusCandidateList;
         int candidateIndex;
 
-        focusCandidateList = (GameObject**)objGetAllOfType(10, &focusCandidateCount);
+        focusCandidateList = (GameObject**)objGetAllOfType(VEHICLE_OBJECT_GROUP, &focusCandidateCount);
         candidateIndex = 0;
         focusCandidates = focusCandidateList;
         for (; candidateIndex < focusCandidateCount; candidateIndex++) {
@@ -10016,7 +9962,14 @@ void playerGetMovementOrFacingDirection(GameObject* obj, PlayerState* state, f32
     }
 }
 
-int player_probeClimbable(GameObject* obj, PlayerState* state, TrackBBoxHit* src, int flag) {
+/*
+ * Probe for a climbable map surface (a HITQUERY_CLIMB_SURFACE collision hit) and,
+ * if one is found near the player, seed the climb state at `dst` (PlayerState's
+ * climb block: climbStepCount = surface height / step size, climbStepHeight,
+ * climbStep) and return 1; return 0 when no ladder is in range. Called per
+ * candidate direction from the player move handler.
+ */
+int player_probeClimbable(GameObject* obj, PlayerState* state, TrackLineIntersectResult* src, int flag) {
     TrackGroundHit** hits;
     f32 pos[3];
     f32 y;
@@ -10108,7 +10061,7 @@ int player_probeClimbable(GameObject* obj, PlayerState* state, TrackBBoxHit* src
     return 0;
 }
 
-int playerBuildWallPlaneProbe(GameObject* p1, PlayerState* state, TrackBBoxHit* src, f32* vec, int flag) {
+int playerBuildWallPlaneProbe(GameObject* p1, PlayerState* state, TrackLineIntersectResult* src, f32* vec, int flag) {
     f32 p48;
     f32 m44;
     f32 d1;
@@ -10156,7 +10109,7 @@ int playerBuildWallPlaneProbe(GameObject* p1, PlayerState* state, TrackBBoxHit* 
     return 0;
 }
 
-int playerBuildWallTransitionProbe(GameObject* obj, TrackBBoxHit* hit, PlayerState* state, f32* vec, f32 fa, f32 fb) {
+int playerBuildWallTransitionProbe(GameObject* obj, TrackLineIntersectResult* hit, PlayerState* state, f32* vec, f32 fa, f32 fb) {
     f32* dp;
     f32* px2;
     f32* py2;
@@ -10211,7 +10164,7 @@ int playerBuildWallTransitionProbe(GameObject* obj, TrackBBoxHit* hit, PlayerSta
         int j;
         wallHit = 0;
         if (parent != NULL) {
-            lines = parent->modelInstance->intersectionLines;
+            lines = (PlayerIntersectLine*)parent->modelInstance->intersectionLines;
             vertices = parent->modelInstance->intersectionPoints;
         } else {
             lines = (PlayerIntersectLine*)gIntersectLinePool;
@@ -10362,7 +10315,7 @@ int playerBuildWallTransitionProbe(GameObject* obj, TrackBBoxHit* hit, PlayerSta
     return mode;
 }
 
-int playerBuildLedgeClimbProbe(GameObject* obj, PlayerState* state, TrackBBoxHit* hitInfo, f32* vec, f32 distance) {
+int playerBuildLedgeClimbProbe(GameObject* obj, PlayerState* state, TrackLineIntersectResult* hitInfo, f32* vec, f32 distance) {
     f32* b6b8;
     f32* pbx;
     f32* pby;
@@ -10385,7 +10338,7 @@ int playerBuildLedgeClimbProbe(GameObject* obj, PlayerState* state, TrackBBoxHit
     state->unk608 = hitInfo->pad53;
     hit = hitInfo->object != NULL ? &hitInfo->object->anim : NULL;
     if (hit != NULL) {
-        lines = hit->modelInstance->intersectionLines;
+        lines = (PlayerIntersectLine*)hit->modelInstance->intersectionLines;
         vertices = hit->modelInstance->intersectionPoints;
     } else {
         lines = (PlayerIntersectLine*)gIntersectLinePool;
@@ -10570,7 +10523,7 @@ void playerRestoreAfterSequence(GameObject* obj, int p2, ObjSeqState* seq) {
     inner->baddie.flags4 &= ~0x100000;
     inner->baddie.flags4 |= 0x8000000;
     if (((PlayerState*)obj->extra)->playerStatus->health <= 0) {
-        (*gPlayerInterface)->setState(obj, inner, 3);
+        (*gPlayerInterface)->setState(obj, &inner->baddie, 3);
         inner->baddie.stateExitFn = NULL;
     }
     vec = objFindJointPoseVector(obj, 1);
@@ -10589,23 +10542,22 @@ void playerRestoreAfterSequence(GameObject* obj, int p2, ObjSeqState* seq) {
 }
 
 void playerCastIceSpell(GameObject* unused) {
+    ObjPlacement* setup;
     s8 i;
 
-    if (!Obj_IsLoadingLocked()) {
+    if ((u8)Obj_CanSetupObject() == 0) {
         return;
     }
     for (i = 0; i < 7; i++) {
         if (gPlayerSpawnedObjects[i] == NULL) {
-            IceblastPlacement* setup = Obj_AllocObjectSetup(sizeof(*setup), ICEBLAST_OBJECT_ID);
-
-            ObjPath_GetPointWorldPosition(gPlayerPathObject, 0, &setup->base.posX, &setup->base.posY,
-                                          &setup->base.posZ, 0);
-            setup->base.color[0] = 2;
-            setup->base.color[1] = 1;
-            setup->base.color[2] = 0xff;
-            setup->base.color[3] = 0xff;
-            setup->initialLaunchTimer = (s16)(i * 3);
-            setup->unknown1C = 0;
+            setup = Obj_AllocObjectSetup(sizeof(IceblastPlacement), 0x4ec);
+            ObjPath_GetPointWorldPosition(gPlayerPathObject, 0, &setup->posX, &setup->posY, &setup->posZ, 0);
+            setup->color[0] = 2;
+            setup->color[1] = 1;
+            setup->color[2] = 0xff;
+            setup->color[3] = 0xff;
+            ((IceblastPlacement*)setup)->initialLaunchTimer = (s16)(i * 3);
+            ((IceblastPlacement*)setup)->unknown1C = 0;
             gPlayerSpawnedObjects[i] = objSetupObject(setup, 5, -1, -1, NULL);
         }
     }
@@ -10615,26 +10567,18 @@ int playerCanUseStaffBooster(GameObject* obj, PlayerState* p2) {
     PlayerState* inner = obj->extra;
     GameObject* slot;
     u8 af;
+    u8 c;
     s16 sel = p2->baddie.controlMode;
 
-    if (sel != 1 && sel != 2 && sel != 0x26) {
-        return 0;
+    if (!((sel != 1 && sel != 2 && sel != 0x26) || !mainGetBit(GAMEBIT_STAFF_ABILITY_STAFF_BOOSTER) ||
+          (slot = inner->cameraTargetObject) == NULL || slot->anim.romDefNo != 0x64f ||
+          ((af = slot->anim.resetHitboxFlags) & 4) == 0 || (af & 0x18) != 0 || p2->baddie.targetObj != NULL ||
+          (c = inner->curAnimId) == 0x48 || c == 0x47 || c == 0x44 || inner->heldObj != NULL || inner->flags3F0.b20 ||
+          inner->flags3F0.b04 || inner->flags3F0.b08 || inner->flags3F4.b40 == 0 ||
+          ((PlayerState*)obj->extra)->playerStatus->magic < 0xa)) {
+        return 1;
     }
-    if (!mainGetBit(GAMEBIT_STAFF_ABILITY_STAFF_BOOSTER)) {
-        return 0;
-    }
-    slot = inner->cameraTargetObject;
-    if (slot == NULL || slot->anim.romDefNo != 0x64f) {
-        return 0;
-    }
-    af = slot->anim.resetHitboxFlags;
-    if ((af & 4) == 0 || (af & 0x18) != 0 || p2->baddie.targetObj != NULL || inner->curAnimId == 0x48 ||
-        inner->curAnimId == 0x47 || inner->curAnimId == 0x44 || inner->heldObj != NULL || inner->flags3F0.b20 ||
-        inner->flags3F0.b04 || inner->flags3F0.b08 || inner->flags3F4.b40 == 0 ||
-        ((PlayerState*)obj->extra)->playerStatus->magic < 0xa) {
-        return 0;
-    }
-    return 1;
+    return 0;
 }
 
 int playerCanCastPortalOpenSpell(GameObject* obj, PlayerState* p2) {
@@ -10644,16 +10588,14 @@ int playerCanCastPortalOpenSpell(GameObject* obj, PlayerState* p2) {
     if (sel == 1 || sel == 2) {
         GameObject* slot = inner->cameraTargetObject;
         u8 af;
-        if (slot == NULL || slot->anim.romDefNo != 0x414) {
+        u8 c;
+        if (slot == NULL || slot->anim.romDefNo != 0x414 || ((af = slot->anim.resetHitboxFlags) & 4) == 0 ||
+            (af & 0x18) != 0) {
             return 0;
         }
-        af = slot->anim.resetHitboxFlags;
-        if ((af & 4) == 0 || (af & 0x18) != 0) {
-            return 0;
-        }
-        if (p2->baddie.targetObj != NULL || inner->curAnimId == 0x48 || inner->curAnimId == 0x47 ||
-            inner->curAnimId == 0x44 || inner->heldObj != NULL || inner->flags3F0.b20 || inner->flags3F0.b04 ||
-            inner->flags3F0.b08 || inner->flags3F4.b40 == 0 || inner->playerStatus->magic < 0x14 ||
+        if (p2->baddie.targetObj != NULL || (c = inner->curAnimId) == 0x48 || c == 0x47 || c == 0x44 ||
+            inner->heldObj != NULL || inner->flags3F0.b20 || inner->flags3F0.b04 || inner->flags3F0.b08 ||
+            inner->flags3F4.b40 == 0 || (inner->playerStatus)->magic < 0x14 ||
             !mainGetBit(GAMEBIT_STAFF_ABILITY_OPEN_PORTAL)) {
             return 0;
         }
@@ -10670,66 +10612,63 @@ int playerCanCastQuakeSpell(GameObject* obj, PlayerState* p2) {
     } else {
         threshold = 0xa;
     }
-
     if (mainGetBit(GAMEBIT_STAFF_ABILITY_GROUND_QUAKE) == 0 ||
         ((PlayerState*)obj->extra)->playerStatus->magic < threshold || inner->curAnimId == 0x44 ||
         inner->heldObj != NULL || inner->flags3F0.b20 || inner->flags3F0.b04 || inner->flags3F0.b08 ||
         inner->flags3F4.b40 == 0) {
         return 0;
     }
-
-    if (p2->baddie.controlMode == 1 || p2->baddie.controlMode == 2 || p2->baddie.controlMode == 0x25 ||
-        p2->baddie.controlMode == 0x24) {
-        return 1;
+    {
+        s16 v;
+        if ((v = p2->baddie.controlMode) == 1 || v == 2 || v == 0x25 || v == 0x24) {
+            return 1;
+        }
     }
-
     return 0;
 }
 
 int playerCanCastBlasterSpell(GameObject* obj, PlayerState* p2, int p3) {
     PlayerState* inner = obj->extra;
-    if (inner->curAnimId == 0x48 || inner->curAnimId == 0x47 || inner->curAnimId == 0x44 || inner->heldObj != NULL ||
-        inner->flags3F0.b20 || inner->flags3F0.b04 || inner->flags3F0.b08 || inner->flags3F4.b40 == 0) {
+    u8 c;
+    int v;
+    if ((c = inner->curAnimId) == 0x48 || c == 0x47 || c == 0x44 || inner->heldObj != NULL || inner->flags3F0.b20 ||
+        inner->flags3F0.b04 || inner->flags3F0.b08 || inner->flags3F4.b40 == 0) {
         return 0;
     }
-
     if (p3 == GAMEBIT_STAFF_ABILITY_FIRE_BLASTER) {
-        if (inner->playerStatus->magic < 2) {
+        if ((inner->playerStatus)->magic < 2) {
             return 0;
         }
     } else {
-        if (inner->playerStatus->magic < 1) {
+        if ((inner->playerStatus)->magic < 1) {
             return 0;
         }
     }
-
-    if (p2->baddie.controlMode == 1 || p2->baddie.controlMode == 2 || p2->baddie.controlMode == 0x2a ||
-        p2->baddie.controlMode == 0x2c || p2->baddie.controlMode == 0x2e || p2->baddie.controlMode == 0x2f ||
-        p2->baddie.controlMode == 0x2d) {
+    if ((v = p2->baddie.controlMode) == 1 || v == 2 || v == 0x2a || v == 0x2c || (u16)(v - 0x2e) <= 1 || v == 0x2d) {
         return 1;
     }
-
     return 0;
 }
 
 int playerIsBlasterSpellAvailable(GameObject* obj, PlayerState* p2, int p3) {
     PlayerState* inner = obj->extra;
-    if (inner->curAnimId == 0x48 || inner->curAnimId == 0x47 || inner->curAnimId == 0x44 || inner->heldObj != NULL ||
-        inner->flags3F0.b20 || inner->flags3F0.b04 || inner->flags3F0.b08 || inner->flags3F4.b40 == 0) {
+    u8 c;
+    int v;
+    if ((c = inner->curAnimId) == 0x48 || c == 0x47 || c == 0x44 || inner->heldObj != NULL || inner->flags3F0.b20 ||
+        inner->flags3F0.b04 || inner->flags3F0.b08 || inner->flags3F4.b40 == 0) {
         return 0;
     }
     if (p3 == GAMEBIT_STAFF_ABILITY_FIRE_BLASTER) {
-        if (inner->playerStatus->magic < 2) {
+        if ((inner->playerStatus)->magic < 2) {
             return 0;
         }
     } else {
-        if (inner->playerStatus->magic < 1) {
+        if ((inner->playerStatus)->magic < 1) {
             return 0;
         }
     }
-    if (p2->baddie.controlMode == 1 || p2->baddie.controlMode == 2 ||
-        (p2->baddie.controlMode >= 0x24 && p2->baddie.controlMode <= 0x25) ||
-        (p2->baddie.controlMode >= 0x2a && p2->baddie.controlMode <= 0x2f)) {
+    if ((v = p2->baddie.controlMode) == 1 || v == 2 || (u16)(v - 0x24) <= 1 || (u16)(v - 0x2a) <= 2 ||
+        (u16)(v - 0x2e) <= 1 || v == 0x2d) {
         return 1;
     }
     return 0;
@@ -10743,6 +10682,7 @@ void playerSyncTransformToFocusObject(GameObject* p1, PlayerState* p2, GameObjec
     int d, e, flag;
     s16 angle;
     int clamped;
+    PlayerState* inner;
     if (p8 != 0) {
         vec = objFindJointPoseVector(p1, 0);
         if (vec != NULL) {
@@ -10771,19 +10711,19 @@ void playerSyncTransformToFocusObject(GameObject* p1, PlayerState* p2, GameObjec
     p1->anim.localPosX = a;
     p1->anim.localPosY = b;
     p1->anim.localPosZ = c;
-    PlayerState* inner = p1->extra;
+    inner = p1->extra;
     if (inner->baddie.controlMode != 0x18 && (p1->objectFlags & OBJECT_OBJFLAG_PARENT_SLACK) == 0) {
         flag = 1;
         VEHICLE_INTERFACE(p3)->getLookTargetYaw(p3, 2, &d);
         angle = (s16)(p2->targetYaw - (u16)d);
         if (angle > 0x8000) {
-            angle -= 0xFFFF;
+            angle = angle - 0xFFFF;
         }
         if (angle < -0x8000) {
             angle += 0xFFFF;
         }
         VEHICLE_INTERFACE(p3)->getLookTargetYaw(p3, 3, &e);
-        clamped = angle<(s16)-e ? (s16)-e : angle>(s16) e ? (s16)e : angle;
+        clamped = (angle < (s16)-e) ? (s16)-e : ((angle > (s16)e) ? (s16)e : angle);
         p2->targetYaw = (s16)d + clamped;
         VEHICLE_INTERFACE(p3)->getLookTargetYaw(p3, 4, &flag);
         if (flag != 0) {
@@ -10795,8 +10735,9 @@ void playerSyncTransformToFocusObject(GameObject* p1, PlayerState* p2, GameObjec
         p1->anim.rotZ = p3->anim.rotZ;
         p2->targetYaw = p3->anim.rotX;
     }
-    p2->yaw = p2->targetYaw;
-    p1->anim.rotX = p2->targetYaw;
+    v = p2->targetYaw;
+    p2->yaw = v;
+    p1->anim.rotX = v;
     p1->anim.worldPosX = p1->anim.localPosX;
     p1->anim.worldPosY = p1->anim.localPosY;
     p1->anim.worldPosZ = p1->anim.localPosZ;
@@ -10820,7 +10761,7 @@ void playerFireCloudRunnerProjectile(GameObject* obj, PlayerState* state, f32 ai
 
     inner = obj->extra;
     slot = Camera_GetCurrent();
-    if (Obj_IsLoadingLocked()) {
+    if ((u8)Obj_CanSetupObject() != 0) {
         setup = Obj_AllocObjectSetup(0x24, 0x14b);
         setup->color[0] = 2;
         setup->color[1] = 1;
@@ -10857,12 +10798,9 @@ void playerFireCloudRunnerProjectile(GameObject* obj, PlayerState* state, f32 ai
             o->anim.velocityY = v[1] * scale;
             o->anim.velocityZ = v[2] * scale;
             mix = 2.0f;
-            o->anim.worldPosX = mix * o->anim.velocityX + slot->x;
-            o->anim.localPosX = o->anim.worldPosX;
-            o->anim.worldPosY = mix * o->anim.velocityY + slot->y;
-            o->anim.localPosY = o->anim.worldPosY;
-            o->anim.worldPosZ = mix * o->anim.velocityZ + slot->z;
-            o->anim.localPosZ = o->anim.worldPosZ;
+            o->anim.localPosX = o->anim.worldPosX = mix * o->anim.velocityX + slot->x;
+            o->anim.localPosY = o->anim.worldPosY = mix * o->anim.velocityY + slot->y;
+            o->anim.localPosZ = o->anim.worldPosZ = mix * o->anim.velocityZ + slot->z;
             o->anim.rotY = slot->pitch / 2;
             o->anim.rotX = -slot->yaw;
             o->userData1 = 0x64;
@@ -10882,7 +10820,7 @@ void playerSpawnRapidFireLaser(GameObject* unusedObj, PlayerState* unusedState, 
 
     linkEffect = PLAYER_LINK_EFFECT_ENABLED;
     Camera_GetCurrent();
-    if (Obj_IsLoadingLocked() != 0) {
+    if ((u8)Obj_CanSetupObject() != 0) {
         Sfx_PlayFromObject(0, SFXTRIG_staff_rocket_hitdirt);
         setup = Obj_AllocObjectSetup(0x24, ARW_SEQID_RAPIDFIRE_LASER);
         setup->color[0] = 2;
@@ -10919,110 +10857,109 @@ void playerSpawnRapidFireLaser(GameObject* unusedObj, PlayerState* unusedState, 
 void staffShootFireball(GameObject* obj, PlayerState* state, f32 unused) {
     intptr_t spawned = 0;
     PlayerState* inner = obj->extra;
-    Camera* slot = Camera_GetCurrent();
+    GameObject* fb;
+    Camera* slot;
     PlayerEffectPlacement* setup;
     f32 vec[3];
     MatrixTransform v;
     f32 mtx[16];
 
-    if (!Obj_IsLoadingLocked()) {
-        return;
-    }
-
-    Sfx_PlayFromObject(obj, SFXTRIG_wp_hitpos_6_20a);
-    setup = (PlayerEffectPlacement*)Obj_AllocObjectSetup(sizeof(PlayerEffectPlacement), 0x14b);
-    setup->base.color[0] = 2;
-    setup->base.color[1] = 1;
-    setup->base.color[2] = 0xff;
-    setup->base.color[3] = 0xff;
-    if (state->baddie.targetObj != NULL) {
-        ObjPath_GetPointWorldPosition(gPlayerPathObject, 0, &setup->base.posX, &setup->base.posY, &setup->base.posZ, 0);
-    } else {
-        setup->base.posX = slot->x;
-        setup->base.posY = slot->y;
-        setup->base.posZ = slot->z;
-    }
-    setup->mode = (s8)STAFF_INTERFACE(gPlayerPathObject)->getHitReactValue(gPlayerPathObject);
-    if (state->baddie.targetObj == NULL) {
-        setup->flag = 1;
-    }
-    GameObject* fb = objSetupObject(&setup->base, 5, -1, -1, NULL);
-    if (fb == NULL) {
-        return;
-    }
-    fb->anim.flags |= OBJANIM_FLAG_OWNS_PLACEMENT_DATA;
-    if (state->baddie.targetObj != NULL) {
-        GameObject* ppo = gPlayerPathObject;
-        GameObject* target = state->baddie.targetObj;
-        spawned = (intptr_t)target;
-        ObjHitVolumeRuntimeTransform* pt = &target->anim.hitVolumeTransforms[target->hitVolumeIndex];
-        f32 dx = pt->jointX - ppo->anim.localPosX;
-        f32 dy = pt->jointY - ppo->anim.localPosY;
-        f32 dz = pt->jointZ - ppo->anim.localPosZ;
-        v.x = 0.0f;
-        v.y = 0.0f;
-        v.z = 0.0f;
-        v.scale = 1.0f;
-        v.rotX = inner->targetYaw;
-        v.rotY = (s16)getAngle(dy, sqrtf(dx * dx + dz * dz));
-        v.rotZ = 0;
-        if (obj->anim.parent != NULL) {
-            v.rotX += ((ObjAnimComponent*)obj->anim.parent)->rotX;
+    slot = Camera_GetCurrent();
+    if ((u8)Obj_CanSetupObject() != 0) {
+        Sfx_PlayFromObject(obj, SFXTRIG_wp_hitpos_6_20a);
+        setup = (PlayerEffectPlacement*)Obj_AllocObjectSetup(sizeof(PlayerEffectPlacement), 0x14b);
+        setup->base.color[0] = 2;
+        setup->base.color[1] = 1;
+        setup->base.color[2] = 0xff;
+        setup->base.color[3] = 0xff;
+        if (state->baddie.targetObj != NULL) {
+            ObjPath_GetPointWorldPosition(gPlayerPathObject, 0, &setup->base.posX, &setup->base.posY,
+                                          &setup->base.posZ, 0);
+        } else {
+            setup->base.posX = slot->x;
+            setup->base.posY = slot->y;
+            setup->base.posZ = slot->z;
         }
-        setMatrixFromObjectPos(mtx, &v);
-        Matrix_TransformPoint(mtx, 0.0f, 0.0f, -10.0f, &fb->anim.velocityX, &fb->anim.velocityY, &fb->anim.velocityZ);
-        fb->anim.worldPosX = fb->anim.localPosX;
-        fb->anim.worldPosY = fb->anim.localPosY;
-        fb->anim.worldPosZ = fb->anim.localPosZ;
-        fb->anim.rotX = inner->targetYaw;
-        fb->anim.rotY = slot->pitch / 2;
-    } else {
-        int res = getScreenResolution();
-        int half = res >> 17;
-        f32 fov;
-        f32 cot;
-        f32 fx;
-        f32 mag;
-        fb->anim.rotX = slot->yaw;
-        fov = Camera_GetFovY();
-        fov *= 91.022f;
-        fov = 3.1415927f * fov / 32768.0f;
-        {
-            f32 sn = mathSinf(fov);
-            cot = 100.0f * (sn / mathCosf(fov));
+        setup->mode = (s8)STAFF_INTERFACE(gPlayerPathObject)->getHitReactValue((GameObject*)gPlayerPathObject);
+        if (state->baddie.targetObj == NULL) {
+            setup->flag = 1;
         }
-        fx = cot *
-             -((inner->aimScreenX - (f32)((res & 0xffff) >> 1)) / (f32)((res & 0xffff) >> 1) * Camera_GetAspectRatio());
-        cot = cot * ((inner->aimScreenY - (f32)half) / (f32)half);
-        mag = sqrtf(10000.0f + (fx * fx + cot * cot));
-        vec[0] = fx / mag;
-        vec[1] = cot / mag;
-        vec[2] = 100.0f / mag;
-        Matrix_TransformVector(Camera_GetWorldMatrix(), vec, vec);
-        fb->anim.velocityX = -10.0f * vec[0];
-        fb->anim.velocityY = -10.0f * vec[1];
-        fb->anim.velocityZ = -10.0f * vec[2];
-        fb->anim.worldPosX = 2.0f * fb->anim.velocityX + slot->x;
-        fb->anim.localPosX = fb->anim.worldPosX;
-        fb->anim.worldPosY = 2.0f * fb->anim.velocityY + slot->y;
-        fb->anim.localPosY = fb->anim.worldPosY;
-        fb->anim.worldPosZ = 2.0f * fb->anim.velocityZ + slot->z;
-        fb->anim.localPosZ = fb->anim.worldPosZ;
-        fb->anim.rotY = slot->pitch / 2;
-        fb->anim.rotX = -slot->yaw;
+        fb = objSetupObject(&setup->base, 5, -1, -1, NULL);
+        if (fb == NULL) {
+            return;
+        }
+        fb->anim.flags |= OBJANIM_FLAG_OWNS_PLACEMENT_DATA;
+        if (state->baddie.targetObj != NULL) {
+            ObjHitVolumeRuntimeTransform* pt;
+            GameObject* target;
+            GameObject* ppo;
+            f32 dx;
+            f32 dz;
+            f32 dy;
+            target = *(GameObject**)&state->baddie.targetObj;
+            spawned = (intptr_t)target;
+            pt = &target->anim.hitVolumeTransforms[target->hitVolumeIndex];
+            dx = pt->jointX - (ppo = (GameObject*)gPlayerPathObject)->anim.localPosX;
+            dy = pt->jointY - ppo->anim.localPosY;
+            dz = pt->jointZ - ppo->anim.localPosZ;
+            v.x = 0.0f;
+            v.y = 0.0f;
+            v.z = 0.0f;
+            v.scale = 1.0f;
+            v.rotX = inner->targetYaw;
+            v.rotY = (s16)getAngle(dy, sqrtf(dx * dx + dz * dz));
+            v.rotZ = 0;
+            if (obj->anim.parent != NULL) {
+                v.rotX = v.rotX + ((GameObject*)obj->anim.parent)->anim.rotX;
+            }
+            setMatrixFromObjectPos(mtx, &v);
+            Matrix_TransformPoint(mtx, 0.0f, 0.0f, -10.0f, &fb->anim.velocityX, &fb->anim.velocityY,
+                                  &fb->anim.velocityZ);
+            fb->anim.worldPosX = fb->anim.localPosX;
+            fb->anim.worldPosY = fb->anim.localPosY;
+            fb->anim.worldPosZ = fb->anim.localPosZ;
+            fb->anim.rotX = inner->targetYaw;
+            fb->anim.rotY = slot->pitch / 2;
+        } else {
+            int res = getScreenResolution();
+            int half = res >> 17;
+            f32 fov;
+            f32 cot;
+            f32 fx;
+            f32 mag;
+            fb->anim.rotX = slot->yaw;
+            fov = Camera_GetFovY();
+            fov *= 91.022f;
+            fov = 3.1415927f * fov / 32768.0f;
+            {
+                f32 sn = mathSinf(fov);
+                cot = 100.0f * (sn / mathCosf(fov));
+            }
+            fx = cot * -((inner->aimScreenX - (f32)(int)((res & 0xffff) >> 1)) / (f32)(int)((res & 0xffff) >> 1) *
+                         Camera_GetAspectRatio());
+            cot = cot * ((inner->aimScreenY - (f32)half) / (f32)half);
+            mag = sqrtf(10000.0f + (fx * fx + cot * cot));
+            vec[0] = fx / mag;
+            vec[1] = cot / mag;
+            vec[2] = 100.0f / mag;
+            Matrix_TransformVector(Camera_GetWorldMatrix(), vec, vec);
+            fb->anim.velocityX = -10.0f * vec[0];
+            fb->anim.velocityY = -10.0f * vec[1];
+            fb->anim.velocityZ = -10.0f * vec[2];
+            fb->anim.localPosX = fb->anim.worldPosX = 2.0f * fb->anim.velocityX + slot->x;
+            fb->anim.localPosY = fb->anim.worldPosY = 2.0f * fb->anim.velocityY + slot->y;
+            fb->anim.localPosZ = fb->anim.worldPosZ = 2.0f * fb->anim.velocityZ + slot->z;
+            fb->anim.rotY = slot->pitch / 2;
+            fb->anim.rotX = -slot->yaw;
+        }
+        fb->userData1 = 0x5f;
+        fb->userData2 = spawned;
     }
-    fb->userData1 = 0x5f;
-    fb->userData2 = spawned;
 }
 
 void objDoTeleportAnim(GameObject* obj) {
     PlayerState* inner = obj->extra;
-    struct {
-        u8 pad[0xc];
-        f32 x;
-        f32 y;
-        f32 z;
-    } buf;
+    PartFxSpawnParams buf;
     f32 base = 40.0f;
     int i;
 
@@ -11039,10 +10976,10 @@ void objDoTeleportAnim(GameObject* obj) {
     buf.y += obj->anim.localPosY;
     {
         for (i = 0; i < 10; i++) {
-            buf.x = obj->anim.localPosX + (f32)randomGetRange(-0x64, 0x64) / 10.0f;
-            buf.z = obj->anim.localPosZ + (f32)randomGetRange(-0x64, 0x64) / 10.0f;
-            (*gPartfxInterface)->spawnObject((void*)obj, randomGetRange(0, 2) + 0x3f4, &buf, 1, -1, NULL);
-            (*gPartfxInterface)->spawnObject((void*)obj, randomGetRange(0, 2) + 0x3f7, &buf, 1, -1, NULL);
+            buf.x = obj->anim.localPosX + randomGetRange(-0x64, 0x64) / 10.0f;
+            buf.z = obj->anim.localPosZ + randomGetRange(-0x64, 0x64) / 10.0f;
+            (*gPartfxInterface)->spawnEffect(obj, randomGetRange(0, 2) + 0x3f4, &buf, 1, -1, NULL);
+            (*gPartfxInterface)->spawnEffect(obj, randomGetRange(0, 2) + 0x3f7, &buf, 1, -1, NULL);
         }
     }
 }
@@ -11093,7 +11030,7 @@ void playerCacheMoveRootHeights(GameObject* obj) {
     GameObject* object;
     PlayerState* player;
     s16* moveTable;
-    s16 moveIndex;
+    s16 cacheIndex;
     s16 moveTableIndex;
     s16 jointRotation[3];
     f32 jointPosition[3];
@@ -11107,20 +11044,22 @@ void playerCacheMoveRootHeights(GameObject* obj) {
     ObjModel_SampleJointTransform(model, 0, 0, 0.0f, object->anim.rootMotionScale, jointPosition, jointRotation);
     gPlayerMoveRootHeights[0] = jointPosition[1];
 
+    cacheIndex = 1;
     ObjAnim_SetCurrentMove(obj, lbl_80332F2C[0], 0.0f, 0);
     ObjModel_SampleJointTransform(model, 0, 0, 0.0f, object->anim.rootMotionScale, jointPosition, jointRotation);
-    gPlayerMoveRootHeights[1] = jointPosition[1];
+    gPlayerMoveRootHeights[cacheIndex] = jointPosition[1];
 
-    moveIndex = 12;
+    /* Skip cache slots 2 through 11. */
+    cacheIndex += 11;
     moveTableIndex = 17;
-    while (moveIndex <= 15) {
+    while (cacheIndex <= 15) {
         ObjAnim_SetCurrentMove(obj, lbl_80332F48[moveTableIndex], 0.0f, 0);
         ObjModel_SampleJointTransform(model, 0, 0, 0.0f, object->anim.rootMotionScale, jointPosition, jointRotation);
-        gPlayerMoveRootHeights[moveIndex] = jointPosition[1];
+        gPlayerMoveRootHeights[cacheIndex] = jointPosition[1];
         moveTableIndex++;
-        moveIndex++;
+        cacheIndex++;
     }
-    ObjAnim_WriteStateWord(&object->anim, OBJANIM_STATE_INDEX_CURRENT, OBJANIM_STATE_WORD_EVENT_COUNTDOWN, 0);
+    ObjAnim_WriteStateWord(object, OBJANIM_STATE_INDEX_CURRENT, OBJANIM_STATE_WORD_EVENT_COUNTDOWN, 0);
 }
 
 void playerDrawTeleportAnim(GameObject* obj) {
@@ -11210,17 +11149,17 @@ void playerRenderPostEffects(GameObject* obj, PlayerState* inner, int a, int b, 
         gPlayerPartFxParams.posY = obj->anim.localPosY;
         gPlayerPartFxParams.posZ = obj->anim.localPosZ;
         if ((v & 0x40000u) != 0) {
-            (*gPartfxInterface)->spawnObject((void*)obj, 0x427, &gPlayerPartFxParams, 0x200001, -1, NULL);
-            (*gPartfxInterface)->spawnObject((void*)obj, 0x427, &gPlayerPartFxParams, 0x200001, -1, NULL);
-            (*gPartfxInterface)->spawnObject((void*)obj, 0x427, &gPlayerPartFxParams, 0x200001, -1, NULL);
+            (*gPartfxInterface)->spawnEffect(obj, 0x427, &gPlayerPartFxParams, 0x200001, -1, NULL);
+            (*gPartfxInterface)->spawnEffect(obj, 0x427, &gPlayerPartFxParams, 0x200001, -1, NULL);
+            (*gPartfxInterface)->spawnEffect(obj, 0x427, &gPlayerPartFxParams, 0x200001, -1, NULL);
         }
         if ((inner->flags360 & 0x20000u) != 0) {
             (*gWaterfxInterface)
-                ->spawnSplashBurst((void*)obj, obj->anim.localPosX, (obj->anim.localPosY + inner->waterDepth) - 5.0f,
+                ->spawnSplashBurst(obj, obj->anim.localPosX, (obj->anim.localPosY + inner->waterDepth) - 5.0f,
                                    obj->anim.localPosZ, 7.0f);
             (*gWaterfxInterface)
-                ->spawnRipple(obj->anim.localPosX, obj->anim.localPosY + inner->waterDepth, obj->anim.localPosZ, 0,
-                              4.0f, 2);
+                ->spawnCircularRipple(obj->anim.localPosX, obj->anim.localPosY + inner->waterDepth, obj->anim.localPosZ,
+                                      0, 4.0f, 2);
             inner->flags360 &= ~PLAYER_FLAG_WATER_SPLASH_PENDING;
         }
     }
@@ -11290,12 +11229,12 @@ void playerCastSpell(GameObject* a, PlayerState* b, int c) {
         break;
     case GAMEBIT_STAFF_ABILITY_STAFF_BOOSTER:
         gPlayerInteractTarget = b->cameraTargetObject;
-        (*gPlayerInterface)->setState((void*)a, (void*)b, 0x32);
+        (*gPlayerInterface)->setState(a, &b->baddie, 0x32);
         b->baddie.stateExitFn = (BaddieStateExitFn)playerStagedResetAnimStateAndSyncPosition;
         break;
     case GAMEBIT_STAFF_ABILITY_GROUND_QUAKE:
     case GAMEBIT_STAFF_ABILITY_SUPER_QUAKE:
-        (*gPlayerInterface)->setState((void*)a, (void*)b, 0x36);
+        (*gPlayerInterface)->setState(a, &b->baddie, 0x36);
         b->baddie.stateExitFn = (BaddieStateExitFn)playerStagedResetAnimState;
         break;
     case GAMEBIT_STAFF_ABILITY_SHARPCLAW_DISGUISE:
@@ -11343,12 +11282,12 @@ void playerCastSpell(GameObject* a, PlayerState* b, int c) {
 
 void playerRefreshCollisionState(GameObject* obj, PlayerState* p2, int flags) {
     u8 f = (u8)flags;
-    CurvesCollisionState* q = &p2->baddie.curvesCollision;
+    ObjCollisionState* q = &p2->baddie.objectCollision;
     if (f & 1) {
-        curves_updateLocalPointTransforms(obj, q);
+        ObjCollision_UpdateLocalPointTransforms(obj, q);
     }
     if (f & 2) {
-        curves_preparePointCollisionFrame(obj, q);
+        ObjCollision_PreparePointCollisionFrame(obj, q);
         q->points[2][0] = obj->anim.worldPosX;
         q->points[2][1] = 35.0f + obj->anim.worldPosY;
         q->points[2][2] = obj->anim.worldPosZ;
@@ -11377,11 +11316,11 @@ void playerCalcWaterCurrent(f32* outX, f32* outZ, f32 p3, GameObject* player) {
 
     sumC = 0.0f;
     sumS = 0.0f;
-    objs = (GameObject**)objGetAllOfType(0x14, &n);
+    objs = (GameObject**)objGetAllOfType(CC_RIVER_FLOW_OBJECT_GROUP, &n);
     any = 0;
     for (i = 0; i < n; i++) {
         o = objs[i];
-        if (((FoliageCurrentSetup*)o->anim.placementData)->currentFlags & 2) {
+        if (((CCRiverFlowPlacement*)o->anim.placementData)->currentFlags & CC_RIVER_FLOW_FLAG_PLAYER_AND_WATERFLOWWE) {
             f32 dy;
             any = 1;
             dy = o->anim.localPosY - object->anim.localPosY;
@@ -11389,26 +11328,26 @@ void playerCalcWaterCurrent(f32* outX, f32* outZ, f32 p3, GameObject* player) {
                 f32 dx = o->anim.localPosX - object->anim.localPosX;
                 f32 dz = o->anim.localPosZ - object->anim.localPosZ;
                 f32 dist = sqrtf(dx * dx + dz * dz);
-                f32 thresh = 1.5f * (f32)(u32)((FoliageCurrentSetup*)o->anim.placementData)->currentRadius;
+                f32 thresh = 1.5f * (f32)(u32)((CCRiverFlowPlacement*)o->anim.placementData)->currentRadius;
                 if (dist < thresh) {
                     ratio = 0.0f;
                     if (thresh > 0.0f) {
                         ratio = (thresh - dist) / thresh;
                     }
-                    ratio = ratio * (10.0f * o->anim.rootMotionScale);
+                    ratio *= (10.0f * o->anim.rootMotionScale);
                     sumS = ratio * mathSinf(3.1415927f * (f32)(int)o->anim.rotX / 32768.0f) + sumS;
                     sumC = ratio * mathCosf(3.1415927f * (f32)(int)o->anim.rotX / 32768.0f) + sumC;
                 }
             }
         }
     }
-    objs = (GameObject**)objGetAllOfType(0x50, &n);
+    objs = (GameObject**)objGetAllOfType(BADDIE_WHIRLPOOL_OBJECT_GROUP, &n);
     for (i = 0; i < n; i++) {
         f32 strength;
         s16 currentAngle;
         f32 dy;
         o = objs[i];
-        strength = (f32)(u32)((ObjectCurrentSourceSetup*)o->anim.placementData)->strengthTenths / 10.0f;
+        strength = (f32)(u32)((EnemyPlacement*)o->anim.placementData)->whirlpoolStrengthTenths / 10.0f;
         any = 1;
         dy = o->anim.localPosY - object->anim.localPosY;
         if (dy <= 200.0f && dy >= -200.0f) {
@@ -11418,13 +11357,13 @@ void playerCalcWaterCurrent(f32* outX, f32* outZ, f32 p3, GameObject* player) {
             f32 thresh;
             currentAngle = (s16)(getAngle(dx, dz) + 0x84d0);
             dist = sqrtf(dx * dx + dz * dz);
-            thresh = (f32)(int)(((ObjectCurrentSourceSetup*)o->anim.placementData)->radiusCells << 3);
+            thresh = (f32)(int)(((EnemyPlacement*)o->anim.placementData)->whirlpoolRadius << 3);
             if (dist < thresh) {
                 ratio = 0.0f;
                 if (thresh > 0.0f) {
                     ratio = (thresh - dist) / thresh;
                 }
-                ratio = ratio * strength;
+                ratio *= strength;
                 sumS = ratio * mathSinf(3.1415927f * (f32)(int)currentAngle / 32768.0f) + sumS;
                 sumC = ratio * mathCosf(3.1415927f * (f32)(int)currentAngle / 32768.0f) + sumC;
             }
@@ -11441,14 +11380,14 @@ void playerCalcWaterCurrent(f32* outX, f32* outZ, f32 p3, GameObject* player) {
         {
             f32 k;
             k = 0.99f;
-            inner->avoidVelX = inner->avoidVelX * k;
-            inner->avoidVelZ = inner->avoidVelZ * k;
+            inner->avoidVelX *= k;
+            inner->avoidVelZ *= k;
         }
         mag = sqrtf(inner->avoidVelX * inner->avoidVelX + inner->avoidVelZ * inner->avoidVelZ);
         if (mag > 0.85f) {
             f32 s = 0.85f / mag;
-            inner->avoidVelX = inner->avoidVelX * s;
-            inner->avoidVelZ = inner->avoidVelZ * s;
+            inner->avoidVelX *= s;
+            inner->avoidVelZ *= s;
         }
         *outX = inner->avoidVelX * timeDelta;
         *outZ = inner->avoidVelZ * timeDelta;
@@ -11484,7 +11423,7 @@ void playerUpdateLookAndLean(GameObject* obj, BaddieState* baddie, PlayerState* 
         d = d - 0xffff;
     }
     if (d < -0x8000) {
-        d = d + 0xffff;
+        d += 0xffff;
     }
     player->headPitch = (f32)(int)player->headPitch + interpolate((f32)d, 0.15f, timeDelta);
     near = playerFindNearestLookTarget(obj);
@@ -11526,7 +11465,8 @@ void playerUpdateLookAndLean(GameObject* obj, BaddieState* baddie, PlayerState* 
         }
         g *= 0.15f;
         g = CLAMP_EXPR(g, -0x16c, 0x16c);
-        player->bodyLeanAngle = (f32)g * timeDelta + player->bodyLeanAngle;
+        player->bodyLeanAngle =
+            (f32)g * timeDelta + (f32)(int)*(s16*)((char*)player + offsetof(PlayerState, bodyLeanAngle));
         player->bodyLeanHalf = player->bodyLeanAngle / 2;
     }
     {
@@ -11567,10 +11507,10 @@ void playerUpdateCameraTargetLookAngles(GameObject* obj, PlayerState* state, Pla
             int d = getAngle(-dy, sqrtf(dx * dx + dz * dz)) & 0xffff;
             d -= (u16)inner->headYaw;
             if (d > 0x8000) {
-                d = d - 0xffff;
+                d -= 0xffff;
             }
             if (d < -0x8000) {
-                d = d + 0xffff;
+                d += 0xffff;
             }
             d *= 0.15f;
             inner->headYaw += d * timeDelta;
@@ -11582,7 +11522,7 @@ void playerUpdateCameraTargetLookAngles(GameObject* obj, PlayerState* state, Pla
                 d = d - 0xffff;
             }
             if (d < -0x8000) {
-                d = d + 0xffff;
+                d += 0xffff;
             }
 
             d = (d < -0x1c70) ? -0x1c70 : ((d > 0x1c70) ? 0x1c70 : d);
@@ -11592,7 +11532,7 @@ void playerUpdateCameraTargetLookAngles(GameObject* obj, PlayerState* state, Pla
                 d = d - 0xffff;
             }
             if (d < -0x8000) {
-                d = d + 0xffff;
+                d += 0xffff;
             }
 
             d *= 0.15f;
@@ -11623,10 +11563,10 @@ void playerUpdateLookAtTarget(GameObject* p1, PlayerState* p2, PlayerState* p3) 
                  0xffff;
         angle1 -= (u16)p3->targetYaw;
         if (angle1 > 0x8000) {
-            angle1 = angle1 - 0xFFFF;
+            angle1 -= 0xFFFF;
         }
         if (angle1 < -0x8000) {
-            angle1 = angle1 + 0xFFFF;
+            angle1 += 0xFFFF;
         }
         ratio = 1.0f - (p2->baddie.animSpeedC - 0.4f) / (p3->maxSpeed - 0.4f);
         f5 = 40.0f;
@@ -11652,10 +11592,10 @@ void playerUpdateLookAtTarget(GameObject* p1, PlayerState* p2, PlayerState* p3) 
     angle1 = (angle1 < -0x3ffc) ? -0x3ffc : ((angle1 > 0x3ffc) ? 0x3ffc : angle1);
     angle1 -= (u16)p3->bodyLeanAngle;
     if (angle1 > 0x8000) {
-        angle1 = angle1 - 0xFFFF;
+        angle1 -= 0xFFFF;
     }
     if (angle1 < -0x8000) {
-        angle1 = angle1 + 0xFFFF;
+        angle1 += 0xFFFF;
     }
     angle1 *= 0.15f;
     angle1 = (angle1 < -0x16c) ? -0x16c : ((angle1 > 0x16c) ? 0x16c : angle1);
@@ -11667,7 +11607,7 @@ void playerUpdateLookAtTarget(GameObject* p1, PlayerState* p2, PlayerState* p3) 
         angle2 = angle2 - 0xFFFF;
     }
     if (angle2 < -0x8000) {
-        angle2 = angle2 + 0xFFFF;
+        angle2 += 0xFFFF;
     }
     if (p3->flags3F1.b20) {
         angle2 = 0;
@@ -11685,13 +11625,13 @@ void playerUpdateLookAtTarget(GameObject* p1, PlayerState* p2, PlayerState* p3) 
         angle2 = angle2 - 0xFFFF;
     }
     if (angle2 < -0x8000) {
-        angle2 = angle2 + 0xFFFF;
+        angle2 += 0xFFFF;
     }
     p3->headPitch = (f32)p3->headPitch + interpolate((f32)angle2, 0.15f, timeDelta);
     p3->headYaw = (f32)p3->headYaw * powfBitEstimate(0.85f, timeDelta);
 }
 
-int playerCheckCommonTransitions(GameObject* obj, PlayerState* state, PlayerState* inner, f32 fv) {
+int playerCheckCommonTransitions(GameObject* obj, struct PlayerState* state, struct PlayerState* inner, f32 fv) {
     int r;
     int ok;
     CameraModeForceBehindInitParams camp = sPlayerCamRange;
@@ -11762,7 +11702,7 @@ int playerCheckCommonTransitions(GameObject* obj, PlayerState* state, PlayerStat
             inner->flags3F1.b10 = 0;
         }
     }
-    gPlayerFrameCounter = gPlayerFrameCounter + 1;
+    gPlayerFrameCounter += 1;
     if (!inner->flags3F0.b20 && inner->waterDepth > 25.0f && state->baddie.unk1B0 < 120.0f) {
         playerEnterDeepWater(obj, inner, state);
         return 0;
@@ -11788,11 +11728,11 @@ int playerCheckCommonTransitions(GameObject* obj, PlayerState* state, PlayerStat
                 inner->flags3F4.b10 = 0;
                 inner->isHoldingObject = 0;
                 if (inner->heldObj != NULL) {
-                    s16 t = (inner->heldObj)->anim.romDefNo;
+                    s16 t = ((GameObject*)inner->heldObj)->anim.romDefNo;
                     if (t == SMALLBASKET_SEQUENCE_VARIANT_A || t == SMALLBASKET_SEQUENCE_DISGUISE_GATED) {
-                        SmallBasket_throw(inner->heldObj);
+                        SmallBasket_throw((GameObject*)(inner->heldObj));
                     } else {
-                        Carryable_putDownAndSavePos(inner->heldObj);
+                        Carryable_putDownAndSavePos((GameObject*)inner->heldObj);
                     }
                     inner->heldObj->anim.flags = inner->heldObj->anim.flags & ~0x4000;
                     inner->heldObj->userData2 = 0;
@@ -11842,18 +11782,11 @@ int playerCheckCommonTransitions(GameObject* obj, PlayerState* state, PlayerStat
         {
             int btn = padGetTriggers(0);
             if ((btn & 0x20) != 0) {
-                if (inner->flags3F4.b40 && !inner->flags3F0.b20 && !inner->flags3F0.b08 && !inner->flags3F0.b04 &&
-                    inner->curAnimId != 0x44 && inner->heldObj == NULL && inner->baddie.targetObj == NULL &&
-                    !inner->flags3F6.b40 && inner->baddie.controlMode != 0x26 &&
-                    (obj->objectFlags & OBJECT_OBJFLAG_PARENT_SLACK) == 0 && inner->idleDelayTimer == idleZero) {
-                    ok = 1;
-                } else {
-                    ok = 0;
-                }
+                ok = playerCanGuard(obj, inner);
                 if (ok != 0 && !inner->flags3F0.b02) {
                     Shield_setMode(gPlayerStaffObject, 1);
                     ObjAnim_SetCurrentMove(obj, 0x4f, obj->anim.currentMoveProgress, 0);
-                    ObjAnim_SetCurrentEventStepFrames((ObjAnimComponent*)obj, 8);
+                    ObjAnim_SetCurrentEventStepFrames(obj, 8);
                     if (gPlayerPathObject != NULL && inner->flags3F4.b40) {
                         inner->staffActionRequest = 4;
                         inner->flags3F4.b08 = 1;
@@ -11868,11 +11801,11 @@ int playerCheckCommonTransitions(GameObject* obj, PlayerState* state, PlayerStat
                     inner->flags3F0.b02 = 1;
                     inner->isHoldingObject = 0;
                     if (inner->heldObj != NULL) {
-                        s16 t = (inner->heldObj)->anim.romDefNo;
+                        s16 t = ((GameObject*)inner->heldObj)->anim.romDefNo;
                         if (t == SMALLBASKET_SEQUENCE_VARIANT_A || t == SMALLBASKET_SEQUENCE_DISGUISE_GATED) {
-                            SmallBasket_throw(inner->heldObj);
+                            SmallBasket_throw((GameObject*)(inner->heldObj));
                         } else {
-                            Carryable_putDownAndSavePos(inner->heldObj);
+                            Carryable_putDownAndSavePos((GameObject*)inner->heldObj);
                         }
                         inner->heldObj->anim.flags = inner->heldObj->anim.flags & ~0x4000;
                         inner->heldObj->userData2 = 0;
@@ -11948,7 +11881,7 @@ void playerSetMovingAnims(GameObject* p1, PlayerState* obj) {
     }
 }
 
-int playerUpdateAirborneMotion(GameObject* obj, PlayerState* inner, PlayerState* state) {
+int playerUpdateAirborneMotion(GameObject* obj, struct PlayerState* inner, struct PlayerState* state) {
     f32 hdiff;
     int sfx;
     f32 v[6];
@@ -11983,7 +11916,7 @@ int playerUpdateAirborneMotion(GameObject* obj, PlayerState* inner, PlayerState*
             ObjHits_RecordPositionHit(obj, NULL, (int)hv, 1, 0, v[3], v[4], v[5]);
             inner->flags3F2.b04 = 1;
         }
-        if (state->baddie.moveDone != 0) {
+        if ((*((s8*)(&state->baddie.moveDone))) != 0) {
             inner->flags3F0.b04 = 0;
             inner->flags3F3.b40 = 1;
             inner->staffHoldFrames = 0;
@@ -11999,7 +11932,7 @@ int playerUpdateAirborneMotion(GameObject* obj, PlayerState* inner, PlayerState*
     case 0xb: {
         f32 zz = 0.0f;
         state->baddie.animSpeedB = zz;
-        if (state->baddie.moveDone != 0) {
+        if ((*((s8*)(&state->baddie.moveDone))) != 0) {
             if (inner->playerStatus->health > 0) {
                 ObjAnim_SetCurrentMove(obj, 0xc, zz, 0);
                 state->baddie.moveSpeed = 0.008f;
@@ -12009,7 +11942,7 @@ int playerUpdateAirborneMotion(GameObject* obj, PlayerState* inner, PlayerState*
                 playerDie(obj);
             }
         }
-        (*gPlayerInterface)->updateAnimRootMotion(obj, (void*)state, timeDelta, 2);
+        (*gPlayerInterface)->updateAnimRootMotion(obj, &state->baddie, timeDelta, 2);
         inner->emissionState = 4;
         break;
     }
@@ -12025,13 +11958,13 @@ int playerUpdateAirborneMotion(GameObject* obj, PlayerState* inner, PlayerState*
             inner->staffHoldFrames = 0;
             return 1;
         }
-        (*gPlayerInterface)->updateAnimRootMotion(obj, (void*)state, timeDelta, 2);
+        (*gPlayerInterface)->updateAnimRootMotion(obj, &state->baddie, timeDelta, 2);
         inner->emissionState = 4;
         break;
 
     default:
         ObjAnim_SetCurrentMove(obj, 0x54, 0.0f, 0);
-        ObjAnim_SetCurrentEventStepFrames(&obj->anim, 0x14);
+        ObjAnim_SetCurrentEventStepFrames(obj, 0x14);
         state->baddie.moveSpeed = 0.05f;
         inner->emissionState = 2;
         inner->fallSeverity = 0;
@@ -12113,7 +12046,7 @@ int playerUpdateAirborneMotion(GameObject* obj, PlayerState* inner, PlayerState*
         }
         if ((hdiff > 260.0f) && (ps->fallSeverity < 3)) {
             ObjAnim_SetCurrentMove(obj, 0xa, 0.0f, 0);
-            ObjAnim_SetCurrentEventStepFrames(&obj->anim, 0x19);
+            ObjAnim_SetCurrentEventStepFrames(obj, 0x19);
             state->baddie.moveSpeed = 0.01f;
             ps->fallSeverity = 3;
             inner->flags3F2.b08 = 0;
@@ -12125,7 +12058,7 @@ int playerUpdateAirborneMotion(GameObject* obj, PlayerState* inner, PlayerState*
             inner->fallSeverity = 2;
         } else if ((hdiff > 52.0f) && (inner->fallSeverity < 1)) {
             ObjAnim_SetCurrentMove(obj, 0x90, 0.0f, 0);
-            ObjAnim_SetCurrentEventStepFrames(&obj->anim, 0x19);
+            ObjAnim_SetCurrentEventStepFrames(obj, 0x19);
             state->baddie.moveSpeed = 0.1f;
             inner->fallSeverity = 1;
         }
@@ -12147,14 +12080,16 @@ int playerUpdateAirborneMotion(GameObject* obj, PlayerState* inner, PlayerState*
         ps->yawRateLimit = 0.5f;
         c = 0.2f;
         ps->targetAnimSpeed = c;
-        ps->currentSpeed = ps->currentSpeed * c;
+        ps->currentSpeed *= c;
     } else {
-        ps->targetYawSmoothRate = 60.0f;
-        ps->targetYawRateLimit = 0.0f;
-        ps->yawSmoothRate = 60.0f;
-        ps->yawRateLimit = 0.0f;
-        ps->targetAnimSpeed = 0.0f;
-        ps->currentSpeed = ps->currentSpeed * 0.0f;
+        f32 a;
+        f32 b;
+        ps->targetYawSmoothRate = (a = 60.0f);
+        ps->targetYawRateLimit = (b = 0.0f);
+        ps->yawSmoothRate = a;
+        ps->yawRateLimit = b;
+        ps->targetAnimSpeed = b;
+        ps->currentSpeed *= b;
     }
     ps->currentSpeed = (ps->currentSpeed < 0.71982f)
                            ? 0.71982f
@@ -12224,7 +12159,7 @@ int playerUpdateFallingMotion(GameObject* obj, PlayerState* inner, PlayerState* 
         inner->yawSmoothRate = 40.0f;
         inner->yawRateLimit = 0.9f;
     }
-    inner->targetAnimSpeed = lbl_803DC684;
+    inner->targetAnimSpeed = gPlayerFallAnimSpeed;
     {
         inner->currentSpeed = (inner->currentSpeed < 0.0f)
                                   ? 0.0f
@@ -12238,14 +12173,7 @@ void playerUpdateWaterMotion(GameObject* obj, PlayerState* inner, PlayerState* s
     f32 waterX;
     f32 waterZ;
     MatrixTransform v;
-    struct {
-        u8 pad[6];
-        u16 mode;
-        f32 scale;
-        f32 x;
-        f32 y;
-        f32 z;
-    } pfx;
+    PartFxSpawnParams pfx;
     f32 mtx[16];
     f32 angle;
     f32 d;
@@ -12271,7 +12199,7 @@ void playerUpdateWaterMotion(GameObject* obj, PlayerState* inner, PlayerState* s
         obj->anim.velocityY = accel * timeDelta + obj->anim.velocityY;
     }
     obj->anim.velocityY = obj->anim.velocityY - 0.1f * timeDelta;
-    obj->anim.velocityY = obj->anim.velocityY * powfBitEstimate(0.96f, timeDelta);
+    obj->anim.velocityY *= powfBitEstimate(0.96f, timeDelta);
     {
         vel = obj->anim.velocityY;
         obj->anim.velocityY = (vel < -4.0f) ? -4.0f : ((vel > 1.4f) ? 1.4f : vel);
@@ -12290,8 +12218,8 @@ void playerUpdateWaterMotion(GameObject* obj, PlayerState* inner, PlayerState* s
             Sfx_PlayAtPositionFromObject(obj, obj->anim.localPosX, inner->waterSurfaceY, obj->anim.localPosZ, 0xe);
         }
         if (inner->waterDepth < 25.0f && (state->baddie.eventFlags & 0x200) != 0) {
-            t[0] = (f32)randomGetRange(-0x14, 0x14) / 10.0f;
-            t[2] = (f32)randomGetRange(-0x14, 0x14) / 10.0f;
+            t[0] = randomGetRange(-0x14, 0x14) / 10.0f;
+            t[2] = randomGetRange(-0x14, 0x14) / 10.0f;
             playEffect = 1;
         }
     } else {
@@ -12300,7 +12228,7 @@ void playerUpdateWaterMotion(GameObject* obj, PlayerState* inner, PlayerState* s
         }
         if (inner->waterDepth < 25.0f && (state->baddie.eventFlags & 0x200) != 0) {
             s8 c;
-            t[0] = (f32)randomGetRange(-0x14, 0x14) / 10.0f;
+            t[0] = randomGetRange(-0x14, 0x14) / 10.0f;
             c = inner->gaitLevel;
             if (c <= 8) {
                 t[2] = -15.0f;
@@ -12322,21 +12250,21 @@ void playerUpdateWaterMotion(GameObject* obj, PlayerState* inner, PlayerState* s
         v.scale = 1.0f;
         setMatrixFromObjectPos(mtx, &v);
         Matrix_TransformPoint(mtx, t[0], 0.0f, t[2], &t[0], &t[1], &t[2]);
-        (*gWaterfxInterface)->spawnRipple(t[0], inner->waterSurfaceY, t[2], 0, 0.0f, 5);
+        (*gWaterfxInterface)->spawnCircularRipple(t[0], inner->waterSurfaceY, t[2], 0, 0.0f, 5);
         if (inner->waterDepth > 17.0f && state->baddie.animSpeedC > 0.4f) {
             u16 ang = inner->targetYaw - getAngle(state->baddie.animSpeedB, state->baddie.animSpeedA);
-            (*gWaterfxInterface)->spawnSimpleRipple(t[0], inner->waterSurfaceY, t[2], ang, 0.0f);
+            (*gWaterfxInterface)->spawnMovementRipple(t[0], inner->waterSurfaceY, t[2], ang, 0.0f);
         }
     }
     ObjPath_GetPointWorldPosition(obj, 0x13, &v.x, &v.y, &v.z, 0);
     loopCount = (inner->waterSurfaceY - v.y > 5.0f) ? 1 : 0;
     for (i = 0; i < loopCount; i++) {
-        pfx.x = v.x + (f32)randomGetRange(-0x64, 0x64) / 20.0f;
-        pfx.y = v.y + (f32)randomGetRange(-0x64, 0x64) / 50.0f;
-        pfx.z = v.z + (f32)randomGetRange(-0x64, 0x64) / 20.0f;
+        pfx.x = v.x + randomGetRange(-0x64, 0x64) / 20.0f;
+        pfx.y = v.y + randomGetRange(-0x64, 0x64) / 50.0f;
+        pfx.z = v.z + randomGetRange(-0x64, 0x64) / 20.0f;
         pfx.scale = inner->waterSurfaceY - pfx.y;
         if (pfx.scale > 0.0f) {
-            (*gPartfxInterface)->spawnObject((void*)obj, 0x202, &pfx, 0x200001, -1, NULL);
+            (*gPartfxInterface)->spawnEffect(obj, 0x202, &pfx, 0x200001, -1, NULL);
         }
     }
 }
@@ -12355,7 +12283,7 @@ int playerUpdateQuickTurn(GameObject* obj, PlayerState* inner, PlayerState* stat
         inner->animSoundId = inner->altAnimSoundId;
         state->baddie.moveSpeed = 0.033f;
         ObjAnim_SetCurrentMove(obj, inner->moveAnimIds[29], 0.0f, 0);
-        ObjAnim_SetCurrentEventStepFrames(&obj->anim, 0x10);
+        ObjAnim_SetCurrentEventStepFrames(obj, 0x10);
         inner->unk858 = inner->yaw;
         inner->animSpeedRate = (0.2f + (inner->moveParamValues[5] + state->baddie.animSpeedC)) / 30.0f;
         inner->targetYaw = inner->yaw;
@@ -12364,8 +12292,7 @@ int playerUpdateQuickTurn(GameObject* obj, PlayerState* inner, PlayerState* stat
         state->baddie.animSpeedA = -state->baddie.animSpeedA;
     }
     if (inner->flags3F0.b80) {
-        lim = inner->moveParamValues[4];
-        if (state->baddie.animSpeedC <= lim && state->baddie.animSpeedA <= lim) {
+        if (state->baddie.animSpeedC <= (lim = inner->moveParamValues[4]) && state->baddie.animSpeedA <= lim) {
             inner->lastInputHeading = inner->yaw;
             inner->flags3F0.b40 = 0;
             inner->flags3F0.b80 = 0;
@@ -12382,11 +12309,10 @@ void playerUpdateStaffAttack(GameObject* obj, PlayerState* state, PlayerState* p
     u32 b;
     f32 ee0;
 
-    (*gPlayerInterface)->updateAnimRootMotion(obj, (void*)p3, timeDelta, 1);
-    ee0 = 1.0f;
-    if (obj->anim.currentMoveProgress >= ee0 - 11.0f * p3->baddie.moveSpeed) {
-        p3->baddie.animSpeedA =
-            state->animSpeedRate * ((0.2f + state->moveParamValues[5]) - p3->baddie.animSpeedA) + p3->baddie.animSpeedA;
+    (*gPlayerInterface)->updateAnimRootMotion(obj, &p3->baddie, timeDelta, 1);
+    if (obj->anim.currentMoveProgress >= (ee0 = 1.0f) - 11.0f * p3->baddie.moveSpeed) {
+        p3->baddie.animSpeedA = state->animSpeedRate * ((0.2f + state->moveParamValues[5]) - p3->baddie.animSpeedA) +
+                                *(f32*)&((PlayerState*)p3)->baddie.animSpeedA;
         p3->baddie.animSpeedC = p3->baddie.animSpeedA;
         state->animSpeedRate = 0.1f * timeDelta + state->animSpeedRate;
         v = state->animSpeedRate;
@@ -12419,12 +12345,12 @@ void playerUpdateStaffAttack(GameObject* obj, PlayerState* state, PlayerState* p
         gPlayerModelChainStyle = 1;
         state->flags3F1.b02 = 1;
         state->flags3F1.b08 = 1;
-        state->gaitLevel = 0xc;
+        *(u8*)&((PlayerState*)state)->gaitLevel = 0xc;
         tmp = state->yaw;
         state->targetYaw = tmp;
         state->lastInputHeading = tmp;
-        ObjAnim_SetCurrentMove(obj, gPlayerMoveTableA[state->gaitLevel], 0.0f, 0);
-        ObjAnim_SetCurrentEventStepFrames(&obj->anim, 1);
+        ObjAnim_SetCurrentMove(obj, gPlayerMoveTableA[(s8)state->gaitLevel], 0.0f, 0);
+        ObjAnim_SetCurrentEventStepFrames(obj, 1);
     }
 }
 
@@ -12458,14 +12384,14 @@ void playerEnterDeepWater(GameObject* obj, PlayerState* inner, PlayerState* stat
         } else {
             Carryable_putDownAndSavePos(sub);
         }
-        inner->heldObj->anim.flags &= ~0x4000;
+        ((PlayerState*)inner)->heldObj->anim.flags &= ~0x4000;
         inner->heldObj->userData2 = 0;
         inner->heldObj = 0;
     }
     if (obj->anim.velocityY < -2.0f) {
         Sfx_PlayFromObject(obj, SFXTRIG_mv_curtainopen16_212);
         (*gWaterfxInterface)
-            ->spawnSplashBurst((void*)obj, obj->anim.localPosX, obj->anim.localPosY, obj->anim.localPosZ, 10.0f);
+            ->spawnSplashBurst(obj, obj->anim.localPosX, obj->anim.localPosY, obj->anim.localPosZ, 10.0f);
     }
 }
 
@@ -12475,7 +12401,7 @@ void playerStartWallTransition(GameObject* obj, PlayerState* inner, PlayerState*
     } else {
         ObjAnim_SetCurrentMove(obj, 0x12, 0.0f, 0);
     }
-    ObjAnim_SetCurrentEventStepFrames(&obj->anim, 0xf);
+    ObjAnim_SetCurrentEventStepFrames(obj, 0xf);
 
     inner->maxSpeed = 1.9f;
     inner->currentSpeed = 0.75f * (2.3993998f * state->baddie.inputMagnitude) + 0.15f * state->baddie.animSpeedC;
@@ -12501,7 +12427,7 @@ void playerStartWallTransition(GameObject* obj, PlayerState* inner, PlayerState*
         }
         obj->anim.velocityY = clamped;
     }
-    obj->anim.velocityY = obj->anim.velocityY * lbl_803DC680;
+    obj->anim.velocityY *= lbl_803DC680;
     obj->anim.velocityY = (obj->anim.velocityY < 0.5f)
                               ? 0.5f
                               : ((obj->anim.velocityY > lbl_803DC680) ? lbl_803DC680 : obj->anim.velocityY);
@@ -12525,7 +12451,7 @@ void playerStartWallTransition(GameObject* obj, PlayerState* inner, PlayerState*
     inner->flags3F1.b01 = 0;
     inner->fallFrames = 0;
     if (inner->flags3F1.b20) {
-        int t = obj->anim.rotX;
+        int t = *(s16*)obj;
         inner->yaw = t;
         inner->targetYaw = t;
         inner->lastInputHeading = t;
@@ -12591,13 +12517,13 @@ void playerStartStaffAttack(GameObject* obj, PlayerState* state, PlayerState* p3
     gPlayerModelChainStyle = 4;
     state->isHoldingObject = 0;
     if (state->heldObj != NULL) {
-        short id = (state->heldObj)->anim.romDefNo;
+        short id = ((GameObject*)state->heldObj)->anim.romDefNo;
         if (id == SMALLBASKET_SEQUENCE_VARIANT_A || id == SMALLBASKET_SEQUENCE_DISGUISE_GATED) {
-            SmallBasket_throw(state->heldObj);
+            SmallBasket_throw((GameObject*)(state->heldObj));
         } else {
-            Carryable_putDownAndSavePos(state->heldObj);
+            Carryable_putDownAndSavePos((GameObject*)state->heldObj);
         }
-        state->heldObj->anim.flags &= ~0x4000;
+        ((PlayerState*)state)->heldObj->anim.flags &= ~0x4000;
         state->heldObj->userData2 = 0;
         state->heldObj = 0;
     }
@@ -12641,13 +12567,13 @@ void staffAnimate(GameObject* obj, void* state, f32 dt) {
     if (((PlayerState*)state)->staffAnimState != 3) {
         u8 b = ((PlayerState*)state)->staffActionRequest;
         if (b == 1) {
-            staffDoGrowShrinkAnim(gPlayerPathObject, 0, ((PlayerState*)state)->flags3F4.b08, 0);
+            staffDoGrowShrinkAnim((GameObject*)gPlayerPathObject, 0, ((PlayerState*)state)->flags3F4.b08, 0);
             ((PlayerState*)state)->staffGrown = 0;
             if (((PlayerState*)state)->staffAnimState != 0 && ((PlayerState*)state)->staffAnimState != 0xf) {
                 ((PlayerState*)state)->staffAnimState = 3;
             }
         } else if (b == 4) {
-            staffDoGrowShrinkAnim(gPlayerPathObject, 1, ((PlayerState*)state)->flags3F4.b08, 0);
+            staffDoGrowShrinkAnim((GameObject*)gPlayerPathObject, 1, ((PlayerState*)state)->flags3F4.b08, 0);
             ((PlayerState*)state)->staffGrown = 1;
             if (((PlayerState*)state)->staffAnimState != 0 && ((PlayerState*)state)->staffAnimState != 0xf) {
                 ((PlayerState*)state)->staffAnimState = 3;
@@ -12662,36 +12588,36 @@ void staffAnimate(GameObject* obj, void* state, f32 dt) {
         switch (((PlayerState*)state)->staffAnimState) {
         case 2:
             if (prevChanged != 0) {
-                Object_ObjAnimSetMove(obj, obj->anim.currentMove, obj->anim.currentMoveProgress, 0);
+                ObjAnim_SetLayeredMove(obj, obj->anim.currentMove, obj->anim.currentMoveProgress, 0);
                 p = ((PlayerState*)state)->cameraTargetObject;
                 if (p != NULL && (p->anim.classId == 0x1c || p->anim.classId == 0x2a)) {
-                    Object_ObjAnimSetMove(obj, 0x82, 0.0f, 0);
+                    ObjAnim_SetLayeredMove(obj, 0x82, 0.0f, 0);
                 } else {
-                    Object_ObjAnimSetMove(obj, 0x8d, 0.0f, 0);
+                    ObjAnim_SetLayeredMove(obj, 0x8d, 0.0f, 0);
                 }
-                ObjAnim_SetCurrentEventStepFrames((ObjAnimComponent*)obj, 0xc);
+                ObjAnim_SetCurrentEventStepFrames(obj, 0xc);
             }
             if (obj->anim.activeMoveProgress >= 0.45f) {
                 ((PlayerState*)state)->staffGrown = 1;
             }
             if (obj->anim.activeMoveProgress >= 0.85f) {
-                staffDoGrowShrinkAnim(gPlayerPathObject, 1, 0, 0);
+                staffDoGrowShrinkAnim((GameObject*)gPlayerPathObject, 1, 0, 0);
                 ((PlayerState*)state)->staffAnimState = 3;
                 changed = 1;
             } else {
-                Object_ObjAnimAdvanceMove(obj, 0.025f, 1.0f, NULL);
+                ObjAnim_AdvanceLayeredMove(obj, 0.025f, 1.0f, NULL);
             }
             break;
         case 1:
             if (prevChanged != 0) {
-                Object_ObjAnimSetMove(obj, obj->anim.currentMove, obj->anim.currentMoveProgress, 0);
+                ObjAnim_SetLayeredMove(obj, obj->anim.currentMove, obj->anim.currentMoveProgress, 0);
                 p = ((PlayerState*)state)->cameraTargetObject;
                 if (p != NULL && (p->anim.classId == 0x1c || p->anim.classId == 0x2a)) {
-                    Object_ObjAnimSetMove(obj, 0x82, 0.99f, 0);
+                    ObjAnim_SetLayeredMove(obj, 0x82, 0.99f, 0);
                 } else {
-                    Object_ObjAnimSetMove(obj, 0x8d, 0.99f, 0);
+                    ObjAnim_SetLayeredMove(obj, 0x8d, 0.99f, 0);
                 }
-                ObjAnim_SetCurrentEventStepFrames((ObjAnimComponent*)obj, 0xc);
+                ObjAnim_SetCurrentEventStepFrames(obj, 0xc);
             }
             if (obj->anim.activeMoveProgress <= 0.45f) {
                 ((PlayerState*)state)->staffGrown = 0;
@@ -12700,39 +12626,39 @@ void staffAnimate(GameObject* obj, void* state, f32 dt) {
                 ((PlayerState*)state)->staffAnimState = 3;
                 changed = 1;
             } else {
-                Object_ObjAnimAdvanceMove(obj, moveStepScale, 1.0f, NULL);
+                ObjAnim_AdvanceLayeredMove(obj, moveStepScale, 1.0f, NULL);
             }
             break;
         case 0xf:
             if (prevChanged != 0) {
-                Object_ObjAnimSetMove(obj, obj->anim.currentMove, obj->anim.currentMoveProgress, 0);
-                Object_ObjAnimSetMove(obj, lbl_8033366C[((PlayerState*)state)->moveVariantIndex], 0.0f, 0);
-                ObjAnim_SetCurrentEventStepFrames((ObjAnimComponent*)obj, 0xc);
+                ObjAnim_SetLayeredMove(obj, obj->anim.currentMove, obj->anim.currentMoveProgress, 0);
+                ObjAnim_SetLayeredMove(obj, lbl_8033366C[((PlayerState*)state)->moveVariantIndex], 0.0f, 0);
+                ObjAnim_SetCurrentEventStepFrames(obj, 0xc);
             }
             if (obj->anim.activeMoveProgress >= 1.0f || !staffCanContinueSpin(state)) {
                 ((PlayerState*)state)->staffAnimState = 3;
                 ((PlayerState*)state)->moveVariantIndex = 0xff;
                 changed = 1;
             } else {
-                Object_ObjAnimAdvanceMove(obj, lbl_8033369C[((PlayerState*)state)->moveVariantIndex], timeDelta, NULL);
+                ObjAnim_AdvanceLayeredMove(obj, lbl_8033369C[((PlayerState*)state)->moveVariantIndex], timeDelta, NULL);
             }
             break;
         case 3:
             if (obj->anim.activeMove != obj->anim.currentMove) {
-                Object_ObjAnimSetMove(obj, obj->anim.currentMove, obj->anim.currentMoveProgress, 0);
+                ObjAnim_SetLayeredMove(obj, obj->anim.currentMove, obj->anim.currentMoveProgress, 0);
             }
             if (model->eventCountdown == 0) {
                 obj->anim.activeMove = -1;
                 ((PlayerState*)state)->staffAnimState = 0;
             } else {
-                Object_ObjAnimAdvanceMove(obj, 0.0f, timeDelta, NULL);
-                Object_ObjAnimSetMoveProgress((ObjAnimComponent*)obj, obj->anim.currentMoveProgress);
+                ObjAnim_AdvanceLayeredMove(obj, 0.0f, timeDelta, NULL);
+                ObjAnim_SetLayeredMoveProgress(obj, obj->anim.currentMoveProgress);
             }
             break;
         default:
             if (((PlayerState*)state)->staffGrown != 0) {
                 if (((PlayerState*)state)->staffActionRequest == 0) {
-                    staffDoGrowShrinkAnim(gPlayerPathObject, 0, 0, 0);
+                    staffDoGrowShrinkAnim((GameObject*)gPlayerPathObject, 0, 0, 0);
                     ((PlayerState*)state)->staffAnimState = 1;
                     changed = 1;
                 }
@@ -12806,7 +12732,7 @@ void playerProcessQueuedItemCommand(GameObject* obj, PlayerState* state) {
                 Camera_setBlendCurveMode(2);
                 (*gCameraInterface)->setMode(CAMERA_MODE_FORCE_BEHIND_RESOURCE_ID, 1, 0, 0, NULL, 0x2d, 0xff);
                 state->flags3F6.b40 = 1;
-                (*gPlayerInterface)->setState(obj, (void*)state, 0x2a);
+                (*gPlayerInterface)->setState(obj, &state->baddie, 0x2a);
                 state->baddie.stateExitFn = (BaddieStateExitFn)playerStagedEndIceSpellAndRestoreCamera;
                 playerCastSpell(obj, state, state->queuedItemCommand);
             } else {
@@ -12943,7 +12869,7 @@ void playerRunActiveSpells(GameObject* obj, PlayerState* state) {
             p = gPlayerSpawnedObjects;
             for (; z[1] < 7; z[1]++) {
                 if (p[z[1]] != NULL) {
-                    Obj_FreeObject(p[z[1]]);
+                    Obj_FreeObject((GameObject*)p[z[1]]);
                     p[z[1]] = NULL;
                 }
             }
@@ -12964,20 +12890,20 @@ void playerProcessHitResponse(GameObject* obj, PlayerState* inner, PlayerState* 
     int knockKind;
     int canCounter;
     int anim;
-    HitFxDesc desc;
+    PartFxSpawnParams desc;
     PartFxSpawnParams buf;
     StaffCollisionColorArgs col;
     int surfIdx;
     int damage;
     GameObject* hitObj;
 
-    col = (StaffCollisionColorArgs){6, 105, 105, 255};
+    col = *(StaffCollisionColorArgs*)lbl_802C2C68;
     knockKind = 0;
     if (inner->waterDepth > 10.0f) {
         inner->knockbackTimer = 0.0f;
     }
     if (gPlayerSfxTimerA > 0) {
-        gPlayerSfxTimerA = gPlayerSfxTimerA - framesThisStep;
+        gPlayerSfxTimerA -= framesThisStep;
         if (gPlayerSfxTimerA < 0) {
             gPlayerSfxTimerA = 0;
         }
@@ -12997,8 +12923,8 @@ void playerProcessHitResponse(GameObject* obj, PlayerState* inner, PlayerState* 
     keepKnock = 1;
     if (work != 0) {
         if (surfIdx != -1) {
-            buf.posX = buf.posX + playerMapOffsetX;
-            buf.posZ = buf.posZ + playerMapOffsetZ;
+            buf.posX += playerMapOffsetX;
+            buf.posZ += playerMapOffsetZ;
         }
         if (state->baddie.stateId != 0) {
             work = 0x1b;
@@ -13010,11 +12936,11 @@ void playerProcessHitResponse(GameObject* obj, PlayerState* inner, PlayerState* 
         obj->anim.activeMove = -1;
         newAnim = -1;
         {
-            u32 fl = ByteFlags_GetRaw(&inner->flags3F0);
-            anim = state->baddie.controlMode;
-            if ((fl >> 4 & 1) != 0 || (fl >> 2 & 1) != 0 || (fl >> 3 & 1) != 0 || (fl >> 5 & 1) != 0 || anim == 0x36) {
+            u32 fl = inner->flagByte3F0;
+            if ((fl >> 4 & 1) != 0 || (fl >> 2 & 1) != 0 || (fl >> 3 & 1) != 0 || (fl >> 5 & 1) != 0 ||
+                (anim = state->baddie.controlMode) == 0x36) {
                 canCounter = 0;
-            } else if (anim == 1 || anim == 2 || anim == 0x24 || anim == 0x25 || state->baddie.targetObj != NULL) {
+            } else if ((u16)(anim - 1) <= 1 || (u16)(anim - 0x24) <= 1 || state->baddie.targetObj != NULL) {
                 canCounter = 1;
             } else {
                 canCounter = 0;
@@ -13025,7 +12951,7 @@ void playerProcessHitResponse(GameObject* obj, PlayerState* inner, PlayerState* 
             if (canCounter && state->baddie.targetObj != NULL) {
                 inner->moveVariantIndex = 2;
                 newAnim = 0x23;
-                inner->stateHandler = NULL;
+                inner->stateHandler = 0;
             }
             break;
         case 7:
@@ -13034,27 +12960,27 @@ void playerProcessHitResponse(GameObject* obj, PlayerState* inner, PlayerState* 
             if (canCounter && state->baddie.targetObj != NULL) {
                 inner->moveVariantIndex = 3;
                 newAnim = 0x23;
-                inner->stateHandler = NULL;
+                inner->stateHandler = 0;
             }
             break;
         case 0xc:
             if (canCounter && state->baddie.targetObj != NULL) {
                 inner->moveVariantIndex = 1;
                 newAnim = 0x23;
-                inner->stateHandler = NULL;
+                inner->stateHandler = 0;
             }
             break;
         case 0xa:
             if (canCounter && state->baddie.targetObj != NULL) {
                 inner->moveVariantIndex = 3;
                 newAnim = 0x23;
-                inner->stateHandler = NULL;
+                inner->stateHandler = 0;
             }
             break;
         case 4:
             if (canCounter) {
                 newAnim = 0x1f;
-                inner->stateHandler = NULL;
+                inner->stateHandler = 0;
             }
             break;
         case 1:
@@ -13118,7 +13044,7 @@ void playerProcessHitResponse(GameObject* obj, PlayerState* inner, PlayerState* 
             if (canCounter && state->baddie.targetObj != NULL) {
                 inner->moveVariantIndex = 0;
                 newAnim = 0x23;
-                inner->stateHandler = NULL;
+                inner->stateHandler = 0;
             }
             break;
         }
@@ -13142,7 +13068,7 @@ void playerProcessHitResponse(GameObject* obj, PlayerState* inner, PlayerState* 
                 desc.x = playerMapOffsetX + hitSpheres[surfIdx].pos[0];
                 desc.y = hitSpheres[surfIdx].pos[1];
                 desc.z = playerMapOffsetZ + hitSpheres[surfIdx].pos[2];
-                (*gPartfxInterface)->spawnObject((void*)obj, 0x328, &desc, 0x200001, -1, NULL);
+                (*gPartfxInterface)->spawnEffect(obj, 0x328, &desc, 0x200001, -1, NULL);
                 desc.x -= obj->anim.worldPosX;
                 desc.y -= obj->anim.worldPosY;
                 desc.z -= obj->anim.worldPosZ;
@@ -13152,9 +13078,9 @@ void playerProcessHitResponse(GameObject* obj, PlayerState* inner, PlayerState* 
                 col.red += randomGetRange(0, 0x9b);
                 col.green += randomGetRange(0, 0x9b);
                 desc.scale = 1.0f;
-                desc.rx = 0;
-                desc.ry = 0;
-                desc.rz = 0;
+                desc.rotX = 0;
+                desc.rotY = 0;
+                desc.rotZ = 0;
                 (*gPlayerResource)->spawn(obj, 0, (PartFxSpawnParams*)&desc, 1, -1, &col);
                 if (gPlayerResource != NULL) {
                     Resource_Release(gPlayerResource);
@@ -13163,7 +13089,7 @@ void playerProcessHitResponse(GameObject* obj, PlayerState* inner, PlayerState* 
                 gPlayerStepSfxTimer = 10;
                 return;
             } else {
-                gPlayerStepSfxTimer = gPlayerStepSfxTimer - 1;
+                gPlayerStepSfxTimer -= 1;
                 return;
             }
         }
@@ -13231,13 +13157,13 @@ void playerProcessHitResponse(GameObject* obj, PlayerState* inner, PlayerState* 
                     Sfx_PlayFromObject(obj, SFXTRIG_foot_metal_scuff);
                 }
                 if ((inner->playerStatus)->health > 0) {
-                    objDoHitParticleFx((void*)obj, 0.014f, &buf, 6, 0);
+                    objDoHitParticleFx(obj, 0.014f, &buf, 6, 0);
                 }
                 break;
             case 0x1c:
                 Sfx_PlayFromObject(obj, SFXTRIG_fox_var);
                 if ((inner->playerStatus)->health > 0) {
-                    objDoHitParticleFx((void*)obj, 0.014f, &buf, 8, 0);
+                    objDoHitParticleFx(obj, 0.014f, &buf, 8, 0);
                 }
                 break;
             default:
@@ -13247,23 +13173,23 @@ void playerProcessHitResponse(GameObject* obj, PlayerState* inner, PlayerState* 
                     case 0x33:
                         Sfx_PlayFromObject(obj, SFXTRIG_snort);
                         if ((inner->playerStatus)->health > 0) {
-                            objDoHitParticleFx((void*)obj, 0.014f, &buf, 5, 0);
+                            objDoHitParticleFx(obj, 0.014f, &buf, 5, 0);
                         }
                         break;
                     case 0x7c8:
                         if ((inner->playerStatus)->health > 0) {
-                            objDoHitParticleFx((void*)obj, 0.014f, &buf, 8, 0);
+                            objDoHitParticleFx(obj, 0.014f, &buf, 8, 0);
                         }
                         break;
                     default:
                         if ((inner->playerStatus)->health > 0) {
-                            objDoHitParticleFx((void*)obj, 0.014f, &buf, 5, 0);
+                            objDoHitParticleFx(obj, 0.014f, &buf, 5, 0);
                         }
                         break;
                     }
                 } else {
                     if ((inner->playerStatus)->health > 0) {
-                        objDoHitParticleFx((void*)obj, 0.014f, &buf, 5, 0);
+                        objDoHitParticleFx(obj, 0.014f, &buf, 5, 0);
                     }
                 }
                 break;
@@ -13278,19 +13204,19 @@ void playerProcessHitResponse(GameObject* obj, PlayerState* inner, PlayerState* 
             inner->idleWaitTimer = randomGetRange(800, 0x44c);
             inner->isHoldingObject = 0;
             if (inner->heldObj != NULL) {
-                s16 t = (inner->heldObj)->anim.romDefNo;
+                s16 t = ((GameObject*)inner->heldObj)->anim.romDefNo;
                 if (t == SMALLBASKET_SEQUENCE_VARIANT_A || t == SMALLBASKET_SEQUENCE_DISGUISE_GATED) {
-                    SmallBasket_throw(inner->heldObj);
+                    SmallBasket_throw((GameObject*)(inner->heldObj));
                 } else {
-                    Carryable_putDownAndSavePos(inner->heldObj);
+                    Carryable_putDownAndSavePos((GameObject*)inner->heldObj);
                 }
-                inner->heldObj->anim.flags &= ~0x4000;
+                ((PlayerState*)inner)->heldObj->anim.flags &= ~0x4000;
                 inner->heldObj->userData2 = 0;
                 inner->heldObj = 0;
             }
             if (newAnim != -1 && state->baddie.controlMode != newAnim && (inner->playerStatus)->health > 0) {
-                (*gPlayerInterface)->setState((void*)obj, (void*)state, newAnim);
-                state->baddie.stateExitFn = inner->stateHandler;
+                (*gPlayerInterface)->setState(obj, &state->baddie, newAnim);
+                state->baddie.stateExitFn = (BaddieStateExitFn)inner->stateHandler;
             }
         } else {
             gPlayerStepSfxTimer = 0;
@@ -13316,8 +13242,7 @@ void playerUpdateKnockbackTimers(GameObject* obj, PlayerState* state) {
         state->knockbackDrainRate = (v < 1.0f) ? 1.0f : ((v > 3.0f) ? 3.0f : v);
     }
     state->knockbackTimer = state->knockbackTimer - timeDelta * state->knockbackDrainRate;
-    zero = 0.0f;
-    if (state->knockbackTimer <= zero) {
+    if (state->knockbackTimer <= (zero = 0.0f)) {
         if (Sfx_IsPlayingFromObject(obj, SFXTRIG_foot_metal_scuff)) {
             Sfx_StopFromObject(obj, SFXTRIG_foot_metal_scuff);
             Sfx_PlayFromObject(obj, SFXTRIG_foot_metal_land);
@@ -13337,13 +13262,13 @@ void playerStaffInit(GameObject* obj, PlayerState* state) {
     GameObject* child;
     int b;
 
-    if (gPlayerPathObject == NULL && Obj_IsLoadingLocked()) {
+    if (gPlayerPathObject == NULL && (u8)Obj_CanSetupObject() != 0) {
         child = objSetupObject(Obj_AllocObjectSetup(0x18, 0x69), 4, -1, -1, obj->anim.parent);
         gPlayerPathObject = child;
         ObjLink_AttachChild(obj, child, 2);
     }
     if (gPlayerPathObject != NULL) {
-        gPlayerPathObject->anim.parent = obj->anim.parent;
+        gPlayerPathObject->anim.parent = (void*)obj->anim.parent;
     }
 
     state->chargeLevel -= 0.5f * timeDelta;
@@ -13367,7 +13292,7 @@ void playerStaffInit(GameObject* obj, PlayerState* state) {
     }
 }
 
-void playerDoEyeAnims(GameObject* obj, char* state) {
+void playerDoEyeAnims(GameObject* obj, PlayerState* state) {
     s16* vec9 = objFindJointPoseVector(obj, 9);
     s16* vec0 = objFindJointPoseVector(obj, 0);
     u8 doBlink = 0;
@@ -13375,76 +13300,72 @@ void playerDoEyeAnims(GameObject* obj, char* state) {
     f32 f31v;
     f32 f30v;
 
-    if ((((PlayerState*)state)->playerStatus)->health > 0) {
-        characterDoEyeAnims(obj, &((PlayerState*)state)->eyeAnimState);
+    if ((state->playerStatus)->health > 0) {
+        characterDoEyeAnims(obj, &state->eyeAnimState);
     } else {
         ObjTextureRuntimeSlot* t5 = objFindTexture(obj, 5, 0);
         ObjTextureRuntimeSlot* t4 = objFindTexture(obj, 4, 0);
         if (t5 != NULL) {
-            t5->textureId = 0x200;
+            t5->frameFixed = 0x200;
         }
         if (t4 != NULL) {
-            t4->textureId = 0x200;
+            t4->frameFixed = 0x200;
         }
     }
-    if ((((PlayerState*)state)->flags360 & 0x2000000u) == 0) {
-        ((PlayerState*)state)->headPitch = (f32)((PlayerState*)state)->headPitch * powfBitEstimate(0.9f, timeDelta);
-        ((PlayerState*)state)->headYaw = (f32)((PlayerState*)state)->headYaw * powfBitEstimate(0.85f, timeDelta);
-        ((PlayerState*)state)->bodyLeanAngle =
-            (f32)((PlayerState*)state)->bodyLeanAngle * powfBitEstimate(0.85f, timeDelta);
-        ((PlayerState*)state)->bodyLeanHalf =
-            (f32)((PlayerState*)state)->bodyLeanHalf * powfBitEstimate(0.85f, timeDelta);
+    if ((state->flags360 & 0x2000000u) == 0) {
+        state->headPitch = (f32)state->headPitch * powfBitEstimate(0.9f, timeDelta);
+        state->headYaw = (f32)state->headYaw * powfBitEstimate(0.85f, timeDelta);
+        state->bodyLeanAngle = (f32)state->bodyLeanAngle * powfBitEstimate(0.85f, timeDelta);
+        state->bodyLeanHalf = (f32)state->bodyLeanHalf * powfBitEstimate(0.85f, timeDelta);
     }
-    if (((PlayerState*)state)->flags3F0.b20) {
-        f31v = inner->baddie.animSpeedC / ((PlayerState*)state)->moveParamValues[6];
+    if (state->flags3F0.b20) {
+        f31v = inner->baddie.animSpeedC / state->moveParamValues[6];
         f31v = (f31v < 0.0f) ? 0.0f : ((f31v > 1.0f) ? 1.0f : f31v);
         f30v = 1.0f - f31v;
     }
     if (vec9 != NULL) {
-        if (((PlayerState*)state)->flags3F0.b20) {
+        if (state->flags3F0.b20) {
             f32 k = 0.5f;
-            vec9[2] =
-                k * ((f32)((PlayerState*)state)->headPitch * f30v + (f32)((PlayerState*)state)->bodyLeanHalf * f31v);
-            vec9[1] =
-                k * ((f32)((PlayerState*)state)->bodyLeanHalf * f30v + (f32)((PlayerState*)state)->headPitch * f31v);
+            vec9[2] = k * ((f32)state->headPitch * f30v + (f32)state->bodyLeanHalf * f31v);
+            vec9[1] = k * ((f32)state->bodyLeanHalf * f30v + (f32)state->headPitch * f31v);
         } else {
-            vec9[2] = ((PlayerState*)state)->headPitch;
-            vec9[1] = ((PlayerState*)state)->bodyLeanHalf;
+            vec9[2] = state->headPitch;
+            vec9[1] = state->bodyLeanHalf;
         }
     }
     if (vec0 != NULL) {
-        vec0[0] = -((PlayerState*)state)->headYaw;
-        if (((PlayerState*)state)->flags3F0.b20) {
-            int h4 = ((PlayerState*)state)->bodyLeanAngle / 2;
-            int h0 = -(((PlayerState*)state)->headPitch / 2);
+        vec0[0] = -state->headYaw;
+        if (state->flags3F0.b20) {
+            int h4 = state->bodyLeanAngle / 2;
+            int h0 = -(state->headPitch / 2);
             f32 k = 0.5f;
             vec0[1] = k * ((f32)h4 * f30v + (f32)h0 * f31v);
             vec0[2] = k * ((f32)h0 * f30v + (f32)h4 * f31v);
         } else {
-            vec0[1] = ((PlayerState*)state)->bodyLeanAngle / 2;
-            vec0[2] = -(((PlayerState*)state)->headPitch / 2);
+            vec0[1] = state->bodyLeanAngle / 2;
+            vec0[2] = -(state->headPitch / 2);
         }
     }
-    if (!((PlayerState*)state)->flags3F0.b20) {
-        obj->anim.rotZ = ((PlayerState*)state)->headPitch / 4;
+    if (!state->flags3F0.b20) {
+        obj->anim.rotZ = state->headPitch / 4;
     } else {
         obj->anim.rotZ = (f32)obj->anim.rotZ * powfBitEstimate(0.9f, timeDelta);
     }
     {
         int e;
-        if (((PlayerState*)state)->baddie.controlMode == 1) {
+        if (state->baddie.controlMode == 1) {
             e = 1;
         } else {
             e = 0;
         }
-        playerUpdateBlinkAnimation(obj, &((PlayerState*)state)->eyeAnimState, e);
+        playerUpdateBlinkAnimation(obj, &state->eyeAnimState, e);
     }
     if ((obj->objectFlags & OBJECT_OBJFLAG_PARENT_SLACK) == 0) {
-        if (((PlayerState*)state)->flags3F1.b20) {
+        if (state->flags3F1.b20) {
             gPlayerModelChainStyle = 5;
         } else {
-            if (playerGetStateValue(obj, 2) == 0 && (((PlayerState*)state)->playerStatus)->health > 4 &&
-                gPlayerModelChainStyle == 1 && randomGetRange(0, 0x12c) == 1) {
+            if (playerGetStateValue(obj, 2) == 0 && (state->playerStatus)->health > 4 && gPlayerModelChainStyle == 1 &&
+                randomGetRange(0, 0x12c) == 1) {
                 gPlayerModelChainStyle = 2;
                 doBlink = 1;
             }
@@ -13477,218 +13398,219 @@ void playerUpdateMotionState(GameObject* obj, PlayerState* inner, BaddieState* b
     f32 one;
     f32 v;
 
-    if ((inner->flags360 & 0x800000) != 0) {
+    if ((((PlayerState*)inner)->flags360 & 0x800000) != 0) {
         s16 a = obj->anim.rotX;
-        inner->yaw = a;
-        inner->targetYaw = a;
-        inner->lastInputHeading = a;
+        ((PlayerState*)inner)->yaw = a;
+        ((PlayerState*)inner)->targetYaw = a;
+        ((PlayerState*)inner)->lastInputHeading = a;
         baddieState->inputMagnitude = 0.0f;
     }
     baddieState->previousInputMagnitude = baddieState->inputMagnitude;
-    inner->prevYaw = inner->yaw;
-    inner->prevTargetYaw = inner->targetYaw;
+    ((PlayerState*)inner)->prevYaw = ((PlayerState*)inner)->yaw;
+    ((PlayerState*)inner)->prevTargetYaw = ((PlayerState*)inner)->targetYaw;
     baddieState->inputMagnitude =
         sqrtf(baddieState->moveInputX * baddieState->moveInputX + baddieState->moveInputZ * baddieState->moveInputZ);
     if (baddieState->inputMagnitude > 56.0f) {
         baddieState->inputMagnitude = 56.0f;
     }
     baddieState->inputMagnitude /= 56.0f;
-    inner->inputMagnitude = baddieState->inputMagnitude - baddieState->previousInputMagnitude;
+    ((PlayerState*)inner)->inputMagnitude = baddieState->inputMagnitude - baddieState->previousInputMagnitude;
     if (baddieState->inputMagnitude < 0.05f) {
         baddieState->inputMagnitude = 0.0f;
-        inner->inputHeading = inner->lastInputHeading;
+        ((PlayerState*)inner)->inputHeading = ((PlayerState*)inner)->lastInputHeading;
     } else {
-        inner->inputHeading = getAngle(baddieState->moveInputX, -baddieState->moveInputZ) & 0xffff;
-        inner->inputHeading = inner->inputHeading - baddieState->cameraYaw;
-        if ((inner->flags360 & 0x1000000) == 0) {
-            inner->lastInputHeading = inner->inputHeading;
+        ((PlayerState*)inner)->inputHeading = getAngle(baddieState->moveInputX, -baddieState->moveInputZ) & 0xffff;
+        ((PlayerState*)inner)->inputHeading = ((PlayerState*)inner)->inputHeading - baddieState->cameraYaw;
+        if ((((PlayerState*)inner)->flags360 & 0x1000000) == 0) {
+            ((PlayerState*)inner)->lastInputHeading = ((PlayerState*)inner)->inputHeading;
         }
     }
-    d = inner->inputHeading - (u16)inner->yaw;
+    d = ((PlayerState*)inner)->inputHeading - (u16)((PlayerState*)inner)->yaw;
     if (d > 0x8000) {
-        d = d - 0xffff;
+        d -= 0xffff;
     }
     if (d < -0x8000) {
-        d = d + 0xffff;
+        d += 0xffff;
     }
-    inner->yawRate = (int)((f32)d / 182.044f);
-    if (inner->turnDeadzoneScale != 0.0f) {
-        f32 dead = inner->turnDeadzoneScale * baddieState->animSpeedA;
-        if ((f32)inner->yawRate < dead && (f32)inner->yawRate > -dead) {
-            inner->yawRate = 0;
+    ((PlayerState*)inner)->yawRate = (int)((f32)d / 182.044f);
+    if (((PlayerState*)inner)->turnDeadzoneScale != (v = 0.0f)) {
+        f32 dead = ((PlayerState*)inner)->turnDeadzoneScale * baddieState->animSpeedA;
+        if ((f32)((PlayerState*)inner)->yawRate < dead && (f32)((PlayerState*)inner)->yawRate > -dead) {
+            ((PlayerState*)inner)->yawRate = 0;
         }
     }
     if (d < 0) {
-        inner->yawRateSigned = -inner->yawRate;
+        ((PlayerState*)inner)->yawRateSigned = -((PlayerState*)inner)->yawRate;
     } else {
-        inner->yawRateSigned = inner->yawRate;
+        ((PlayerState*)inner)->yawRateSigned = ((PlayerState*)inner)->yawRate;
     }
     if (baddieState->inputMagnitude < 0.05f) {
         baddieState->inputSector = 0;
     } else {
-        d = d + 0xa000;
+        d += 0xa000;
         if (d < 0) {
-            d = d + 0xffff;
+            d += 0xffff;
         }
         if (d > 0xffff) {
-            d = d - 0xffff;
+            d -= 0xffff;
         }
         baddieState->inputSector = (u8)(4 - d / 0x4000);
     }
-    d = inner->inputHeading - (u16)inner->targetYaw;
+    d = ((PlayerState*)inner)->inputHeading - (u16)((PlayerState*)inner)->targetYaw;
     if (d > 0x8000) {
-        d = d - 0xffff;
+        d -= 0xffff;
     }
     if (d < -0x8000) {
-        d = d + 0xffff;
+        d += 0xffff;
     }
-    inner->targetYawRate = (int)((f32)d / 182.044f);
-    if (inner->turnDeadzoneScale != 0.0f) {
-        f32 dead = inner->turnDeadzoneScale * baddieState->animSpeedA;
-        if ((f32)inner->targetYawRate < dead && (f32)inner->targetYawRate > -dead) {
-            inner->targetYawRate = 0;
+    ((PlayerState*)inner)->targetYawRate = (int)((f32)d / 182.044f);
+    if (((PlayerState*)inner)->turnDeadzoneScale != (v = 0.0f)) {
+        f32 dead = ((PlayerState*)inner)->turnDeadzoneScale * baddieState->animSpeedA;
+        if ((f32)((PlayerState*)inner)->targetYawRate < dead && (f32)((PlayerState*)inner)->targetYawRate > -dead) {
+            ((PlayerState*)inner)->targetYawRate = 0;
         }
     }
     if (d < 0) {
-        inner->targetYawRateSigned = -inner->targetYawRate;
+        ((PlayerState*)inner)->targetYawRateSigned = -((PlayerState*)inner)->targetYawRate;
     } else {
-        inner->targetYawRateSigned = inner->targetYawRate;
+        ((PlayerState*)inner)->targetYawRateSigned = ((PlayerState*)inner)->targetYawRate;
     }
-    d = inner->inputHeading - (u16)inner->bodyLeanAngle;
+    d = ((PlayerState*)inner)->inputHeading - (u16)((PlayerState*)inner)->bodyLeanAngle;
     if (d > 0x8000) {
-        d = d - 0xffff;
+        d -= 0xffff;
     }
     if (d < -0x8000) {
-        d = d + 0xffff;
+        d += 0xffff;
     }
-    inner->bodyLeanRate = (int)((f32)d / 182.044f);
+    ((PlayerState*)inner)->bodyLeanRate = (int)((f32)d / 182.044f);
     if (d < 0) {
-        inner->bodyLeanRateSigned = -inner->bodyLeanRate;
+        ((PlayerState*)inner)->bodyLeanRateSigned = -((PlayerState*)inner)->bodyLeanRate;
     } else {
-        inner->bodyLeanRateSigned = inner->bodyLeanRate;
+        ((PlayerState*)inner)->bodyLeanRateSigned = ((PlayerState*)inner)->bodyLeanRate;
     }
-    inner->cameraTargetObject = (void*)(*gCameraInterface)->getTarget();
-    cam = inner->cameraTargetObject;
+    ((PlayerState*)inner)->cameraTargetObject = (void*)(*gCameraInterface)->getTarget();
+    cam = ((PlayerState*)inner)->cameraTargetObject;
     if (cam != NULL) {
         dx = cam->anim.localPosX - obj->anim.localPosX;
         dz = cam->anim.localPosZ - obj->anim.localPosZ;
-        inner->targetObjectYaw = getAngle(-dx, -dz) & 0xffff;
-        inner->targetObjectDist = sqrtf(dx * dx + dz * dz);
-        inner->targetObjModelType = cam->anim.modelInstance->hitVolumes->flags & 0xf;
+        ((PlayerState*)inner)->targetObjectYaw = getAngle(-dx, -dz) & 0xffff;
+        ((PlayerState*)inner)->targetObjectDist = sqrtf(dx * dx + dz * dz);
+        ((PlayerState*)inner)->targetObjModelType = cam->anim.modelInstance->hitVolumes->flags & 0xf;
     }
-    d = inner->targetObjectYaw - (u16)inner->targetYaw;
+    d = ((PlayerState*)inner)->targetObjectYaw - (u16)((PlayerState*)inner)->targetYaw;
     if (d > 0x8000) {
-        d = d - 0xffff;
+        d -= 0xffff;
     }
     if (d < -0x8000) {
-        d = d + 0xffff;
+        d += 0xffff;
     }
-    inner->targetObjectBearing = (int)(f32)d;
+    ((PlayerState*)inner)->targetObjectBearing = (int)(f32)d;
     if (d < 0) {
-        inner->targetObjectBearingAbs = -inner->targetObjectBearing;
+        ((PlayerState*)inner)->targetObjectBearingAbs = -((PlayerState*)inner)->targetObjectBearing;
     } else {
-        inner->targetObjectBearingAbs = inner->targetObjectBearing;
+        ((PlayerState*)inner)->targetObjectBearingAbs = ((PlayerState*)inner)->targetObjectBearing;
     }
-    if (inner->flags3F1.b20 != 0) {
+    if (((PlayerState*)inner)->flags3F1.b20 != 0) {
         spd = sqrtf(baddieState->animSpeedA * baddieState->animSpeedA +
                     baddieState->animSpeedB * baddieState->animSpeedB);
         t = 0.0f;
         if (spd < t) {
             t = 0.0f;
         } else {
-            t = inner->maxSpeed;
+            t = ((PlayerState*)inner)->maxSpeed;
             if (spd > t) {
-                t = inner->maxSpeed;
+                t = ((PlayerState*)inner)->maxSpeed;
             } else {
                 t = spd;
             }
         }
-        if (1.0f == inner->targetAnimSpeed) {
-            inner->velSmoothRate = 0.25f;
+        if (1.0f == ((PlayerState*)inner)->targetAnimSpeed) {
+            ((PlayerState*)inner)->velSmoothRate = 0.25f;
         } else {
-            u = t * inner->curveSpeedScale;
+            u = t * ((PlayerState*)inner)->curveSpeedScale;
             idx = (int)u;
-            inner->velSmoothRate =
-                1.0f / Curve_EvalCatmullRom(inner->paramCurve0 + idx + 1, u - (f32)idx, 0);
+            ((PlayerState*)inner)->velSmoothRate =
+                1.0f / Curve_EvalCatmullRom((void*)(((PlayerState*)inner)->paramCurve0 + (idx + 1)), u - (f32)idx, 0);
         }
     } else {
         spd = baddieState->animSpeedA;
         if (spd < 0.0f) {
             t = 0.0f;
-        } else if (spd > inner->maxSpeed) {
-            t = inner->maxSpeed;
+        } else if (spd > ((PlayerState*)inner)->maxSpeed) {
+            t = ((PlayerState*)inner)->maxSpeed;
         } else {
             t = spd;
         }
-        u = t * inner->curveSpeedScale;
+        u = t * ((PlayerState*)inner)->curveSpeedScale;
         idx = (int)u;
-        inner->velSmoothRate =
-            1.0f / Curve_EvalCatmullRom(inner->paramCurve0 + idx + 1, u - (f32)idx, 0);
+        ((PlayerState*)inner)->velSmoothRate =
+            1.0f / Curve_EvalCatmullRom((void*)(((PlayerState*)inner)->paramCurve0 + (idx + 1)), u - (f32)idx, 0);
     }
-    u = t * inner->curveSpeedScale;
+    u = t * ((PlayerState*)inner)->curveSpeedScale;
     idx = (int)u;
-    inner->targetYawSmoothRate =
-        Curve_EvalCatmullRom(inner->paramCurve1 + idx + 1, u - (f32)idx, 0);
-    u = t * inner->curveSpeedScale;
+    ((PlayerState*)inner)->targetYawSmoothRate =
+        Curve_EvalCatmullRom((void*)(((PlayerState*)inner)->paramCurve1 + (idx + 1)), u - (f32)idx, 0);
+    u = t * ((PlayerState*)inner)->curveSpeedScale;
     idx = (int)u;
-    inner->targetYawRateLimit =
-        Curve_EvalCatmullRom(inner->paramCurve2 + idx + 1, u - (f32)idx, 0);
-    u = t * inner->curveSpeedScale;
+    ((PlayerState*)inner)->targetYawRateLimit =
+        Curve_EvalCatmullRom((void*)(((PlayerState*)inner)->paramCurve2 + (idx + 1)), u - (f32)idx, 0);
+    u = t * ((PlayerState*)inner)->curveSpeedScale;
     idx = (int)u;
-    inner->yawSmoothRate =
-        Curve_EvalCatmullRom(inner->paramCurve3 + idx + 1, u - (f32)idx, 0);
-    u = t * inner->curveSpeedScale;
+    ((PlayerState*)inner)->yawSmoothRate =
+        Curve_EvalCatmullRom((void*)(((PlayerState*)inner)->paramCurve3 + (idx + 1)), u - (f32)idx, 0);
+    u = t * ((PlayerState*)inner)->curveSpeedScale;
     idx = (int)u;
-    inner->yawRateLimit =
-        Curve_EvalCatmullRom(inner->paramCurve4 + idx + 1, u - (f32)idx, 0);
-    if (inner->flags3F0.b20 != 0) {
-        inner->targetYawSmoothRate = inner->targetYawSmoothRate * 4.0f;
-        inner->yawSmoothRate = inner->yawSmoothRate * 4.0f;
-        inner->velSmoothRate *= 0.25f;
+    ((PlayerState*)inner)->yawRateLimit =
+        Curve_EvalCatmullRom((void*)(((PlayerState*)inner)->paramCurve4 + (idx + 1)), u - (f32)idx, 0);
+    if (((PlayerState*)inner)->flags3F0.b20 != 0) {
+        f32 k;
+        ((PlayerState*)inner)->targetYawSmoothRate = ((PlayerState*)inner)->targetYawSmoothRate * (k = 4.0f);
+        ((PlayerState*)inner)->yawSmoothRate = ((PlayerState*)inner)->yawSmoothRate * k;
+        ((PlayerState*)inner)->velSmoothRate *= 0.25f;
     } else {
-        if (1.0f != inner->yawSmoothScale) {
-            f32 frac = (baddieState->animSpeedA - inner->moveParamValues[4]) /
-                       (inner->maxSpeed - inner->moveParamValues[4]);
-            inner->yawSmoothRate =
-                inner->yawSmoothRate * ((inner->yawSmoothScale - 1.0f) *
+        if (1.0f != ((PlayerState*)inner)->yawSmoothScale) {
+            f32 frac = (baddieState->animSpeedA - ((PlayerState*)inner)->moveParamValues[4]) /
+                       (((PlayerState*)inner)->maxSpeed - ((PlayerState*)inner)->moveParamValues[4]);
+            ((PlayerState*)inner)->yawSmoothRate =
+                ((PlayerState*)inner)->yawSmoothRate * ((((PlayerState*)inner)->yawSmoothScale - 1.0f) *
                                                             ((frac < 0.0f) ? 0.0f : ((frac > 1.0f) ? 1.0f : frac)) +
                                                         1.0f);
         }
     }
-    leanCurve = inner->leanCurve;
+    leanCurve = ((PlayerState*)inner)->leanCurve;
     if (leanCurve != NULL) {
-        leanRate = inner->targetYawRateSigned;
-        inner->leanCurveScale =
-            Curve_EvalCatmullRom(leanCurve + leanRate / 5 + 1, (f32)(leanRate % 5) / 5.0f, 0);
+        leanRate = ((PlayerState*)inner)->targetYawRateSigned;
+        ((PlayerState*)inner)->leanCurveScale =
+            Curve_EvalCatmullRom((void*)(leanCurve + (leanRate / 5 + 1)), (f32)(leanRate % 5) / 5.0f, 0);
     } else {
-        inner->leanCurveScale = 1.0f;
+        ((PlayerState*)inner)->leanCurveScale = 1.0f;
     }
     one = 1.0f;
-    inner->leanCurveScale = one;
-    if (inner->flags3F0.b20 == 0 && inner->waterDepth > 0.0f) {
-        inner->speedScale = (inner->waterDepth - 7.0f) / 18.0f;
-        v = (inner->speedScale < 0.0f)
+    ((PlayerState*)inner)->leanCurveScale = one;
+    if (((PlayerState*)inner)->flags3F0.b20 == 0 && ((PlayerState*)inner)->waterDepth > (v = 0.0f)) {
+        ((PlayerState*)inner)->speedScale = (((PlayerState*)inner)->waterDepth - 7.0f) / 18.0f;
+        v = (((PlayerState*)inner)->speedScale < 0.0f)
                 ? 0.0f
-                : ((inner->speedScale > one) ? one : inner->speedScale);
-        inner->speedScale = v;
-        inner->speedScale = -(0.5f * inner->speedScale - 1.0f);
+                : ((((PlayerState*)inner)->speedScale > one) ? one : ((PlayerState*)inner)->speedScale);
+        ((PlayerState*)inner)->speedScale = v;
+        ((PlayerState*)inner)->speedScale = -(0.5f * ((PlayerState*)inner)->speedScale - 1.0f);
     } else {
-        if (baddieState->curvesCollision.tiltPitchTarget > 0) {
-            inner->speedScale = (f32)baddieState->curvesCollision.tiltPitchTarget / 8192.0f;
-            v = inner->speedScale;
-            inner->speedScale = v < 0.0f ? 0.0f : v > 1.0f ? 1.0f : v;
-            inner->speedScale = -(0.3f * inner->speedScale - 1.0f);
+        if (baddieState->objectCollision.tiltPitchTarget > 0) {
+            ((PlayerState*)inner)->speedScale = (f32)baddieState->objectCollision.tiltPitchTarget / 8192.0f;
+            v = ((PlayerState*)inner)->speedScale;
+            ((PlayerState*)inner)->speedScale = v < 0.0f ? 0.0f : v > 1.0f ? 1.0f : v;
+            ((PlayerState*)inner)->speedScale = -(0.3f * ((PlayerState*)inner)->speedScale - 1.0f);
         } else {
-            inner->speedScale = 1.0f;
+            ((PlayerState*)inner)->speedScale = 1.0f;
         }
     }
-    if (inner->heldObj != NULL) {
-        inner->speedScale -= 0.1f;
+    if (((PlayerState*)inner)->heldObj != NULL) {
+        ((PlayerState*)inner)->speedScale -= 0.1f;
     }
-    v = inner->speedScale;
+    v = ((PlayerState*)inner)->speedScale;
     t = v < 0.5f ? 0.5f : v > 1.0f ? 1.0f : v;
-    inner->speedScale = t;
-    inner->flags360 &= ~0x1800000LL;
+    ((PlayerState*)inner)->speedScale = t;
+    ((PlayerState*)inner)->flags360 &= ~0x1800000LL;
 }
 
 void playerUpdateInputTimers(GameObject* obj, PlayerState* state, f32 fv) {
@@ -13723,13 +13645,14 @@ void playerUpdateInputTimers(GameObject* obj, PlayerState* state, f32 fv) {
 }
 
 void playerDoControls(GameObject* obj, PlayerState* state, f32 fv) {
+    u8 c;
+
     state->stickX = 0;
     state->stickY = 0;
     state->buttonsHeld = 0;
     state->buttonsJustPressed = 0;
     state->buttonsJustPressedIfNotBusy = 0;
-    if ((state->flags360 & 0x200000) == 0u && state->characterId != -1 && state->curAnimId != 0x44 &&
-        state->curAnimId != 0x4e) {
+    if ((state->flags360 & 0x200000) == 0u && state->characterId != -1 && (c = state->curAnimId) != 0x44 && c != 0x4e) {
         state->stickX = padGetStickX(0);
         state->stickY = padGetStickY(0);
         state->buttonsHeld = (u16)getButtonsHeld(0);
@@ -13774,11 +13697,11 @@ void playerUpdateVelocityFromMotion(GameObject* a, PlayerState* b, BaddieState* 
     if ((flags & 2) == 0 && (flags & 1) == 0) {
         f31v = baddieState->animSpeedA;
         f30v = baddieState->animSpeedB;
-        if (b->flags3F0.b20) {
-            f31v = f31v + b->waterCurrentVelA;
-            f30v = f30v + b->waterCurrentVelB;
+        if (((PlayerState*)b)->flags3F0.b20) {
+            f31v = f31v + ((PlayerState*)b)->waterCurrentVelA;
+            f30v = f30v + ((PlayerState*)b)->waterCurrentVelB;
         }
-        v.rotX = b->yaw;
+        v.rotX = ((PlayerState*)b)->yaw;
         v.rotY = 0;
         v.rotZ = 0;
         v.scale = 1.0f;
@@ -13787,27 +13710,22 @@ void playerUpdateVelocityFromMotion(GameObject* a, PlayerState* b, BaddieState* 
         v.z = 0.0f;
         setMatrixFromObjectPos(mtx, &v);
         Matrix_TransformPoint(mtx, f30v, 0.0f, -f31v, &a->anim.velocityX, &oy, &a->anim.velocityZ);
-        a->anim.velocityX = a->anim.velocityX + b->pushVelX;
-        a->anim.velocityZ = a->anim.velocityZ + b->pushVelZ;
+        a->anim.velocityX = a->anim.velocityX + ((PlayerState*)b)->pushVelX;
+        a->anim.velocityZ = a->anim.velocityZ + ((PlayerState*)b)->pushVelZ;
     } else {
-        int cosI = (int)mathSinf(3.1415927f * (f32)b->yaw / 32768.0f);
-        int sinI = (int)mathCosf(3.1415927f * (f32)b->yaw / 32768.0f);
+        int cosI = (int)mathSinf(3.1415927f * (f32)((PlayerState*)b)->yaw / 32768.0f);
+        int sinI = (int)mathCosf(3.1415927f * (f32)((PlayerState*)b)->yaw / 32768.0f);
         baddieState->animSpeedB = a->anim.velocityX * (f32)sinI - a->anim.velocityZ * (f32)cosI;
         baddieState->animSpeedA = -a->anim.velocityZ * (f32)sinI - a->anim.velocityX * (f32)cosI;
     }
 
     if ((baddieState->flags0 & 0x200000) == 0) {
-        a->anim.velocityY = a->anim.velocityY * powfBitEstimate(0.97f, timeDelta);
+        a->anim.velocityY *= powfBitEstimate(0.97f, timeDelta);
         a->anim.velocityY = a->anim.velocityY - baddieState->gravity * timeDelta;
     }
 }
 
-extern f32 lbl_803E7EA4;
-extern f32 lbl_803E7EE0;
-extern f32 lbl_803E7F14;
-
 void playerUpdateSurfaceResponse(GameObject* obj, PlayerState* state, PlayerState* cfg, f32 dt) {
-    CurvesCollisionState* collision = &cfg->baddie.curvesCollision;
     u32 b;
     void* found;
     int iv;
@@ -13825,28 +13743,28 @@ void playerUpdateSurfaceResponse(GameObject* obj, PlayerState* state, PlayerStat
     found = 0;
     velMag = dt;
     {
-        f32 z = lbl_803E7EE0;
+        f32 z = 1.0f;
         state->targetAnimSpeed = z;
         state->yawSmoothScale = z;
     }
     state->velSmoothRateBase = 0.06f;
     state->surfaceType = 0;
     b = state->flags3F0.b20;
-    if (b == 0 || (b != 0 && -1e+05f != collision->resultWaterY)) {
-        state->waterSurfaceY = collision->resultWaterY;
+    if (b == 0 || (b != 0 && -1e+05f != cfg->baddie.objectCollision.resultWaterY)) {
+        state->waterSurfaceY = cfg->baddie.objectCollision.resultWaterY;
     }
     if (-1e+05f != state->waterSurfaceY) {
         state->waterDepth = state->waterSurfaceY - obj->anim.worldPosY;
     } else {
-        state->waterDepth = lbl_803E7EA4;
+        state->waterDepth = 0.0f;
     }
     state->flags3F1.b01 = 0;
-    clamp = lbl_803E7EA4;
-    pushX = lbl_803E7EA4;
-    pushZ = lbl_803E7EA4;
-    if ((collision->surfaceFlags & 0x10) != 0) {
+    clamp = 0.0f;
+    pushX = 0.0f;
+    pushZ = 0.0f;
+    if ((cfg->baddie.objectCollision.surfaceFlags & 0x10) != 0) {
         state->flags3F1.b01 = 1;
-        state->surfaceType = collision->segmentHits.surfaceTypes[0];
+        state->surfaceType = cfg->baddie.objectCollision.segmentHits.surfaceTypes[0];
         switch (state->surfaceType) {
         case SURFACE_ICE:
             state->targetAnimSpeed = 0.055f;
@@ -13854,14 +13772,12 @@ void playerUpdateSurfaceResponse(GameObject* obj, PlayerState* state, PlayerStat
             state->velSmoothRateBase = 0.13f;
             break;
         case SURFACE_SNOW:
-            fv2 = lbl_803E7EE0;
-            state->targetAnimSpeed = fv2;
+            fv2 = state->targetAnimSpeed = 1.0f;
             state->yawSmoothScale = fv2;
             state->velSmoothRateBase = 0.05f;
             break;
         case 6:
-            state->hitIntervalTimer -= dt;
-            if (state->hitIntervalTimer <= 0) {
+            if ((state->hitIntervalTimer -= dt) <= 0) {
                 state->hitIntervalTimer = 0x3c;
                 ObjHits_RecordObjectHit(obj, NULL, 0x14, 2, 0);
             }
@@ -13870,12 +13786,11 @@ void playerUpdateSurfaceResponse(GameObject* obj, PlayerState* state, PlayerStat
             queryParams[0] = 500.0f;
             found = (void*)objGetNearestTypeTo(CONVEYOR_SURFACE_OBJGROUP, obj, queryParams);
             if (found != 0) {
-                DIM2_CONVEYOR_INTERFACE(found)->getScrollVector((GameObject*)found, obj, lbl_803E7EE0, &pushX, &pushZ);
+                DIM2_CONVEYOR_INTERFACE(found)->getScrollVector((GameObject*)found, obj, 1.0f, &pushX, &pushZ);
             }
             break;
         case SURFACE_LAVA:
-            state->hitIntervalTimer -= dt;
-            if (state->hitIntervalTimer <= 0) {
+            if ((state->hitIntervalTimer -= dt) <= 0) {
                 state->hitIntervalTimer = 0x3c;
                 ObjPath_GetPointWorldPosition(obj, 0xb, &pos[0], &pos[1], &pos[2], 0);
                 ObjHits_RecordPositionHit(obj, NULL, 0x14, 2, -1, pos[0], pos[1], pos[2]);
@@ -13885,7 +13800,7 @@ void playerUpdateSurfaceResponse(GameObject* obj, PlayerState* state, PlayerStat
             ObjHits_RecordObjectHit(obj, NULL, 1, 0, 0);
             break;
         case 28:
-            if (mainGetBit(0x21) == 0) {
+            if (mainGetBit(GAMEBIT_PlayerPeriodicHitImmune) == 0) {
                 state->periodicHitTimer += dt;
                 if (0x78 < state->periodicHitTimer) {
                     state->periodicHitTimer -= 0x78;
@@ -13901,42 +13816,39 @@ void playerUpdateSurfaceResponse(GameObject* obj, PlayerState* state, PlayerStat
             } else {
                 state->sinkOffsetY = -(0.04f * dt - state->sinkOffsetY);
                 if (gPlayerSinkSfxTimer > clamp) {
-                    gPlayerSinkSfxTimer = gPlayerSinkSfxTimer - dt;
+                    gPlayerSinkSfxTimer -= dt;
                 } else {
                     Sfx_PlayFromObject(obj, SFXTRIG_dn_boar1_c_208);
-                    gPlayerSinkSfxTimer = (f32)randomGetRange(0x27, 0x3c);
+                    gPlayerSinkSfxTimer = randomGetRange(0x27, 0x3c);
                 }
             }
             iv = trackGetHeight(obj, obj->anim.localPosX, obj->anim.localPosY, obj->anim.localPosZ, &nearList, 0, 0x20);
             velMag = -state->sinkOffsetY;
-            if (1 < iv) {
-                velMag += nearList[0]->height - nearList[iv - 1]->height;
-                if (velMag > 25.0f) {
-                    PlayerState* inner = obj->extra;
-                    PlayerStatus* p = inner->playerStatus;
-                    iv = p->health;
-                    iv = iv - 1;
-                    if (iv < 0) {
-                        iv = 0;
-                    } else if (iv > p->maxHealth) {
-                        iv = p->maxHealth;
-                    }
-                    p->health = (s8)iv;
-                    if (inner->playerStatus->health <= 0) {
-                        playerDie(obj);
-                    }
+            if (1 < iv && (velMag = velMag + (nearList[0]->height - nearList[iv - 1]->height), velMag > 25.0f)) {
+                PlayerState* inner;
+                PlayerStatus* p = ((PlayerState*)(inner = obj->extra))->playerStatus;
+                iv = p->health;
+                iv -= 1;
+                if (iv < 0) {
+                    iv = 0;
+                } else if (iv > p->maxHealth) {
+                    iv = p->maxHealth;
+                }
+                p->health = (s8)iv;
+                if ((inner->playerStatus)->health <= 0) {
+                    playerDie(obj);
                 }
             }
             break;
         case 31:
-            mainSetBits(0x643, 1);
+            mainSetBits(GAMEBIT_PlayerTouchedSurface31, 1);
             break;
         default:
             state->hitIntervalTimer = 0;
             {
                 f32 zero;
                 f32 sink = state->sinkOffsetY;
-                zero = lbl_803E7EA4;
+                zero = 0.0f;
                 if (sink < zero) {
                     fv2 = 0.1f * cfg->baddie.animSpeedA + sink;
                     state->sinkOffsetY = (fv2 < zero) ? fv2 : zero;
@@ -13945,12 +13857,10 @@ void playerUpdateSurfaceResponse(GameObject* obj, PlayerState* state, PlayerStat
             }
             break;
         }
-        if (velMag != lbl_803E7EA4) {
-            damp = lbl_803E7F14;
-            r = -(0.05f * velMag - lbl_803E7EE0);
-            damp = (damp > r) ? damp : r;
-            obj->anim.velocityX = obj->anim.velocityX * powfBitEstimate(damp, dt);
-            obj->anim.velocityZ = obj->anim.velocityZ * powfBitEstimate(damp, dt);
+        if (velMag != (r = 0.0f)) {
+            damp = ((damp = 0.2f) > (r = -(0.05f * velMag - 1.0f))) ? damp : r;
+            obj->anim.velocityX *= powfBitEstimate(damp, dt);
+            obj->anim.velocityZ *= powfBitEstimate(damp, dt);
         }
     }
     r = interpolate(pushX - state->pushVelX, 0.02f, timeDelta);
@@ -13962,10 +13872,10 @@ void playerUpdateSurfaceResponse(GameObject* obj, PlayerState* state, PlayerStat
         state->pushVelZ = state->pushVelZ * powfBitEstimate(0.9f, timeDelta);
     }
     if (state->pushVelX > -0.01f && state->pushVelX < 0.01f) {
-        state->pushVelX = lbl_803E7EA4;
+        state->pushVelX = 0.0f;
     }
     if (state->pushVelZ > -0.01f && state->pushVelZ < 0.01f) {
-        state->pushVelZ = lbl_803E7EA4;
+        state->pushVelZ = 0.0f;
     }
 }
 
@@ -13978,8 +13888,8 @@ void playerProcessMessages(GameObject* obj, PlayerState* inner, PlayerState* sta
         switch (msg) {
         case 0x80002:
             inner->queuedItemCommand = (s16)param;
-            if (state->baddie.targetObj != NULL &&
-                (param == GAMEBIT_STAFF_ABILITY_FIRE_BLASTER || param == GAMEBIT_STAFF_ABILITY_FREEZE_BLAST)) {
+            if (state->baddie.targetObj != NULL && ((int)param == GAMEBIT_STAFF_ABILITY_FIRE_BLASTER ||
+                                                    (int)param == GAMEBIT_STAFF_ABILITY_FREEZE_BLAST)) {
                 inner->deferredItemCommand = (s16)param;
                 inner->queuedItemCommand = -1;
             }
@@ -14003,9 +13913,9 @@ void playerProcessMessages(GameObject* obj, PlayerState* inner, PlayerState* sta
                 obj->anim.velocityZ = spd * dz;
                 obj->anim.velocityY = spd;
             }
-            (*gPlayerInterface)->setState((void*)obj, (void*)state, 0x21);
+            (*gPlayerInterface)->setState(obj, &state->baddie, 0x21);
             state->baddie.stateExitFn = NULL;
-            Player_ApplyStatusDamage(obj, param);
+            Player_ApplyStatusDamage(obj, (int)param);
             inner->isHoldingObject = 0;
             if (inner->heldObj != NULL) {
                 s16 typ = (inner->heldObj)->anim.romDefNo;
@@ -14036,9 +13946,9 @@ void playerProcessMessages(GameObject* obj, PlayerState* inner, PlayerState* sta
                 obj->anim.velocityZ = spd * -dz;
                 obj->anim.velocityY = spd;
             }
-            (*gPlayerInterface)->setState((void*)obj, (void*)state, 0x21);
+            (*gPlayerInterface)->setState(obj, &state->baddie, 0x21);
             state->baddie.stateExitFn = NULL;
-            Player_ApplyStatusDamage(obj, param);
+            Player_ApplyStatusDamage(obj, (int)param);
             inner->isHoldingObject = 0;
             if (inner->heldObj != NULL) {
                 s16 typ = (inner->heldObj)->anim.romDefNo;
@@ -14070,10 +13980,10 @@ void playerProcessMessages(GameObject* obj, PlayerState* inner, PlayerState* sta
                 obj->anim.velocityZ = spd * -dz;
                 obj->anim.velocityY = spd;
             }
-            (*gPlayerInterface)->setState((void*)obj, (void*)state, 0x21);
+            (*gPlayerInterface)->setState(obj, &state->baddie, 0x21);
             state->baddie.stateExitFn = NULL;
             ObjAnim_SetCurrentMove(obj, 0x450, 0.0f, 0);
-            Player_ApplyStatusDamage(obj, param);
+            Player_ApplyStatusDamage(obj, (int)param);
             inner->isHoldingObject = 0;
             if (inner->heldObj != NULL) {
                 s16 typ = (inner->heldObj)->anim.romDefNo;
@@ -14113,7 +14023,7 @@ void playerProcessMessages(GameObject* obj, PlayerState* inner, PlayerState* sta
                     }
                     mainSetBits(inner->triggerGameBitPtr[0], 1);
                     (*gObjectTriggerInterface)->setObjects(p->anim.romDefNo, 0, 0);
-                    (*gObjectTriggerInterface)->runSequence(0, (void*)obj, -1);
+                    (*gObjectTriggerInterface)->runSequence(0, obj, -1);
                 }
             } else {
                 f32 k;
@@ -14126,7 +14036,7 @@ void playerProcessMessages(GameObject* obj, PlayerState* inner, PlayerState* sta
                     r = p->anim.rootMotionScale / p->anim.modelInstance->rootMotionScaleBase;
                 }
                 (*gObjectTriggerInterface)->setObjects(p->anim.romDefNo, 0, 0);
-                (*gObjectTriggerInterface)->runSequence(0, (void*)obj, -1);
+                (*gObjectTriggerInterface)->runSequence(0, obj, -1);
             }
             inner->interactObject = p;
             inner->unk688 = inner->triggerGameBitPtr[1];
@@ -14149,8 +14059,8 @@ void playerProcessMessages(GameObject* obj, PlayerState* inner, PlayerState* sta
                 if (mdl != NULL && mdl->file != NULL && (mdl->file->flags & 0x8000) == 0) {
                     inner->heldObj->lightColorSlot = obj->lightColorSlot;
                 }
-                inner->unk7FC = (f32)(param >> 0x10) / 10.0f;
-                (*gPlayerInterface)->setState((void*)obj, (void*)state, 5);
+                inner->unk7FC = (f32)((int)param >> 0x10) / 10.0f;
+                (*gPlayerInterface)->setState(obj, &state->baddie, 5);
                 state->baddie.stateExitFn = (BaddieStateExitFn)playerStagedMarkTeleported;
                 if (gPlayerPathObject != 0 && inner->flags3F4.b40 != 0) {
                     inner->staffActionRequest = 1;
@@ -14167,8 +14077,8 @@ void playerProcessMessages(GameObject* obj, PlayerState* inner, PlayerState* sta
                 if (mdl != NULL && mdl->file != NULL && (mdl->file->flags & 0x8000) == 0) {
                     inner->heldObj->lightColorSlot = obj->lightColorSlot;
                 }
-                inner->unk7FC = (f32)(param >> 0x10);
-                (*gPlayerInterface)->setState((void*)obj, (void*)state, 5);
+                inner->unk7FC = (f32)((int)param >> 0x10);
+                (*gPlayerInterface)->setState(obj, &state->baddie, 5);
                 state->baddie.stateExitFn = (BaddieStateExitFn)playerStagedMarkTeleported;
                 if (gPlayerPathObject != 0 && inner->flags3F4.b40 != 0) {
                     inner->staffActionRequest = 1;
@@ -14203,7 +14113,7 @@ int player_SeqFn(GameObject* obj, GameObject* obj2, ObjSeqState* seq, int endFla
         Shield_setMode(gPlayerStaffObject, 0);
     }
     playerStaffInit(obj, inner);
-    if (gPlayerEggObject == NULL && Obj_IsLoadingLocked() != 0) {
+    if (gPlayerEggObject == NULL && (u8)Obj_CanSetupObject() != 0) {
         gPlayerEggObject = objSetupObject(Obj_AllocObjectSetup(0x18, 0x66a), 4, -1, -1, obj->anim.parent);
         ObjLink_AttachChild(obj, gPlayerEggObject, 3);
     }
@@ -14213,7 +14123,7 @@ int player_SeqFn(GameObject* obj, GameObject* obj2, ObjSeqState* seq, int endFla
             gPlayerEggObject->anim.flags |= 0x4000;
         }
     }
-    if (gPlayerStaffObject == NULL && Obj_IsLoadingLocked() != 0) {
+    if (gPlayerStaffObject == NULL && (u8)Obj_CanSetupObject() != 0) {
         gPlayerStaffObject =
             (GameObject*)objSetupObject(Obj_AllocObjectSetup(0x24, 0x773), 5, -1, -1, obj->anim.parent);
     }
@@ -14226,7 +14136,7 @@ int player_SeqFn(GameObject* obj, GameObject* obj2, ObjSeqState* seq, int endFla
         inner->animState = -1;
     }
     ObjHits_DisableObject(obj);
-    inner->flags360 &= ~2LL;
+    inner->flags360 &= ~PLAYER_FLAG_HITDETECT;
     if (seq->movementState != 0) {
         s8 c;
         inner->flags360 &= ~PLAYER_FLAG_AIM_READY;
@@ -14373,7 +14283,7 @@ int player_SeqFn(GameObject* obj, GameObject* obj2, ObjSeqState* seq, int endFla
                 }
                 if (obj->anim.currentMove != mv) {
                     ObjAnim_SetCurrentMove(obj, mv, 0.0f, 0);
-                    ObjAnim_SetCurrentEventStepFrames((ObjAnimComponent*)obj, 1);
+                    ObjAnim_SetCurrentEventStepFrames(obj, 1);
                 }
             }
             ObjAnim_AdvanceCurrentMove(obj, 0.005f, timeDelta, 0);
@@ -14391,10 +14301,10 @@ int player_SeqFn(GameObject* obj, GameObject* obj2, ObjSeqState* seq, int endFla
                     seq->movementState = 6;
                 }
                 if (inner->focusObject != NULL) {
-                    (*gPlayerInterface)->setState((void*)obj, (void*)inner, 0x18);
+                    (*gPlayerInterface)->setState(obj, &inner->baddie, 0x18);
                     inner->baddie.stateExitFn = (BaddieStateExitFn)playerStagedClearActiveMove;
                 } else {
-                    (*gPlayerInterface)->setState((void*)obj, (void*)inner, 1);
+                    (*gPlayerInterface)->setState(obj, &inner->baddie, 1);
                     inner->baddie.stateExitFn = playerStagedRestoreDefaultControl;
                     inner->baddie.prevControlMode = 1;
                 }
@@ -14499,7 +14409,7 @@ int player_SeqFn(GameObject* obj, GameObject* obj2, ObjSeqState* seq, int endFla
                     f32 fz3 = 0.0f;
                     inner->baddie.moveInputX = fz3;
                     inner->baddie.moveInputZ = fz3;
-                    (*gPlayerInterface)->setOverride((void*)obj2);
+                    (*gPlayerInterface)->setOverride(obj2);
                     inner->baddie.pressedButtons = 0;
                     inner->baddie.heldButtons = 0;
                     obj->userData1 = 0;
@@ -14509,7 +14419,7 @@ int player_SeqFn(GameObject* obj, GameObject* obj2, ObjSeqState* seq, int endFla
                     inner->emissionState = 0;
                     playerUpdateMotionState(obj, inner, &inner->baddie);
                     (*gPlayerInterface)
-                        ->update((void*)obj, (void*)inner, timeDelta, timeDelta, gPlayerStateHandlers,
+                        ->update(obj, &inner->baddie, timeDelta, timeDelta, gPlayerStateHandlers,
                                  &gPlayerDefaultStateHandler);
                 }
             } else {
@@ -14522,7 +14432,7 @@ int player_SeqFn(GameObject* obj, GameObject* obj2, ObjSeqState* seq, int endFla
                 }
                 obj->anim.localPosX = dist * dx2 + seq->posOffsetX;
                 obj->anim.localPosZ = dist * dz2 + seq->posOffsetZ;
-                (*gPlayerInterface)->setOverride((void*)obj2);
+                (*gPlayerInterface)->setOverride(obj2);
                 inner->baddie.pressedButtons = 0;
                 inner->baddie.heldButtons = 0;
                 obj->userData1 = 0;
@@ -14532,13 +14442,13 @@ int player_SeqFn(GameObject* obj, GameObject* obj2, ObjSeqState* seq, int endFla
                 inner->emissionState = 0;
                 playerUpdateMotionState(obj, inner, &inner->baddie);
                 (*gPlayerInterface)
-                    ->update((void*)obj, (void*)inner, timeDelta, timeDelta, gPlayerStateHandlers,
+                    ->update(obj, &inner->baddie, timeDelta, timeDelta, gPlayerStateHandlers,
                              &gPlayerDefaultStateHandler);
             }
             gPlayerSeqWalkPrevDist = dist;
         }
         if (seq->movementState == 0) {
-            (*gPlayerInterface)->setState((void*)obj, (void*)inner, 1);
+            (*gPlayerInterface)->setState(obj, &inner->baddie, 1);
             inner->baddie.stateExitFn = playerStagedRestoreDefaultControl;
             inner->baddie.prevControlMode = 1;
         }
@@ -14562,7 +14472,7 @@ int player_SeqFn(GameObject* obj, GameObject* obj2, ObjSeqState* seq, int endFla
             case 3: {
                 f32 best;
                 u8 found;
-                void* objs = objGetAllOfType(10, &objCount);
+                void* objs = objGetAllOfType(VEHICLE_OBJECT_GROUP, &objCount);
                 found = 0;
                 best = 10000.0f;
                 for (endFlag = 0; endFlag < objCount; endFlag++) {
@@ -14590,9 +14500,9 @@ int player_SeqFn(GameObject* obj, GameObject* obj2, ObjSeqState* seq, int endFla
                     seq->flags &= ~4;
                     switch (cand->anim.romDefNo) {
                     case 0x72:
-                    case 0x38c:
+                    case SNOWBIKE_CR_BIKE_OBJ:
                         Music_Trigger(MUSICTRIG_drako_2, 1);
-                        mainSetBits(0xc1f, 0);
+                        mainSetBits(GAMEBIT_DIM_WarpActive0C1F, 0);
                         inner->moveSequence = gPlayerMotionTuning.moveSequences[0];
                         inner->moveSequenceFlags = 3;
                         ObjAnim_SetCurrentMove(obj, 0x17, 0.0f, 1);
@@ -14632,10 +14542,10 @@ int player_SeqFn(GameObject* obj, GameObject* obj2, ObjSeqState* seq, int endFla
                         ObjAnim_SetCurrentMove(obj, 0xf8, 0.0f, 1);
                     }
                     if (arrayIndexOf(gPlayerAnimSpeedThresholds.rideableObjectIds, 4, cand->anim.romDefNo) != -1) {
-                        (*gPlayerInterface)->setState((void*)obj, (void*)inner, 0x1a);
+                        (*gPlayerInterface)->setState(obj, &inner->baddie, 0x1a);
                         inner->baddie.stateExitFn = (BaddieStateExitFn)playerStagedClearActiveMove;
                     } else {
-                        (*gPlayerInterface)->setState((void*)obj, (void*)inner, 0x18);
+                        (*gPlayerInterface)->setState(obj, &inner->baddie, 0x18);
                         inner->baddie.stateExitFn = (BaddieStateExitFn)playerStagedClearActiveMove;
                     }
                 }
@@ -14652,10 +14562,10 @@ int player_SeqFn(GameObject* obj, GameObject* obj2, ObjSeqState* seq, int endFla
                 (*gObjectTriggerInterface)->setCamVars(0x45, 0, 0, 0);
                 inner->moveSequence = NULL;
                 if (obj2 != NULL && obj2->anim.romDefNo == 0x22) {
-                    (*gPlayerInterface)->setState((void*)obj, (void*)inner, 0x16);
+                    (*gPlayerInterface)->setState(obj, &inner->baddie, 0x16);
                     inner->baddie.stateExitFn = NULL;
                 } else {
-                    (*gPlayerInterface)->setState((void*)obj, (void*)inner, 0x18);
+                    (*gPlayerInterface)->setState(obj, &inner->baddie, 0x18);
                     inner->baddie.stateExitFn = (BaddieStateExitFn)playerStagedClearActiveMove;
                 }
                 break;
@@ -14676,19 +14586,19 @@ int player_SeqFn(GameObject* obj, GameObject* obj2, ObjSeqState* seq, int endFla
             }
             case 6:
                 (*gObjectTriggerInterface)->setCamVars(CAMERA_MODE_VIEWFINDER_RESOURCE_ID, 0, 0, 0);
-                (*gPlayerInterface)->setState((void*)obj, (void*)inner, 0x17);
+                (*gPlayerInterface)->setState(obj, &inner->baddie, 0x17);
                 inner->baddie.stateExitFn = NULL;
                 break;
             case 7:
                 seq->flags &= ~3;
-                (*gPlayerInterface)->setState((void*)obj, obj->extra, 0x3e);
+                (*gPlayerInterface)->setState(obj, &inner->baddie, 0x3e);
                 inner->baddie.stateExitFn = NULL;
                 inner->flags360 |= 1LL;
                 obj->anim.flags |= 8;
                 break;
             case 8: {
                 seq->flags = seq->savedFlags;
-                (*gPlayerInterface)->setState((void*)obj, obj->extra, 1);
+                (*gPlayerInterface)->setState(obj, &inner->baddie, 1);
                 inner->baddie.stateExitFn = playerStagedRestoreDefaultControl;
                 inner->flags360 &= ~0x1LL;
                 obj->anim.flags &= ~8;
@@ -14723,7 +14633,7 @@ int player_SeqFn(GameObject* obj, GameObject* obj2, ObjSeqState* seq, int endFla
                 (*gObjectTriggerInterface)
                     ->setOverridePos(spd * -mathSinf(3.1415927f * (f32)((PlayerState*)obj2)->targetYaw / 32768.0f), dy2,
                                      spd * -mathCosf(3.1415927f * (f32)((PlayerState*)obj2)->targetYaw / 32768.0f));
-                (*gObjectTriggerInterface)->runSequence(obj->userData1, (void*)obj, -1);
+                (*gObjectTriggerInterface)->runSequence((int)obj->userData1, obj, -1);
                 break;
             }
             case 0xf:
@@ -14757,7 +14667,7 @@ int player_SeqFn(GameObject* obj, GameObject* obj2, ObjSeqState* seq, int endFla
                         }
                     }
                     inner->flags360 |= 0x800000LL;
-                    (*gPlayerInterface)->setState((void*)obj, (void*)inner, 1);
+                    (*gPlayerInterface)->setState(obj, &inner->baddie, 1);
                     inner->baddie.stateExitFn = playerStagedRestoreDefaultControl;
                 }
                 break;
@@ -14787,11 +14697,11 @@ int player_SeqFn(GameObject* obj, GameObject* obj2, ObjSeqState* seq, int endFla
                 staffToggle(obj, 0);
                 break;
             case 0x1d:
-                (*gPlayerInterface)->setState((void*)obj, (void*)inner, 0x1a);
+                (*gPlayerInterface)->setState(obj, &inner->baddie, 0x1a);
                 inner->baddie.stateExitFn = (BaddieStateExitFn)playerStagedClearActiveMove;
                 break;
             case 0x1e:
-                (*gPlayerInterface)->setState((void*)obj, (void*)inner, 1);
+                (*gPlayerInterface)->setState(obj, &inner->baddie, 1);
                 inner->baddie.stateExitFn = playerStagedRestoreDefaultControl;
                 break;
             case 0x1f:
@@ -14820,7 +14730,7 @@ int player_SeqFn(GameObject* obj, GameObject* obj2, ObjSeqState* seq, int endFla
                 break;
             case 1:
                 if (inner->interactObject != 0) {
-                    ObjMsg_SendToObject((void*)inner->interactObject, 0x7000b, (void*)obj, 0);
+                    ObjMsg_SendToObject(inner->interactObject, 0x7000b, obj, 0);
                     inner->interactObject = NULL;
                 }
                 break;
@@ -14878,17 +14788,17 @@ int player_SeqFn(GameObject* obj, GameObject* obj2, ObjSeqState* seq, int endFla
                 break;
             case 0x2a:
                 if ((*gMapEventInterface)->getMapAct(0xb) == 7) {
-                    getEnvfxActImmediately((void*)obj, (void*)obj, 0x1fb, 0);
-                    getEnvfxActImmediately((void*)obj, (void*)obj, 0x1ff, 0);
-                    getEnvfxActImmediately((void*)obj, (void*)obj, 0x249, 0);
-                    getEnvfxActImmediately((void*)obj, (void*)obj, 0x1fd, 0);
+                    getEnvfxActImmediately(obj, obj, 0x1fb, 0);
+                    getEnvfxActImmediately(obj, obj, 0x1ff, 0);
+                    getEnvfxActImmediately(obj, obj, 0x249, 0);
+                    getEnvfxActImmediately(obj, obj, 0x1fd, 0);
                 } else {
-                    getEnvfxActImmediately((void*)obj, (void*)obj, 0x217, 0);
-                    getEnvfxActImmediately((void*)obj, (void*)obj, 0x216, 0);
-                    getEnvfxActImmediately((void*)obj, (void*)obj, 0x22e, 0);
-                    getEnvfxActImmediately((void*)obj, (void*)obj, 0x218, 0);
-                    getEnvfxActImmediately((void*)obj, (void*)obj, 0x84, 0);
-                    getEnvfxActImmediately((void*)obj, (void*)obj, 0x8a, 0);
+                    getEnvfxActImmediately(obj, obj, 0x217, 0);
+                    getEnvfxActImmediately(obj, obj, 0x216, 0);
+                    getEnvfxActImmediately(obj, obj, 0x22e, 0);
+                    getEnvfxActImmediately(obj, obj, 0x218, 0);
+                    getEnvfxActImmediately(obj, obj, 0x84, 0);
+                    getEnvfxActImmediately(obj, obj, 0x8a, 0);
                 }
                 skySetLightIndex(0, 0.0f);
                 break;
@@ -14935,7 +14845,7 @@ int player_SeqFn(GameObject* obj, GameObject* obj2, ObjSeqState* seq, int endFla
     if (gPlayerPathObject->anim.classId == 0x2d) {
         objSetAnimField48to0(gPlayerPathObject);
     }
-    staffAnimate(obj, (void*)inner, timeDelta);
+    staffAnimate(obj, inner, timeDelta);
     if (gPlayerPathObject != NULL && (inner->flags3F4.b40) != 0) {
         gPlayerPathObject->objectFlags &= ~7;
         if (inner->staffGrown == 0) {
@@ -14944,56 +14854,54 @@ int player_SeqFn(GameObject* obj, GameObject* obj2, ObjSeqState* seq, int endFla
     }
     inner->flags360 |= PLAYER_FLAG_TELEPORTED;
     objAudioDispatchAnimEvents(obj, &seq->animEvents, inner->animSoundId, inner->footPoints,
-                               &inner->baddie.curvesCollision, inner->baddie.animSpeedA, 1.0f);
+                               &inner->baddie.objectCollision, inner->baddie.animSpeedA, 1.0f);
     return result;
 }
 
 void playerUpdateTargetSelection(GameObject* obj, PlayerState* inner, PlayerState* inner2) {
-    GameObject* target = (*gCameraInterface)->getOverrideTarget();
+    GameObject* target = (GameObject*)(*gCameraInterface)->getOverrideTarget();
     u32 v = inner->flags3F4.b40;
 
-    if (v == 0) {
-        return;
-    }
-
-    if ((inner->flags360 & 0x10) != 0) {
-        if (gPlayerPathObject != NULL && v != 0) {
-            inner->staffActionRequest = 2;
-            inner->flags3F4.b08 = 0;
-        }
-        inner2->baddie.hasTarget = 1;
-        if (target != NULL) {
-            inner2->baddie.targetObj = (void*)target;
-        } else {
-            f32 dist = 500.0f;
-            inner2->baddie.targetObj = objGetNearestTypeTo(3, obj, &dist);
-        }
-    } else {
-        if (target != NULL) {
-            if ((GameObject*)inner2->baddie.targetObj != target) {
-                inner2->baddie.hasTarget = 0;
-                if ((target->anim.hitVolumeBounds->flags & 0xf) == 1) {
-                    if (gPlayerPathObject != NULL) {
-                        u32 targetFlag = inner->flags3F4.b40;
-                        if (targetFlag != 0) {
-                            inner->staffActionRequest = 2;
-                            inner->flags3F4.b08 = 0;
-                        }
-                    }
-                    inner2->baddie.hasTarget = 1;
-                }
+    if (v != 0) {
+        if ((inner->flags360 & 0x10) != 0) {
+            if (gPlayerPathObject != NULL && v != 0) {
+                inner->staffActionRequest = 2;
+                inner->flags3F4.b08 = 0;
             }
-            inner2->baddie.targetObj = (void*)target;
+            inner2->baddie.hasTarget = 1;
+            if (target != NULL) {
+                inner2->baddie.targetObj = (void*)target;
+            } else {
+                f32 dist = 500.0f;
+                inner2->baddie.targetObj = objGetNearestTypeTo(3, obj, &dist);
+            }
         } else {
-            inner2->baddie.targetObj = 0;
-            inner2->baddie.hasTarget = 0;
+            if (target != NULL) {
+                if ((GameObject*)inner2->baddie.targetObj != target) {
+                    inner2->baddie.hasTarget = 0;
+                    if ((target->anim.hitVolumeBounds->flags & 0xf) == 1) {
+                        if (gPlayerPathObject != NULL) {
+                            u32 targetFlag = inner->flags3F4.b40;
+                            if (targetFlag != 0) {
+                                inner->staffActionRequest = 2;
+                                inner->flags3F4.b08 = 0;
+                            }
+                        }
+                        inner2->baddie.hasTarget = 1;
+                    }
+                }
+                inner2->baddie.targetObj = (void*)target;
+            } else {
+                inner2->baddie.targetObj = 0;
+                inner2->baddie.hasTarget = 0;
+            }
         }
-    }
-    if ((int*)inner2->baddie.targetObj != NULL) {
-        enemy_getCurveParams((GameObject*)inner2->baddie.targetObj, (int*)&inner->flags884, &inner->animSpeedDecay,
-                             &inner->animSpeedStart);
-    } else {
-        inner->deferredItemCommand = -1;
+        if ((int*)inner2->baddie.targetObj != NULL) {
+            enemy_getCurveParams((GameObject*)inner2->baddie.targetObj, (int*)&inner->flags884, &inner->animSpeedDecay,
+                                 &inner->animSpeedStart);
+        } else {
+            inner->deferredItemCommand = -1;
+        }
     }
 }
 
@@ -15014,7 +14922,7 @@ void playerAnimate(GameObject* obj, PlayerState* state, f32 fv) {
     playerShadowClearPositionOverride(obj);
     state->emissionState = 0;
     state->flags360 &= ~PLAYER_FLAG_NO_POS_VELOCITY;
-    state->baddie.flags0 |= 0x1000000;
+    *(int*)state |= 0x1000000;
     playerUpdateMotionState(obj, state, &state->baddie);
     if ((s8)playerCheckIfClimbingOntoWall(obj, state, state, buf, fv, 0x60) == 8) {
         state->baddie.targetObj = 0;
@@ -15024,10 +14932,10 @@ void playerAnimate(GameObject* obj, PlayerState* state, f32 fv) {
             state->staffActionRequest = 1;
             state->flags3F4.b08 = 1;
         }
-        (*gPlayerInterface)->setState(obj, (void*)state, 0xa);
+        (*gPlayerInterface)->setState(obj, &state->baddie, 0xa);
         state->baddie.stateExitFn = NULL;
     }
-    (*gPlayerInterface)->update(obj, (void*)state, fv, fv, gPlayerStateHandlers, &gPlayerDefaultStateHandler);
+    (*gPlayerInterface)->update(obj, &state->baddie, fv, fv, gPlayerStateHandlers, &gPlayerDefaultStateHandler);
     state->baddie.flags0 &= ~0x1000000;
 }
 
@@ -15095,7 +15003,7 @@ void playerRenderFuzz(GameObject* obj, int p2, int fuzzPass) {
         obj->anim.modelState->overrideWorldPosY = sy;
         obj->anim.modelState->overrideWorldPosZ = sz;
     }
-    obj->anim.localPosY = obj->anim.localPosY + inner->sinkOffsetY;
+    obj->anim.localPosY += inner->sinkOffsetY;
     m = (u32)(fuzzPass & 0xff);
     if (m == 1) {
         objRenderFuzz(obj);
@@ -15105,7 +15013,7 @@ void playerRenderFuzz(GameObject* obj, int p2, int fuzzPass) {
         objRenderFuzzShells(obj);
     }
     objSetCurrentMatrix(NULL);
-    obj->anim.localPosY = obj->anim.localPosY - inner->sinkOffsetY;
+    obj->anim.localPosY -= inner->sinkOffsetY;
     if ((inner->flags360 & 0x8000000) != 0) {
         obj->anim.modelState->overrideWorldPosX = obj->anim.localPosX;
         obj->anim.modelState->overrideWorldPosY = obj->anim.localPosY;
@@ -15128,14 +15036,7 @@ void playerRender(GameObject* obj, int a, int b, int c, int d, int flag) {
     f32 pz;
     f32 py;
     f32 px;
-    struct {
-        u16 mode;
-        u8 pad[6];
-        f32 scale;
-        f32 x;
-        f32 y;
-        f32 z;
-    } pfx;
+    PartFxSpawnParams pfx;
     f32 vel[3];
 
     if ((s8)flag == -1 || (inner->flags360 & 0x4001) == 0) {
@@ -15177,22 +15078,22 @@ void playerRender(GameObject* obj, int a, int b, int c, int d, int flag) {
         ObjPath_GetPointWorldPositionArray(obj, 6, 2, inner->footPoints[0]);
         ObjPath_GetPointWorldPosition(obj, 0xb, &inner->savedPosX, &inner->savedPosY, &inner->savedPosZ, 0);
         if (playerHasKrazoaSpirit(1, 0) != 0) {
-            if (gPlayerHeldObject == NULL) {
+            if (gPlayerKrazoaShader == NULL) {
                 int i;
                 ModelFileHeader* m = Obj_GetActiveModel(obj)->file;
                 for (i = 0; i < m->renderOpCount; i++) {
                     Shader* op = ObjModel_GetRenderOp(m, i);
                     if (op->layerCount == 2) {
                         Shader_getLayer(op, 1);
-                        gPlayerHeldObject = op;
-                        op->flags |= 0x100000LL;
+                        gPlayerKrazoaShader = op;
+                        op->flags |= SHADER_FLAG_DECAL_LAYER;
                         break;
                     }
                 }
             }
-        } else if (gPlayerHeldObject != NULL) {
-            gPlayerHeldObject->flags &= ~SHADER_FLAG_DECAL_LAYER;
-            gPlayerHeldObject = NULL;
+        } else if (gPlayerKrazoaShader != NULL) {
+            gPlayerKrazoaShader->flags &= ~SHADER_FLAG_DECAL_LAYER;
+            gPlayerKrazoaShader = NULL;
         }
         {
             in2 = obj->extra;
@@ -15213,7 +15114,7 @@ void playerRender(GameObject* obj, int a, int b, int c, int d, int flag) {
                 heldObj->anim.worldPosZ = pz;
                 heldObj->anim.localPosZ = heldObj->anim.worldPosZ;
                 if (obj->anim.parent != NULL) {
-                    heldObj->anim.rotX = obj->anim.parent->anim.rotX + obj->anim.rotX;
+                    heldObj->anim.rotX = ((GameObject*)obj->anim.parent)->anim.rotX + obj->anim.rotX;
                 } else {
                     heldObj->anim.rotX = in2->targetYaw;
                 }
@@ -15245,17 +15146,17 @@ void playerRender(GameObject* obj, int a, int b, int c, int d, int flag) {
                     pfx.y = 8.0f * obj->anim.velocityY + inner->footPoints[0][1];
                     pfx.z = 8.0f * obj->anim.velocityZ + inner->footPoints[0][2];
                     pfx.scale = 0.7f;
-                    pfx.mode = gPlayerSurfacePfxModeTable[inner->surfaceType];
+                    pfx.arg0 = gPlayerSurfacePfxModeTable[inner->surfaceType];
                     for (n = 5; n != 0; n--) {
-                        (*gPartfxInterface)->spawnObject((void*)obj, 0x7e6, &pfx, 0x200001, -1, vel);
+                        (*gPartfxInterface)->spawnEffect(obj, 0x7e6, &pfx, 0x200001, -1, vel);
                     }
                     pfx.x = 8.0f * obj->anim.velocityX + inner->footPoints[1][0];
                     pfx.y = 8.0f * obj->anim.velocityY + inner->footPoints[1][1];
                     pfx.z = 8.0f * obj->anim.velocityZ + inner->footPoints[1][2];
                     pfx.scale = 0.7f;
-                    pfx.mode = gPlayerSurfacePfxModeTable[inner->surfaceType];
+                    pfx.arg0 = gPlayerSurfacePfxModeTable[inner->surfaceType];
                     for (n = 5; n != 0; n--) {
-                        (*gPartfxInterface)->spawnObject((void*)obj, 0x7e6, &pfx, 0x200001, -1, vel);
+                        (*gPartfxInterface)->spawnEffect(obj, 0x7e6, &pfx, 0x200001, -1, vel);
                     }
                     inner->pendingFxFlags = inner->pendingFxFlags & ~0x8;
                 }
@@ -15268,9 +15169,9 @@ void playerRender(GameObject* obj, int a, int b, int c, int d, int flag) {
                     pfx.y = 5.0f + obj->anim.worldPosY;
                     pfx.z = obj->anim.worldPosZ;
                     pfx.scale = 1.0f;
-                    pfx.mode = gPlayerSurfacePfxModeTable[inner->surfaceType];
+                    pfx.arg0 = gPlayerSurfacePfxModeTable[inner->surfaceType];
                     for (n2 = 0; n2 < 10; n2++) {
-                        (*gPartfxInterface)->spawnObject((void*)obj, 0x7e6, &pfx, 0x200001, -1, vel);
+                        (*gPartfxInterface)->spawnEffect(obj, 0x7e6, &pfx, 0x200001, -1, vel);
                     }
                     inner->pendingFxFlags = inner->pendingFxFlags & ~0x4;
                 }
@@ -15293,15 +15194,15 @@ void playerDoHitDetection(GameObject* obj) {
         inner->baddie.physicsActive = 0;
     }
 
-    (*gPathControlInterface)->update((void*)obj, &inner->baddie.curvesCollision, timeDelta);
-    (*gPathControlInterface)->apply((void*)obj, &inner->baddie.curvesCollision);
-    (*gPathControlInterface)->advance((void*)obj, &inner->baddie.curvesCollision, timeDelta);
+    (*gObjCollisionInterface)->updateQueryBounds(obj, &inner->baddie.objectCollision, timeDelta);
+    (*gObjCollisionInterface)->gatherTrackTriangles(obj, &inner->baddie.objectCollision);
+    (*gObjCollisionInterface)->resolve(obj, &inner->baddie.objectCollision, timeDelta);
     ObjModelChain_AdvancePhase(gPlayerModelChain);
     if (inner->cutsceneTimer >= 6.0f) {
         return;
     }
 
-    (*gPlayerInterface)->updateVelocityState((void*)obj, (void*)inner, gPlayerStateHandlers);
+    (*gPlayerInterface)->updateVelocityState(obj, &inner->baddie, gPlayerStateHandlers);
     if (inner->baddie.stateTag == 1) {
         if (gPlayerPathObject != 0 && inner->flags3F4.b40 != 0) {
             ObjHitsPriorityState* sub = Player_GetObjHitsState(gPlayerPathObject);
@@ -15373,7 +15274,7 @@ void playerDoHitDetection(GameObject* obj) {
     }
 
     if ((inner->flags360 & 2) != 0) {
-        ObjAnimComponent* h = (ObjAnimComponent*)inner->baddie.curvesCollision.contactObj;
+        ObjAnimComponent* h = (ObjAnimComponent*)inner->baddie.objectCollision.contactObj;
         if (h != NULL) {
             u32 fl = h->modelInstance->flags;
             if ((fl & OBJDEF_FLAG_HITBOX_GROUP) != 0 && (fl & OBJDEF_FLAG_CAN_HOLD_PLAYER) == 0) {
@@ -15462,18 +15363,18 @@ void playerDoHitDetection(GameObject* obj) {
 
 void playerUpdateWhileTimeStopped(GameObject* obj) {
     PlayerState* inner = obj->extra;
-
-    if (inner->cutsceneTimer <= 0.0f) {
-        return;
-    }
-
-    inner->cutsceneTimer -= 1.0f;
-    if (inner->cutsceneTimer <= 0.0f) {
-        cutsceneEnterExit(0, 0);
-        inner->cutsceneEnded = 1;
-    } else if (inner->cutsceneTimer == 6.0f) {
-        cutsceneEnterExit(1, 0);
-        setTimeStop(0xfd);
+    f32 v = inner->cutsceneTimer;
+    f32 zero = 0.0f;
+    if (v > zero) {
+        inner->cutsceneTimer = v - 1.0f;
+        v = inner->cutsceneTimer;
+        if (v <= zero) {
+            cutsceneEnterExit(0, 0);
+            inner->cutsceneEnded = 1;
+        } else if (6.0f == v) {
+            cutsceneEnterExit(1, 0);
+            setTimeStop(0xfd);
+        }
     }
 }
 
@@ -15526,7 +15427,7 @@ void playerUpdate(GameObject* obj) {
     UiMsgBlock m;
     inner->curAnimId = (*gCameraInterface)->getMode();
     if (inner->curAnimId == 0x44 && inner->baddie.controlMode != 1) {
-        (*gPlayerInterface)->setState(obj, (void*)inner, 1);
+        (*gPlayerInterface)->setState(obj, &inner->baddie, 1);
         inner->baddie.animSpeedC = 0.0f;
         inner->baddie.animSpeedB = 0.0f;
         inner->baddie.animSpeedA = 0.0f;
@@ -15538,7 +15439,7 @@ void playerUpdate(GameObject* obj) {
     playerProcessMessages(obj, inner, inner);
     playerUpdateTargetSelection(obj, inner, inner);
     playerStaffInit(obj, inner);
-    if (gPlayerEggObject == NULL && Obj_IsLoadingLocked() != 0) {
+    if (gPlayerEggObject == NULL && (u8)Obj_CanSetupObject() != 0) {
         gPlayerEggObject = objSetupObject(Obj_AllocObjectSetup(0x18, 0x66a), 4, -1, -1, obj->anim.parent);
         ObjLink_AttachChild(obj, gPlayerEggObject, 3);
     }
@@ -15548,7 +15449,7 @@ void playerUpdate(GameObject* obj) {
             gPlayerEggObject->anim.flags |= 0x4000;
         }
     }
-    if (gPlayerStaffObject == NULL && Obj_IsLoadingLocked() != 0) {
+    if (gPlayerStaffObject == NULL && (u8)Obj_CanSetupObject() != 0) {
         gPlayerStaffObject = objSetupObject(Obj_AllocObjectSetup(0x24, 0x773), 5, -1, -1, obj->anim.parent);
     }
     if (gPlayerStaffObject != NULL) {
@@ -15594,7 +15495,7 @@ void playerUpdate(GameObject* obj) {
     }
     objMove(obj, obj->anim.velocityX * dt, ym, obj->anim.velocityZ * dt);
     obj->anim.rotX = inner->targetYaw;
-    m = (UiMsgBlock){{0, 1, 2, 3, 4, 5}};
+    m = *(UiMsgBlock*)lbl_802C2C50;
     (*gGameUIInterface)->isOneOfItemsBeingUsed((s32*)&m, 6);
     playerDoEyeAnims(obj, obj->extra);
     inner->stepEventTimer -= framesThisStep;
@@ -15686,7 +15587,7 @@ void playerUpdate(GameObject* obj) {
     inner->queuedBitCount = 0;
     obj->anim.rotX = inner->targetYaw;
     objAudioDispatchEventMask(obj, inner->baddie.eventFlags, inner->animSoundId, inner->footPoints,
-                              &inner->baddie.curvesCollision, inner->baddie.animSpeedA, 1.0f);
+                              &inner->baddie.objectCollision, inner->baddie.animSpeedA, 1.0f);
 }
 
 void objLoadPlayerFromSave(GameObject* obj) {
@@ -15722,14 +15623,14 @@ void objLoadPlayerFromSave(GameObject* obj) {
     inner->altAnimSoundId = 6;
     inner->animSoundId = inner->walkAnimSoundId;
     inner->unk8BF = 0;
-    (*gPlayerInterface)->init((void*)obj, (void*)inner, 0x42, 1);
+    (*gPlayerInterface)->init(obj, &inner->baddie, 0x42, 1);
     inner->baddie.orientationAxesOut = inner->orientationAxes;
-    CurvesCollisionState* pathState = &inner->baddie.curvesCollision;
-    (*gPathControlInterface)->init(pathState, 1, 0x400a7, 1);
-    (*gPathControlInterface)
-        ->setLocalPointCollision(pathState, 1, gPlayerAnimSpeedThresholds.groundCollisionPoint, &lbl_803DC6C0, 1);
-    (*gPathControlInterface)
-        ->setup(pathState, 2, gPlayerAnimSpeedThresholds.bodyCollisionPoints, lbl_803DC6B8, lbl_803DC6A4);
+    ObjCollisionState* pathState = &inner->baddie.objectCollision;
+    (*gObjCollisionInterface)->init(pathState, 1, 0x400a7, 1);
+    (*gObjCollisionInterface)
+        ->setLocalPoints(pathState, 1, gPlayerAnimSpeedThresholds.groundCollisionPoint, &lbl_803DC6C0, 1);
+    (*gObjCollisionInterface)
+        ->setSegments(pathState, 2, gPlayerAnimSpeedThresholds.bodyCollisionPoints[0], lbl_803DC6B8, (s8*)lbl_803DC6A4);
     pathState->heightPadding = 0x64;
     playerRefreshCollisionState(obj, inner, 0xff);
     Player_GetObjHitsState(obj)->trackContactMask = 0x29;
@@ -15758,7 +15659,7 @@ void objLoadPlayerFromSave(GameObject* obj) {
     for (int i = 0; i < inner->moveSlotCount; i++) {
         PlayerMoveSlot* slot = playerGetMoveSlot(inner, i);
         slot->weaponDa.entries = (s16*)mmAlloc(0x800, 0x1a, 0);
-        objGetWeaponDa((u8*)obj, obj->anim.romDefNo, &slot->weaponDa, gPlayerMoveSlotTable[slot->moveTableIndex], 0);
+        objGetWeaponDa(obj, obj->anim.romDefNo, &slot->weaponDa, gPlayerMoveSlotTable[slot->moveTableIndex], 0);
     }
     playerCacheMoveRootHeights(obj);
     gPlayerSelectedItem = GAMEBIT_STAFF_ABILITY_FIRE_BLASTER;
@@ -15802,7 +15703,7 @@ void objLoadPlayerFromSave(GameObject* obj) {
         in2->playerStatus->health = (s8)v;
         gPlayerPendingHealth = 0;
     }
-    gPlayerHeldObject = NULL;
+    gPlayerKrazoaShader = NULL;
 }
 
 void playerInitFuncPtrsEntry(void) {
@@ -15839,7 +15740,7 @@ void playerInitFuncPtrs(void) {
     p[25] = (PlayerStateFn)playerState19;
     p[26] = (PlayerStateFn)playerStateOnCloudRunner;
     p[27] = (PlayerStateFn)playerState1B;
-    p[28] = (PlayerStateFn)playerState1C;
+    p[PLAYER_STATE_PUSH_OBJECT] = (PlayerStateFn)playerStatePushObject;
     p[29] = (PlayerStateFn)playerState1D;
     p[30] = (PlayerStateFn)playerState1E;
     p[31] = (PlayerStateFn)playerState1F;

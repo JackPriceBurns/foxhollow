@@ -1,11 +1,11 @@
 #include "dlls/objects/376_DFSH_Shrine.h"
 
-#include "dolphin/math.h"
+#include "MSL_C/PPCEABI/bare/H/math_trig_api.h"
 #include "main/audio/audio_control.h"
 #include "main/audio/music.h"
 #include "main/audio/music_trigger_ids.h"
 #include "main/audio/sfx_trigger_ids.h"
-#include "main/dll/dll_00C9_enemy.h"
+#include "dlls/objects/201_Baddie.h"
 #include "main/dll/objfx.h"
 #include "main/dll/player.h"
 #include "main/frame_timing.h"
@@ -87,12 +87,12 @@ void dfshShrine_updateHoverMotion(GameObject* obj) {
 
     trigA = mathSinf((3.1415927f * state->rollPhase) / 32768.0f);
     trigB = mathSinf((3.1415927f * state->hoverPhase) / 32768.0f);
-    trigB = trigB + trigA;
+    trigB += trigA;
     obj->anim.rotZ = 600.0f * trigB;
 
     trigA = mathSinf((3.1415927f * state->yawPhase) / 32768.0f);
     trigB = mathSinf((3.1415927f * state->hoverPhase) / 32768.0f);
-    trigB = trigB + trigA;
+    trigB += trigA;
     obj->anim.rotY = 600.0f * trigB;
 
     ObjAnim_AdvanceCurrentMove(obj, 0.005f, timeDelta, (ObjAnimEventList*)animEvents);
@@ -225,7 +225,7 @@ void dfshShrine_update(GameObject* obj) {
     state = obj->extra;
     player = Obj_GetPlayerObject();
     if (obj->userData1 != 0) {
-        obj->userData1 = obj->userData1 - 1;
+        obj->userData1 -= 1;
         if (obj->userData1 == 0) {
             skySetSlotFlag80(7, 1);
             getEnvfxAct(obj, player, DFSH_SHRINE_ENVFX_A, 0);
@@ -262,10 +262,10 @@ void dfshShrine_update(GameObject* obj) {
         }
     }
         if ((obj->anim.resetHitboxFlags & INTERACT_FLAG_ACTIVATED) != 0) {
-            mainSetBits(0x589, 0);
+            mainSetBits(GAMEBIT_DFSH_ShrineIdle, 0);
             state->mode = DFSH_SHRINE_MODE_BEGIN_TRANS;
             Music_Trigger(MUSICTRIG_DIM_Snow, 1);
-            (*gObjectTriggerInterface)->runSequence(0, (void*)obj, -1);
+            (*gObjectTriggerInterface)->runSequence(0, obj, -1);
             mainSetBits(GAMEBIT_WM_EnteredKrazoaTest1_0129, 0);
         }
         break;
@@ -278,9 +278,9 @@ void dfshShrine_update(GameObject* obj) {
     case DFSH_SHRINE_MODE_AWAIT_OPEN:
         if (state->flags.openedBySequence == 1) {
             state->mode = DFSH_SHRINE_MODE_GRANT_REWARDS;
-            mainSetBits(0xB76, 1);
-            gameTimerInit(0x19, 0xD2);
-            timerSetToCountUp();
+            mainSetBits(GAMEBIT_DFSH_RewardAnimTarget0B76, 1);
+            gameTimerInit(GAME_TIMER_COUNT_DOWN | GAME_TIMER_END_SOUND | GAME_TIMER_DISPLAY, 0xD2);
+            gameTimerResume();
         }
         break;
     case DFSH_SHRINE_MODE_GRANT_REWARDS:
@@ -334,14 +334,14 @@ void dfshShrine_update(GameObject* obj) {
             state->mode = DFSH_SHRINE_MODE_RESET;
         } else if (state->flags.success == 0) {
             state->mode = DFSH_SHRINE_MODE_RESET;
-            mainSetBits(0xB70, 1);
+            mainSetBits(GAMEBIT_DFSH_TestFailed, 1);
         } else {
             state->mode = DFSH_SHRINE_MODE_RESET;
             audioStopByMask(3);
-            (*gObjectTriggerInterface)->runSequence(1, (void*)obj, -1);
+            (*gObjectTriggerInterface)->runSequence(1, obj, -1);
         }
         mainSetBits(GAMEBIT_WM_EnteredKrazoaTest1_0129, 1);
-        mainSetBits(0xB76, 0);
+        mainSetBits(GAMEBIT_DFSH_RewardAnimTarget0B76, 0);
         break;
     case DFSH_SHRINE_MODE_RESET:
         state->mode = DFSH_SHRINE_MODE_IDLE;
@@ -349,10 +349,10 @@ void dfshShrine_update(GameObject* obj) {
         state->rewardIndex = 0;
         state->rewardTimer = 0.0f;
         mainSetBits(GAMEBIT_WM_EnteredKrazoaTest1_0129, 1);
-        mainSetBits(0xB70, 0);
-        mainSetBits(0xB71, 0);
-        mainSetBits(0xB76, 0);
-        mainSetBits(0x589, 1);
+        mainSetBits(GAMEBIT_DFSH_TestFailed, 0);
+        mainSetBits(GAMEBIT_DFSH_Related0B71, 0);
+        mainSetBits(GAMEBIT_DFSH_RewardAnimTarget0B76, 0);
+        mainSetBits(GAMEBIT_DFSH_ShrineIdle, 1);
         {
             s16 j;
             for (j = 0, required = (u16*)((u8*)rewardTableCursor[0] + 40); j < 10; j++) {

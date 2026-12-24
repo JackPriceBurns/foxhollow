@@ -7,48 +7,51 @@
 #include "main/dll/modgfx_types.h"
 #include "main/vecmath.h"
 
-typedef struct StaffCollisionEffectResourceView {
+typedef struct StaffCollisionEffectResource {
     ModgfxEffectVertex defaultVertices[3];
     u8 pad1E[2];
     ModgfxEffectVertex alternateVertices[4];
-    s16 alternateColors[6];
+    s16 alternateTriangleIndices[6];
     s16 sequenceParams[7];
     u8 pad62[2];
-} StaffCollisionEffectResourceView;
-
-STATIC_ASSERT(offsetof(StaffCollisionEffectResourceView, defaultVertices) == 0x00);
-STATIC_ASSERT(offsetof(StaffCollisionEffectResourceView, alternateVertices) == 0x20);
-STATIC_ASSERT(offsetof(StaffCollisionEffectResourceView, alternateColors) == 0x48);
-STATIC_ASSERT(offsetof(StaffCollisionEffectResourceView, sequenceParams) == 0x54);
-STATIC_ASSERT(sizeof(StaffCollisionEffectResourceView) == 0x64);
-
-typedef union StaffCollisionEffectResource {
-    u8 bytes[0x64];
-    StaffCollisionEffectResourceView view;
 } StaffCollisionEffectResource;
 
+STATIC_ASSERT(offsetof(StaffCollisionEffectResource, defaultVertices) == 0x00);
+STATIC_ASSERT(offsetof(StaffCollisionEffectResource, alternateVertices) == 0x20);
+STATIC_ASSERT(offsetof(StaffCollisionEffectResource, alternateTriangleIndices) == 0x48);
+STATIC_ASSERT(offsetof(StaffCollisionEffectResource, sequenceParams) == 0x54);
 STATIC_ASSERT(sizeof(StaffCollisionEffectResource) == 0x64);
 
-u8 gStaffCollisionDefaultColorData[8] = {0, 0, 0, 1, 0, 2, 0, 0};
+u8 gStaffCollisionDefaultTriangles[8] = {0, 0, 0, 1, 0, 2, 0, 0};
 u8 gStaffCollisionDefaultIndices[8] = {0, 0, 0, 1, 0, 2, 0, 0};
 u8 gStaffCollisionAlternateIndices[8] = {0, 0, 0, 1, 0, 2, 0, 3};
 
-StaffCollisionEffectResource gStaffCollisionEffectResourceData = {
+typedef union StaffCollisionEffectResourceData {
+    u8 bytes[0x64];
+    StaffCollisionEffectResource resource;
+} StaffCollisionEffectResourceData;
+
+STATIC_ASSERT(sizeof(StaffCollisionEffectResourceData) == 0x64);
+
+StaffCollisionEffectResourceData gStaffCollisionEffectResourceData = {
     {0,   30, 0, 0,  0, 0, 0, 0,   0,  31, 255, 226, 0,   0,   0, 0, 0,  15,  0,   31, 0, 0, 0, 0, 3,
      232, 0,  8, 0,  0, 0, 0, 0,   15, 0,  0,   0,   0,   0,   0, 0, 31, 255, 241, 0,  0, 0, 0, 0, 15,
      0,   31, 0, 15, 0, 0, 7, 208, 0,  8,  0,   0,   255, 241, 0, 0, 7,  208, 0,   8,  0, 0, 0, 0, 0,
      1,   0,  2, 0,  1, 0, 3, 0,   2,  0,  0,   0,   80,  0,   0, 0, 0,  0,   0,   0,  0, 0, 0, 0, 0}};
 
-void StaffCollision_spawn(GameObject* sourceObj, int mode, PartFxSpawnParams* spawnParams, u32 spawnFlags,
-                          int unusedModelId, const StaffCollisionColorArgs* colorArgs) {
+s16 StaffCollision_spawn(GameObject* sourceObj, int mode, PartFxSpawnParams* spawnParams, u32 spawnFlags,
+                         int unusedModelId, const StaffCollisionColorArgs* colorArgs) {
     MatrixTransform transform;
     ModgfxSpawnContext packet;
-    GfxCmd commandStorage[32];
-    GfxCmd* commands = commandStorage;
-    int spawnCount;
-    StaffCollisionEffectResourceView* resource = &gStaffCollisionEffectResourceData.view;
+    ModgfxCommand commandStorage[32];
+    ModgfxCommand* commands = commandStorage;
+    StaffCollisionEffectResource* resources[1];
     s16 colorR, colorG, colorB;
     int spawnIndex;
+    int spawnCount;
+    s16 spawnHandle;
+    resources[0] = &gStaffCollisionEffectResourceData.resource;
+    spawnHandle = 0;
     colorR = 0xff;
     colorG = 0xff;
     colorB = 0xff;
@@ -81,36 +84,36 @@ void StaffCollision_spawn(GameObject* sourceObj, int mode, PartFxSpawnParams* sp
                 colorB = 0;
             }
         }
-        commands[0].layer = 0;
-        commands[0].flags = mode != 0 ? 4 : 3;
-        commands[0].tex = mode != 0 ? gStaffCollisionAlternateIndices : gStaffCollisionDefaultIndices;
-        commands[0].mode = 8;
-        commands[0].x = colorR;
-        commands[0].y = colorG;
-        commands[0].z = colorB;
+        commands[0].stageIndex = 0;
+        commands[0].parameter = mode != 0 ? 4 : 3;
+        commands[0].vertexIndices = (s16*)(mode != 0 ? gStaffCollisionAlternateIndices : gStaffCollisionDefaultIndices);
+        commands[0].flags = 8;
+        commands[0].valueX = colorR;
+        commands[0].valueY = colorG;
+        commands[0].valueZ = colorB;
         rotationX = (f32)(int)randomGetRange(0, 0xfffe);
         rotationY = (f32)(int)randomGetRange(-0xbb8, -0x2ee0);
-        commands[1].layer = 0;
-        commands[1].flags = 0;
-        commands[1].tex = NULL;
-        commands[1].mode = 0x80;
-        commands[1].x = 0.0f;
-        commands[1].y = rotationY;
-        commands[1].z = rotationX;
-        commands[2].layer = 0;
-        commands[2].flags = mode != 0 ? 4 : 3;
-        commands[2].tex = mode != 0 ? gStaffCollisionAlternateIndices : gStaffCollisionDefaultIndices;
-        commands[2].mode = 2;
-        commands[2].x = 1.0f;
-        commands[2].y = 0.5f;
-        commands[2].z = 1.5f;
-        commands[3].layer = 1;
-        commands[3].flags = 0;
-        commands[3].tex = NULL;
-        commands[3].mode = 0x400000;
-        commands[3].x = 0.0f;
-        commands[3].y = 0.0f;
-        commands[3].z = 400.0f;
+        commands[1].stageIndex = 0;
+        commands[1].parameter = 0;
+        commands[1].vertexIndices = NULL;
+        commands[1].flags = 0x80;
+        commands[1].valueX = 0.0f;
+        commands[1].valueY = rotationY;
+        commands[1].valueZ = rotationX;
+        commands[2].stageIndex = 0;
+        commands[2].parameter = mode != 0 ? 4 : 3;
+        commands[2].vertexIndices = (s16*)(mode != 0 ? gStaffCollisionAlternateIndices : gStaffCollisionDefaultIndices);
+        commands[2].flags = 2;
+        commands[2].valueX = 1.0f;
+        commands[2].valueY = 0.5f;
+        commands[2].valueZ = 1.5f;
+        commands[3].stageIndex = 1;
+        commands[3].parameter = 0;
+        commands[3].vertexIndices = NULL;
+        commands[3].flags = 0x400000;
+        commands[3].valueX = 0.0f;
+        commands[3].valueY = 0.0f;
+        commands[3].valueZ = 400.0f;
         transform.x = 0.0f;
         transform.y = 0.0f;
         transform.z = 0.0f;
@@ -118,10 +121,10 @@ void StaffCollision_spawn(GameObject* sourceObj, int mode, PartFxSpawnParams* sp
         transform.rotZ = 0;
         transform.rotY = rotationY;
         transform.rotX = rotationX;
-        vecRotateZXY(&transform.rotX, &commands[3].x);
+        vecRotateZXY(&transform.rotX, &commands[3].valueX);
         packet.modeByte = 0;
-        packet.attachedSource = sourceObj;
-        packet.sourceMode = mode;
+        packet.sourceObject = sourceObj;
+        packet.variant = mode;
         packet.position[0] = 0.0f;
         packet.position[1] = 0.0f;
         packet.position[2] = 0.0f;
@@ -135,37 +138,41 @@ void StaffCollision_spawn(GameObject* sourceObj, int mode, PartFxSpawnParams* sp
         packet.byte5A = 0;
         packet.textureFrameTimer = 0x10;
         packet.commandCount = 4;
-        packet.sequenceParams[0] = fhReadBES16(&resource->sequenceParams[0]);
-        packet.sequenceParams[1] = fhReadBES16(&resource->sequenceParams[1]);
-        packet.sequenceParams[2] = fhReadBES16(&resource->sequenceParams[2]);
-        packet.sequenceParams[3] = fhReadBES16(&resource->sequenceParams[3]);
-        packet.sequenceParams[4] = fhReadBES16(&resource->sequenceParams[4]);
-        packet.sequenceParams[5] = fhReadBES16(&resource->sequenceParams[5]);
-        packet.sequenceParams[6] = fhReadBES16(&resource->sequenceParams[6]);
+        packet.stageDurations[0] = fhReadBES16(&resources[0]->sequenceParams[0]);
+        packet.stageDurations[1] = fhReadBES16(&resources[0]->sequenceParams[1]);
+        packet.stageDurations[2] = fhReadBES16(&resources[0]->sequenceParams[2]);
+        packet.stageDurations[3] = fhReadBES16(&resources[0]->sequenceParams[3]);
+        packet.stageDurations[4] = fhReadBES16(&resources[0]->sequenceParams[4]);
+        packet.stageDurations[5] = fhReadBES16(&resources[0]->sequenceParams[5]);
+        packet.stageDurations[6] = fhReadBES16(&resources[0]->sequenceParams[6]);
         packet.commands = commandStorage;
         packet.flags = 0x2000490;
         packet.flags |= spawnFlags;
         if ((packet.flags & 1) != 0) {
-            if (packet.attachedSource != NULL && spawnParams != NULL) {
-                packet.position[0] += packet.attachedSource->anim.worldPosX + spawnParams->posX;
-                packet.position[1] += packet.attachedSource->anim.worldPosY + spawnParams->posY;
-                packet.position[2] += packet.attachedSource->anim.worldPosZ + spawnParams->posZ;
-            } else if (packet.attachedSource != NULL) {
-                packet.position[0] += packet.attachedSource->anim.worldPosX;
-                packet.position[1] += packet.attachedSource->anim.worldPosY;
-                packet.position[2] += packet.attachedSource->anim.worldPosZ;
+            if (packet.sourceObject != NULL && spawnParams != NULL) {
+                packet.position[0] += packet.sourceObject->anim.worldPosX + spawnParams->posX;
+                packet.position[1] += packet.sourceObject->anim.worldPosY + spawnParams->posY;
+                packet.position[2] += packet.sourceObject->anim.worldPosZ + spawnParams->posZ;
+            } else if (packet.sourceObject != NULL) {
+                packet.position[0] += packet.sourceObject->anim.worldPosX;
+                packet.position[1] += packet.sourceObject->anim.worldPosY;
+                packet.position[2] += packet.sourceObject->anim.worldPosZ;
             } else if (spawnParams != NULL) {
                 packet.position[0] += spawnParams->posX;
                 packet.position[1] += spawnParams->posY;
                 packet.position[2] += spawnParams->posZ;
             }
         }
-        (*gModgfxInterface)
-            ->spawnEffect(&packet, 0, mode != 0 ? 4 : 3,
-                          mode != 0 ? (void*)resource->alternateVertices : (void*)resource->defaultVertices,
-                          mode != 0 ? 2 : 1,
-                          mode != 0 ? (void*)resource->alternateColors : (void*)gStaffCollisionDefaultColorData, 0, 0);
+        spawnHandle = (*gModgfxInterface)
+                          ->spawnEffect(&packet, 0, mode != 0 ? 4 : 3,
+                                        (ModgfxEffectVertex*)(mode != 0 ? (void*)resources[0]->alternateVertices
+                                                                        : (void*)resources[0]->defaultVertices),
+                                        mode != 0 ? 2 : 1,
+                                        (s16*)(mode != 0 ? (void*)resources[0]->alternateTriangleIndices
+                                                         : (void*)gStaffCollisionDefaultTriangles),
+                                        0, 0);
     }
+    return spawnHandle;
 }
 
 StaffCollisionResourceDescriptor gStaffCollisionResourceDescriptor = {

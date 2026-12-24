@@ -7,11 +7,12 @@
  * game bit (watchGameBit).
  */
 #include "main/dll/partfx_interface.h"
+#include "main/gamebit_ids.h"
 #include "main/dll/DR/dll_026F_drgenerator.h"
 #include "main/objfx.h"
 #include "main/dll/objfx.h"
 #include "main/dll/dll_0282_barrelgener.h"
-#include "main/dll/dll_02B5_timer.h"
+#include "dlls/objects/693_Timer.h"
 #include "main/gamebits.h"
 #include "main/objseq.h"
 #include "main/objtexture.h"
@@ -35,7 +36,7 @@ int drgenerator_SeqFn(GameObject* obj, int unused, ObjSeqState* animUpdate)
             ObjTextureRuntimeSlot* t = objFindTexture(obj, 0, 0);
             if (t != 0)
             {
-                t->textureId = 0;
+                t->frameFixed = 0;
             }
         }
     }
@@ -67,7 +68,7 @@ void drgenerator_render(GameObject* obj, u32 p2, u32 p3, u32 p4, u32 p5, char vi
 
 void drgenerator_hitDetect(GameObject* obj)
 {
-    DrgeneratorState* state = (obj)->extra;
+    DrgeneratorState* state = obj->extra;
     DrgeneratorPlacement* placement = (DrgeneratorPlacement*)obj->anim.placementData;
     f32 hitPosZ;
     f32 hitPosY;
@@ -95,28 +96,25 @@ void drgenerator_hitDetect(GameObject* obj)
         spawnExplosion(obj, 50.0f, 1, 1, 1, 1, 0, 1, 0);
         if (tex != 0)
         {
-            tex->textureId = 0x100;
+            tex->frameFixed = 0x100;
         }
     }
     state->flags.b0 = 1;
     mainSetBits(ObjAnim_ReadPlacementS16(&obj->anim, &(placement->completionGameBit)), 1);
-    if ((obj)->anim.romDefNo == DRGENERATOR_OBJ &&
-        (found = (void*)objGetNearestTypeTo(TIMER_OBJECT_GROUP, obj, NULL)) != NULL)
-    {
-        timer_addDuration((GameObject*)found, state->timerDuration);
-    }
-    else
-    {
+    if (obj->anim.romDefNo == DRGENERATOR_OBJ &&
+        (found = (void*)objGetNearestTypeTo(TIMER_OBJECT_GROUP, obj, NULL)) != NULL) {
+        timer_addDuration((GameObject*)found, state->timerDurationFrames);
+    } else {
         ObjHits_DisableObject(obj);
     }
 }
 
 void drgenerator_update(GameObject* obj)
 {
-    DrgeneratorState* state = (obj)->extra;
+    DrgeneratorState* state = obj->extra;
     DrgeneratorPlacement* placement = (DrgeneratorPlacement*)obj->anim.placementData;
     int n;
-    if (state->flags.b4 == 0 && mainGetBit(0x9b9) != 0)
+    if (state->flags.b4 == 0 && mainGetBit(GAMEBIT_DR_GeneratorArmed09B9) != 0)
     {
         state->flags.b4 = 1;
     }
@@ -124,9 +122,8 @@ void drgenerator_update(GameObject* obj)
     {
         if (state->flags.b3 == 0 && mainGetBit(ObjAnim_ReadPlacementS16(&obj->anim, &(placement->watchGameBit))) == 0)
         {
-            if ((obj)->anim.romDefNo != DRGENERATOR_WALL_OBJ)
-            {
-                (*gObjectTriggerInterface)->runSequence(4, (void*)obj, -1);
+            if (obj->anim.romDefNo != DRGENERATOR_WALL_OBJ) {
+                (*gObjectTriggerInterface)->runSequence(4, obj, -1);
             }
             state->flags.b3 = 1;
             state->flags.b0 = 0;
@@ -135,9 +132,8 @@ void drgenerator_update(GameObject* obj)
         }
         if (state->flags.b3 != 0 && mainGetBit(ObjAnim_ReadPlacementS16(&obj->anim, &(placement->watchGameBit))) != 0)
         {
-            if ((obj)->anim.romDefNo != DRGENERATOR_WALL_OBJ)
-            {
-                (*gObjectTriggerInterface)->runSequence(3, (void*)obj, -1);
+            if (obj->anim.romDefNo != DRGENERATOR_WALL_OBJ) {
+                (*gObjectTriggerInterface)->runSequence(3, obj, -1);
             }
             state->flags.b3 = 0;
             ObjHits_EnableObject(obj);
@@ -151,49 +147,48 @@ void drgenerator_update(GameObject* obj)
     n = 1;
     do
     {
-        (*gPartfxInterface)->spawnObject((void*)obj, DRGENERATOR_PARTFX, NULL, 1, -1, NULL);
+        (*gPartfxInterface)->spawnEffect(obj, DRGENERATOR_PARTFX, NULL, 1, -1, NULL);
     } while (n-- != 0);
 }
 
 void drgenerator_init(GameObject* obj, DrgeneratorPlacement* placement)
 {
-    DrgeneratorState* state = (obj)->extra;
+    DrgeneratorState* state = obj->extra;
     f32 fv;
-    if ((obj)->anim.romDefNo == DRGENERATOR_WALL_OBJ)
-    {
+    if (obj->anim.romDefNo == DRGENERATOR_WALL_OBJ) {
         ObjTextureRuntimeSlot* t;
-        (obj)->animEventCallback = drgenerator_SeqFn;
+        obj->animEventCallback = drgenerator_SeqFn;
         t = objFindTexture(obj, 0, 0);
         if (t != 0)
         {
-            t->textureId = 0x100;
+            t->frameFixed = 0x100;
         }
     }
     state->hitsRemaining = 2;
     ObjHits_EnableObject(obj);
     if (mainGetBit(ObjAnim_ReadPlacementS16(&obj->anim, &(placement->completionGameBit))) != 0)
     {
-        (obj)->anim.flags |= OBJANIM_FLAG_HIDDEN;
+        obj->anim.flags |= OBJANIM_FLAG_HIDDEN;
         Obj_RemoveFromUpdateList(obj);
         ObjHits_DisableObject(obj);
     }
     objAddObjectType(obj, DRGENERATOR_OBJGROUP);
     *(int*)state = 0;
     state->flags.b3 = 1;
-    (obj)->anim.rotX = (s16)(placement->initialYaw << 8);
+    obj->anim.rotX = (s16)(placement->initialYaw << 8);
     {
-        int duration = ObjAnim_ReadPlacementS16(&obj->anim, &(placement->timerMinutes));
+        int duration = ObjAnim_ReadPlacementS16(&obj->anim, &(placement->timerSeconds));
         switch (duration)
         {
         case 0:
             duration = 0x14;
             break;
         }
-        state->timerDuration = duration;
+        state->timerDurationFrames = duration;
     }
-    state->timerDuration = state->timerDuration * 0x3c;
+    state->timerDurationFrames *= 0x3c;
     state->unk124 = 0.018f;
-    if (mainGetBit(0x9b9) != 0)
+    if (mainGetBit(GAMEBIT_DR_GeneratorArmed09B9) != 0)
     {
         state->flags.b0 = 1;
         state->flags.b4 = 1;
@@ -203,9 +198,9 @@ void drgenerator_init(GameObject* obj, DrgeneratorPlacement* placement)
         state->flags.b4 = 0;
     }
     fv = 0.0f;
-    (obj)->anim.velocityZ = fv;
-    (obj)->anim.velocityY = fv;
-    (obj)->anim.velocityX = fv;
+    obj->anim.velocityZ = fv;
+    obj->anim.velocityY = fv;
+    obj->anim.velocityX = fv;
 }
 
 void drgenerator_release(void)

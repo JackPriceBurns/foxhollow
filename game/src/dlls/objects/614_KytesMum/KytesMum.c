@@ -19,12 +19,13 @@
  * game bit.
  */
 #include "dlls/object_descriptor.h"
+#include "main/gamebit_ids.h"
 #include "main/dll/dll_0266_kytesmum.h"
 #include "sys/objects.h"
 #include "main/object_render.h"
 #include "main/debug.h"
 #include "main/dll/dll_002E_moveLib.h"
-#include "main/dll/dll_00C4_tricky.h"
+#include "dlls/objects/196_Tricky.h"
 #include "main/frame_timing.h"
 #include "main/gamebits.h"
 #include "main/game_ui_interface.h"
@@ -52,9 +53,6 @@ s16 gKytesMumQuestEventSfxTable[4] = {0x336, 0x337, 0x337, 0};
 #define KYTESMUM_OBJGROUP        0x3
 #define KYTESMUM_TARGET_OBJGROUP 0x1
 
-#define KYTESMUM_TRICKY_COMMAND_KIND 1
-#define KYTESMUM_TRICKY_COMMAND_TYPE 2
-
 #define KYTESMUM_OBJECT_TYPE_ID  0x43
 #define KYTESMUM_EXTRA_SIZE      0x6ec
 #define KYTESMUM_HIT_VOLUME_SLOT 0xb
@@ -64,7 +62,7 @@ s16 gKytesMumQuestEventSfxTable[4] = {0x336, 0x337, 0x337, 0};
 #define KYTESMUM_MODE_ROAMING    2
 #define KYTESMUM_MODE_QUEST_B    3
 
-const s32 gKytesMumQuestBits[3] = {0x43, 0x30A, -1};
+const s32 gKytesMumQuestBits[3] = {GAMEBIT_CF_SavedQueen, GAMEBIT_KytesMumQuestB, -1};
 const s32 gKytesMumTriggerIds[3] = {0, 2, -1};
 
 int kytesmum_updateInteractionRangeCallback(GameObject* obj, int unused, u8* arg) {
@@ -72,7 +70,7 @@ int kytesmum_updateInteractionRangeCallback(GameObject* obj, int unused, u8* arg
     KytesMumSetup* setup = (KytesMumSetup*)obj->anim.placementData;
     f32 dist;
     ObjHits_DisableObject(obj);
-    dist = Vec_xzDistance(&player->anim.worldPosX, &(obj)->anim.worldPosX);
+    dist = Vec_xzDistance(&player->anim.worldPosX, &obj->anim.worldPosX);
     if (dist < ObjAnim_ReadPlacementS16(&obj->anim, &(setup->interactionRange))) {
         arg[0x90] |= 4;
     } else {
@@ -96,7 +94,7 @@ int kytesmum_updateQuestStateCallback(GameObject* obj, int unused, u8* arg) {
     *(KytesMumQuestTriple*)triggerIds = *(KytesMumQuestTriple*)gKytesMumTriggerIds;
     count = 0;
     Obj_GetPlayerObject();
-    runtime = (KytesMumRuntime*)(obj)->extra;
+    runtime = (KytesMumRuntime*)obj->extra;
     saveGame_saveObjectPos(obj);
     ObjHits_DisableObject(obj);
     for (; questBits[count] != -1 && mainGetBit(questBits[count]) != 0; count++) {
@@ -105,15 +103,15 @@ int kytesmum_updateQuestStateCallback(GameObject* obj, int unused, u8* arg) {
     if (count > 0) {
         runtime->idleSfxTable = (ObjSoundDef*)gKytesMumQuestIdleSfxTable;
     }
-    mainSetBits(0xeb9, count == 1);
+    mainSetBits(GAMEBIT_CF_KytesMumQuestStage1, count == 1);
     next = triggerIds[count];
     if (next == -1) {
-        (obj)->anim.resetHitboxFlags |= INTERACT_FLAG_DISABLED;
+        obj->anim.resetHitboxFlags |= INTERACT_FLAG_DISABLED;
         return 1;
     }
     if (ObjTrigger_IsSet(obj) != 0) {
-        (obj)->animEventCallback = kytesmum_idleCallback;
-        (*gObjectTriggerInterface)->runSequence(next, (void*)obj, -1);
+        obj->animEventCallback = kytesmum_idleCallback;
+        (*gObjectTriggerInterface)->runSequence(next, obj, -1);
     }
     return 0;
 }
@@ -171,17 +169,17 @@ int kytesmum_updateNearPlayerCallback(GameObject* obj, int unused, u8* arg) {
     if (objGetAnimState80A(player) == 0x40) {
         return 1;
     }
-    if (((obj)->anim.resetHitboxFlags & INTERACT_FLAG_ACTIVATED) != 0) {
+    if ((obj->anim.resetHitboxFlags & INTERACT_FLAG_ACTIVATED) != 0) {
         if ((*gGameUIInterface)->isAnyItemBeingUsed() == 0) {
             buttonDisable(0, PAD_BUTTON_A);
-            ((ObjHitsPriorityState*)(obj)->anim.hitReactState)->hitVolumePriority = 0xb;
-            ((ObjHitsPriorityState*)(obj)->anim.hitReactState)->hitVolumeId = 4;
-            (*gObjectTriggerInterface)->runSequence(randomGetRange(0, 1), (void*)obj, -1);
+            ((ObjHitsPriorityState*)obj->anim.hitReactState)->hitVolumePriority = 0xb;
+            ((ObjHitsPriorityState*)obj->anim.hitReactState)->hitVolumeId = 4;
+            (*gObjectTriggerInterface)->runSequence(randomGetRange(0, 1), obj, -1);
         }
     }
-    if ((tricky != 0 && Vec_xzDistance(&(obj)->anim.worldPosX, &tricky->anim.worldPosX) < 40.0f) ||
-        (player != 0 && Vec_xzDistance(&(obj)->anim.worldPosX, &player->anim.worldPosX) < 40.0f)) {
-        if ((obj)->anim.currentMove != 9) {
+    if ((tricky != 0 && Vec_xzDistance(&obj->anim.worldPosX, &tricky->anim.worldPosX) < 40.0f) ||
+        (player != 0 && Vec_xzDistance(&obj->anim.worldPosX, &player->anim.worldPosX) < 40.0f)) {
+        if (obj->anim.currentMove != 9) {
             ObjAnim_SetCurrentMove(obj, 9, 0.0f, 0);
             runtime->animSpeed = 0.006f;
             if (tricky != 0) {
@@ -189,9 +187,9 @@ int kytesmum_updateNearPlayerCallback(GameObject* obj, int unused, u8* arg) {
             }
         }
     }
-    if ((obj)->anim.currentMove == 9) {
-        ((ObjHitsPriorityState*)(obj)->anim.hitReactState)->hitVolumePriority = 0xb;
-        ((ObjHitsPriorityState*)(obj)->anim.hitReactState)->hitVolumeId = 4;
+    if (obj->anim.currentMove == 9) {
+        ((ObjHitsPriorityState*)obj->anim.hitReactState)->hitVolumePriority = 0xb;
+        ((ObjHitsPriorityState*)obj->anim.hitReactState)->hitVolumeId = 4;
         ObjHits_SetHitVolumeSlot(&obj->anim, KYTESMUM_HIT_VOLUME_SLOT, 4, 7);
         ObjHits_RegisterActiveHitVolumeObject(obj);
     }
@@ -203,7 +201,7 @@ int kytesmum_spawnInteractionCallback(GameObject* obj) {
     if ((obj->anim.resetHitboxFlags & INTERACT_FLAG_ACTIVATED) != 0) {
         buttonDisable(0, PAD_BUTTON_A);
         if ((*gGameUIInterface)->isAnyItemBeingUsed() == 0) {
-            (*gObjectTriggerInterface)->runSequence(0, (void*)obj, -1);
+            (*gObjectTriggerInterface)->runSequence(0, obj, -1);
         }
         return 0; /* callback always returns 0; the interacted path carries no result */
     }
@@ -241,7 +239,7 @@ int kytesmum_getObjectTypeId(void) {
 }
 
 void kytesmum_free(GameObject* obj) {
-    KytesMumSetup* setup = (KytesMumSetup*)(obj)->anim.placementData;
+    KytesMumSetup* setup = (KytesMumSetup*)obj->anim.placementData;
     if (setup->mode != 0) {
         objFreeObjectType(obj, KYTESMUM_OBJGROUP);
     }
@@ -309,8 +307,8 @@ void kytesmum_update(GameObject* obj) {
     objSoundUpdateMouth(obj, &runtime->modelSoundState);
     nearest = objGetNearestTypeTo(KYTESMUM_TARGET_OBJGROUP, obj, &nearDist);
     if (nearest != NULL) {
-        TRICKY_INTERFACE(nearest)->sideCommandEnable(nearest, obj, KYTESMUM_TRICKY_COMMAND_KIND,
-                                                     KYTESMUM_TRICKY_COMMAND_TYPE);
+        TRICKY_INTERFACE(nearest)->sideCommandEnable(nearest, obj, TRICKY_COMMAND_KIND_PRIORITY,
+                                                     TRICKY_COMMAND_TYPE_DISTRACT);
     }
 }
 
@@ -336,15 +334,15 @@ void kytesmum_init(GameObject* obj, KytesMumSetup* setup) {
         objAddObjectType(obj, KYTESMUM_OBJGROUP);
         if (runtime->questComplete != 0) {
             Obj_RemoveFromUpdateList(obj);
-            (obj)->anim.flags |= OBJANIM_FLAG_HIDDEN;
+            obj->anim.flags |= OBJANIM_FLAG_HIDDEN;
         }
         ObjHits_RegisterActiveHitVolumeObject(obj);
         obj->animEventCallback = kytesmum_animEventCallback;
         break;
     case KYTESMUM_MODE_QUEST_A:
     case KYTESMUM_MODE_QUEST_B:
-        mainSetBits(0x934, 0);
-        mainSetBits(0x933, 0);
+        mainSetBits(GAMEBIT_CF_KytesMumRelated0934, 0);
+        mainSetBits(GAMEBIT_CF_KytesMumRelated0933, 0);
         runtime->moveSet = &moveSets[2];
         runtime->updateCallback = (KytesMumUpdateCallback)kytesmum_updateQuestStateCallback;
         runtime->eventSfxTable = gKytesMumQuestEventSfxTable;

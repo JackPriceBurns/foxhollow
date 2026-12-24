@@ -8,8 +8,8 @@
 /*
  * ObjSeqState - per-object sequence playback state, stored in the obj+0xB8
  * extra block of sequence-driven objects (seq = *(u8 **)(obj + 0xb8) in
- * objseq.c). Only fields with read/write evidence in objseq.c are named;
- * everything else is padded.
+ * sequence playback). Fields are named from playback and engine consumers;
+ * unexplained storage remains opaque.
  */
 
 typedef struct SeqByte136 {
@@ -22,8 +22,13 @@ typedef struct SeqByte136 {
 typedef struct ObjSeqState ObjSeqState;
 struct GameObject;
 
-typedef int (*ObjSeqTurnToPlayerFn)(struct GameObject* obj, struct ObjSeqState* state, s16 turnDegrees,
-                                    s16 yawThreshold, s16 maxAngle, s16 animRight, s16 animLeft);
+typedef int (*ObjSeqTurnToFacePlayerFn)(struct GameObject* obj, struct ObjSeqState* state, s16 turnDegrees,
+                                        s16 yawThreshold, s16 maxAngle, s16 animRight, s16 animLeft);
+
+#define OBJSEQ_FLAG_APPLY_CURVE_POSITION 0x01
+#define OBJSEQ_FLAG_APPLY_HEADING        0x02
+#define OBJSEQ_TARGET_MOTION_FLAGS       (OBJSEQ_FLAG_APPLY_CURVE_POSITION | OBJSEQ_FLAG_APPLY_HEADING)
+#define OBJSEQ_FLAG_TEXTURE_ANIM_TRACKS  0x40
 
 struct ObjAnimComponent;
 
@@ -46,11 +51,12 @@ typedef struct ObjectTriggerInterface {
     void (*setGlobal4)(int value);
     int (*func18Ret0)(void);
     void (*func19Nop)(void);
-    int (*runSequence)(int seqIndex, void* obj, int flags);
+    /* Each bit selects one entry in the sequence cast. Pass -1 for the full cast. */
+    int (*runSequence)(int seqIndex, struct GameObject* obj, int castMask);
     void (*endSequence)(int seqIndex);
     void (*setCamVars)(int camA, int camB, uintptr_t camC, int camD);
-    void (*preempt)(uintptr_t obj, int triggerId);
-    void (*yield)(ObjSeqState* seq, int value);
+    void (*preempt)(struct GameObject* obj, int startFrame);
+    void (*yield)(ObjSeqState* seq, int restartFrame);
     u8 (*getGlobal3)(void);
     void (*setGlobal3)(u8 value);
     s16 (*getGlobal1)(void);
@@ -58,7 +64,7 @@ typedef struct ObjectTriggerInterface {
     s16 (*getGlobal2)(void);
     void (*setGlobal2)(s16 value);
     void (*setXrot)(int index, int xrot);
-    ObjSeqTurnToPlayerFn func20;
+    ObjSeqTurnToFacePlayerFn turnToFacePlayer;
     int (*setObjects)(int a, struct GameObject* b, int c);
     int (*setOverridePos)(f32 x, f32 y, f32 z);
     int (*setRunSequenceWorldSpace)(uintptr_t unused, int mode);
@@ -97,7 +103,7 @@ STATIC_ASSERT(offsetof(ObjectTriggerInterface, setGlobal1) == 0x68);
 STATIC_ASSERT(offsetof(ObjectTriggerInterface, getGlobal2) == 0x6C);
 STATIC_ASSERT(offsetof(ObjectTriggerInterface, setGlobal2) == 0x70);
 STATIC_ASSERT(offsetof(ObjectTriggerInterface, setXrot) == 0x74);
-STATIC_ASSERT(offsetof(ObjectTriggerInterface, func20) == 0x78);
+STATIC_ASSERT(offsetof(ObjectTriggerInterface, turnToFacePlayer) == 0x78);
 STATIC_ASSERT(offsetof(ObjectTriggerInterface, setObjects) == 0x7C);
 STATIC_ASSERT(offsetof(ObjectTriggerInterface, setOverridePos) == 0x80);
 STATIC_ASSERT(offsetof(ObjectTriggerInterface, setRunSequenceWorldSpace) == 0x84);
@@ -165,7 +171,7 @@ struct ObjSeqState {
     u8 moveBlendParam; /* (cmd>>8)&0xf0; scaled and passed as ObjAnim_SetCurrentMove blend arg */
     u8 texId5;         /* texture id for objFindTexture channel 5 (<<8 into textureId) */
     u8 texId4;         /* texture id for objFindTexture channel 4 (<<8 into textureId) */
-    u8 unk8F;
+    u8 targetFreed;    /* targetObj was cleared by object destruction */
     u8 sequenceControlFlags;
     u8 unk91[3];
     u8* cmds;        /* 4-byte command records */
@@ -192,6 +198,8 @@ enum ObjSeqFlag {
 
 STATIC_ASSERT(sizeof(ObjSeqCommand) == 0x04);
 STATIC_ASSERT(sizeof(ObjSeqState) == 0x138);
+STATIC_ASSERT(offsetof(ObjSeqState, targetObj) == 0x00);
+STATIC_ASSERT(offsetof(ObjSeqState, targetFreed) == 0x8F);
 STATIC_ASSERT(offsetof(ObjSeqState, curFrame) == 0x58);
 STATIC_ASSERT(offsetof(ObjSeqState, eventIds) == 0x81);
 STATIC_ASSERT(offsetof(ObjSeqState, eventCount) == 0x8B);

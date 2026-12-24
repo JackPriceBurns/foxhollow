@@ -1,7 +1,7 @@
 #ifndef MAIN_GAMETEXT_BOX_H_
 #define MAIN_GAMETEXT_BOX_H_
 
-#include "types.h"
+#include "global.h"
 
 typedef struct GameTextBox {
     u16 unk00;
@@ -28,6 +28,17 @@ typedef GameTextBox TextSlot;
 
 #define GAMETEXT_BOX_COUNT 148
 
-void* gameTextGetBox(int box);
+STATIC_ASSERT(sizeof(GameTextBox) == 0x20);
+STATIC_ASSERT(offsetof(GameTextBox, unk00) == 0x00);
+STATIC_ASSERT(offsetof(GameTextBox, maxWidth) == 0x02);
+STATIC_ASSERT(offsetof(GameTextBox, width) == 0x08);
+STATIC_ASSERT(offsetof(GameTextBox, height) == 0x0A);
+STATIC_ASSERT(offsetof(GameTextBox, alignH) == 0x10);
+STATIC_ASSERT(offsetof(GameTextBox, y) == 0x16);
+STATIC_ASSERT(offsetof(GameTextBox, style) == 0x13);
+STATIC_ASSERT(offsetof(GameTextBox, alpha) == 0x1E);
+
+GameTextBox* gameTextGetBox(int box);
+GameTextBox* gameTextGetCurBox(void);
 
 #endif /* MAIN_GAMETEXT_BOX_H_ */

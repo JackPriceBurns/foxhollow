@@ -298,6 +298,11 @@ typedef struct ObjectDescriptor24 {
     ObjectDescriptorReservedSlot slot17;
 } ObjectDescriptor24;
 
+typedef struct ObjectDescriptor6WithPadding {
+    ObjectDescriptor6 descriptor;
+    u32 padding;
+} ObjectDescriptor6WithPadding;
+
 typedef struct ObjectDescriptor24WithPadding {
     ObjectDescriptor24 descriptor;
     u32 padding;

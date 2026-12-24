@@ -1,10 +1,11 @@
 #include "dlls/objects/599_DR_EarthWar.h"
+#include "dlls/objects/common/vehicle.h"
 
 #include "main/dll/partfx_interface.h"
 #include "sys/objects.h"
 #include "sys/objects/lifecycle.h"
 #include "game/objects/object_setup.h"
-#include "dolphin/math.h"
+#include "MSL_C/PPCEABI/bare/H/math_api.h"
 #include "main/audio/sfx.h"
 #include "main/gamebits.h"
 #include "main/game_ui_interface.h"
@@ -13,11 +14,12 @@
 #include "main/objanim.h"
 #include "main/objseq.h"
 #include "main/resource.h"
-#include "main/dll/path_control_interface.h"
+#include "main/dll/obj_collision.h"
 #include "main/objtype.h"
 #include "main/obj_link.h"
 #include "main/obj_path.h"
 #include "main/frame_timing.h"
+#include "MSL_C/PPCEABI/bare/H/math_trig_api.h"
 #include "dlls/object_descriptor.h"
 #include "main/dll/tricky.h"
 #include "main/dll/dll_002E_moveLib.h"
@@ -45,7 +47,6 @@
 
 #define PAD_BUTTON_A 0x100
 
-#define DREARTHWARRIOR_OBJGROUP           0xa
 #define DREARTHWARRIOR_PARTFX             0x7e6
 #define DREARTHWARRIOR_AIRMETER_BGTEXTURE 0x5cf /* HUD air-meter background texture id */
 
@@ -67,15 +68,20 @@ const EWPathRange gDREarthWarriorLookInitData1 = {{10, 10, 0, 0, 0}};
 const EWPathRange gDREarthWarriorLookInitData2 = {{20, 20, 0, 0, 0}};
 const EWColorTable gDREarthWarriorColors = {
     {{8, 255, 190, 120}, {8, 255, 255, 120}, {8, 180, 240, 255}, {8, 170, 255, 170}}};
-static const u8 gDREarthWarriorPathSetupParam[4] = {1, 1, 1, 1};
+typedef struct DREarthWarriorTerrainQueryTypes {
+    s8 types[4];
+} DREarthWarriorTerrainQueryTypes;
+
+static const DREarthWarriorTerrainQueryTypes gDREarthWarriorPathSetupParam = {{1, 1, 1, 1}};
 static f32 gDREarthWarriorSegmentLocalPoints[12];
 static f32 gDREarthWarriorSegmentRadii[4];
 static f32 gDREarthWarriorLocalPointPositions[6];
 static f32 gDREarthWarriorLocalPointRadii[4];
 
-static void DR_EarthWarrior_setupPathState(u8* pathState, DREarthWarriorInitData* base, EarthWarriorSub* warrior) {
-    (*gPathControlInterface)
-        ->setup(pathState, 4, base->segmentLocalPoints, base->segmentRadii, (void*)gDREarthWarriorPathSetupParam);
+static void DR_EarthWarrior_setupPathState(ObjCollisionState* pathState, DREarthWarriorInitData* base,
+                                           EarthWarriorSub* warrior) {
+    (*gObjCollisionInterface)
+        ->setSegments(pathState, 4, base->segmentLocalPoints, base->segmentRadii, gDREarthWarriorPathSetupParam.types);
     warrior->playerMotion.bodyLeanAngle = 0.0f;
     warrior->playerMotion.bodyLeanHalf = (f32)warrior->playerMotion.targetYawRate;
 }
@@ -96,35 +102,32 @@ void DR_EarthWarrior_feed(GameObject* obj, int mode) {
 
 int DR_EarthWarrior_updateLeap(GameObject* obj, EarthWarriorSub* warrior, BaddieState* baddie) {
     const EWSpeedRange* speedRanges = (const EWSpeedRange*)warrior->playerMotion.moveParamValues;
-    warrior->playerMotion.flags360 |= 0x1000000LL;
+    warrior->playerMotion.flags360 |= 0x1000000;
     baddie->moveSpeed = 0.035f;
-
     if (obj->anim.currentMoveProgress > 0.1f && obj->anim.currentMoveProgress < 0.25f &&
-        baddie->animSpeedC > speedRanges[3].maxSpeed - 0.4f &&
-        baddie->inputMagnitude > 0.8f && warrior->playerMotion.yawRateSigned >= 0x96) {
+        baddie->animSpeedC > speedRanges[3].maxSpeed - 0.4f && baddie->inputMagnitude > 0.8f &&
+        warrior->playerMotion.yawRateSigned >= 0x96) {
         warrior->playerMotion.flags3F0.b40 = 1;
         warrior->playerMotion.flags3F0.b80 = 0;
         warrior->playerMotion.animSoundId = warrior->playerMotion.altAnimSoundId;
         baddie->moveSpeed = 0.0165f;
         ObjAnim_SetCurrentMove(obj, warrior->playerMotion.moveAnimIds[0x1D], 0.0f, 0);
-        ObjAnim_SetCurrentEventStepFrames(&obj->anim, 0x10);
+        ObjAnim_SetCurrentEventStepFrames(obj, 0x10);
         warrior->playerMotion.unk858 = warrior->playerMotion.yaw;
-        warrior->playerMotion.animSpeedRate =
-            (0.2f + (speedRanges[2].maxSpeed + baddie->animSpeedC)) / 60.0f;
+        warrior->playerMotion.animSpeedRate = (0.2f + (speedRanges[2].maxSpeed + baddie->animSpeedC)) / 60.0f;
         warrior->playerMotion.targetYaw = warrior->playerMotion.yaw;
         warrior->playerMotion.yaw += 0x8000;
         baddie->animSpeedC = -baddie->animSpeedC;
         baddie->animSpeedA = -baddie->animSpeedA;
     }
-
     if (warrior->playerMotion.flags3F0.b80 != 0) {
-        if (baddie->animSpeedC <= speedRanges[2].minSpeed && baddie->animSpeedA <= speedRanges[2].minSpeed) {
+        f32 lim;
+        if (baddie->animSpeedC <= (lim = speedRanges[2].minSpeed) && baddie->animSpeedA <= lim) {
             warrior->playerMotion.lastInputHeading = warrior->playerMotion.yaw;
             warrior->playerMotion.flags3F0.b40 = 0;
             warrior->playerMotion.flags3F0.b80 = 0;
             return 1;
         }
-
         warrior->playerMotion.currentSpeed = 0.0f;
         warrior->playerMotion.velSmoothRate = warrior->playerMotion.velSmoothRateBase;
         warrior->playerMotion.pendingFxFlags |= 8;
@@ -146,13 +149,13 @@ static inline void DR_EarthWarrior_updateAim(EarthWarriorSub* warrior, BaddieSta
     f32 responseScale;
 
     angleDelta = CLAMP_EXPR(targetAngle, -0x41, 0x41);
-    angleDelta = angleDelta * 0xb6;
+    angleDelta *= 0xb6;
     angleDelta -= (u16)warrior->playerMotion.bodyLeanAngle;
     if (angleDelta > 0x8000) {
-        angleDelta = angleDelta - 0xffff;
+        angleDelta -= 0xffff;
     }
     if (angleDelta < -0x8000) {
-        angleDelta = angleDelta + 0xffff;
+        angleDelta += 0xffff;
     }
     responseScale = 0.15f;
     angleDelta *= responseScale;
@@ -160,41 +163,53 @@ static inline void DR_EarthWarrior_updateAim(EarthWarriorSub* warrior, BaddieSta
     warrior->playerMotion.bodyLeanAngle += angleDelta * timeDelta;
     warrior->playerMotion.bodyLeanHalf = warrior->playerMotion.bodyLeanAngle / 2;
     {
-        f32 ph = (f32)(s32)baddie->spawnRotY / 8192.0f;
-        horizontalDelta = (int)(182.0f * (10.0f * -CLAMP_EXPR(ph, -1.0f, 1.0f)));
+        f32 step;
+        f32 scale;
+        f32 ph;
+
+        ph = (f32)(s32)baddie->spawnRotY / 8192.0f;
+        scale = 182.0f;
+        step = 10.0f;
+        horizontalDelta = (int)(scale * (step * -((ph < -1.0f) ? -1.0f : ((ph > 1.0f) ? 1.0f : ph))));
         horizontalDelta -= (u16)warrior->playerMotion.headYaw;
     }
     if (horizontalDelta > 0x8000) {
-        horizontalDelta = horizontalDelta - 0xffff;
+        horizontalDelta -= 0xffff;
     }
     if (horizontalDelta < -0x8000) {
-        horizontalDelta = horizontalDelta + 0xffff;
+        horizontalDelta += 0xffff;
     }
     warrior->playerMotion.headYaw += horizontalDelta;
 }
 
 static void DR_EarthWarrior_updateSteeringPose(GameObject* obj, EarthWarriorSub* warrior, BaddieState* baddie) {
+    int targetAngle;
     s16* primaryLookBone;
     s16* secondaryLookBone;
 
-    int targetAngle = warrior->playerMotion.targetYawRate << 1;
+    targetAngle = warrior->playerMotion.targetYawRate << 1;
     DR_EarthWarrior_updateAim(warrior, baddie, targetAngle);
     primaryLookBone = objFindJointPoseVector(obj, 0);
     secondaryLookBone = objFindJointPoseVector(obj, 9);
     objFindJointPoseVector(obj, 4);
     objFindJointPoseVector(obj, 5);
-
     if (primaryLookBone != NULL) {
+        int clampedY;
         primaryLookBone[0] = -warrior->playerMotion.headYaw;
         primaryLookBone[1] = warrior->playerMotion.bodyLeanAngle / 2;
-        primaryLookBone[1] = CLAMP_EXPR(primaryLookBone[1], -4000, 4000);
+        clampedY = primaryLookBone[1];
+        clampedY = (clampedY < -4000) ? -4000 : ((clampedY > 4000) ? 4000 : clampedY);
+        primaryLookBone[1] = clampedY;
         primaryLookBone[2] = 0;
     }
-
     if (secondaryLookBone != NULL) {
+        int clampedY;
+        int absoluteHalfY;
         secondaryLookBone[1] = warrior->playerMotion.bodyLeanHalf;
-        secondaryLookBone[1] = CLAMP_EXPR(secondaryLookBone[1], -3000, 3000);
-        int absoluteHalfY = warrior->playerMotion.bodyLeanHalf;
+        clampedY = secondaryLookBone[1];
+        clampedY = (clampedY < -3000) ? -3000 : ((clampedY > 3000) ? 3000 : clampedY);
+        secondaryLookBone[1] = clampedY;
+        absoluteHalfY = warrior->playerMotion.bodyLeanHalf;
         if (absoluteHalfY < 0) {
             absoluteHalfY = -absoluteHalfY;
         }
@@ -203,7 +218,7 @@ static void DR_EarthWarrior_updateSteeringPose(GameObject* obj, EarthWarriorSub*
 }
 
 int DR_EarthWarrior_defaultStateHandler(void) {
-    return 0;
+    return 0x0;
 }
 
 int DR_EarthWarrior_stateHandler03(GameObject* obj, BaddieState* baddie) {
@@ -239,7 +254,7 @@ int DR_EarthWarrior_stateHandler03(GameObject* obj, BaddieState* baddie) {
         if (state->sub.mountState == VEHICLE_Mounted) {
             state->sub.energy -= 1;
             if (state->sub.energy <= 0) {
-                state->sub.maxSpeed = lbl_803DC76C;
+                state->sub.maxSpeed = gDREarthWarriorExhaustedSpeed;
                 CameraShake_Enable();
                 CameraShake_SetOffset(1.0f);
                 playerAddHealth(Obj_GetPlayerObject(), -1);
@@ -281,25 +296,28 @@ int DR_EarthWarrior_stateHandler02(GameObject* obj, EarthWarriorState* controlle
         warrior->playerMotion.yawRateSigned = 0;
         warrior->playerMotion.yawRate = 0;
     }
-
-    f32 ph = (controllerState->baddie.inputMagnitude - 0.2f) / 0.8f;
-    warrior->playerMotion.currentSpeed =
-        (warrior->playerMotion.maxSpeed - 0.05f) * (CLAMP_EXPR(ph, 0.0f, 1.0f) * warrior->playerMotion.speedScale);
-
+    {
+        f32 a;
+        f32 ph = (controllerState->baddie.inputMagnitude - 0.2f) / 0.8f;
+        f32 t;
+        a = warrior->playerMotion.maxSpeed - 0.05f;
+        t = (ph < 0.0f) ? 0.0f : ((ph > 1.0f) ? 1.0f : ph);
+        warrior->playerMotion.currentSpeed = a * (t * warrior->playerMotion.speedScale);
+    }
     if (warrior->playerMotion.flags3F0.b40) {
-        warrior->playerMotion.flags360 |= 0x1000000LL;
+        warrior->playerMotion.flags360 |= 0x1000000;
         controllerState->baddie.moveSpeed = 0.0165f;
-
         {
             s16 yaw = (32768.0f * obj->anim.currentMoveProgress + (f32)warrior->playerMotion.unk858);
             warrior->playerMotion.targetYaw = yaw;
             warrior->playerMotion.lastInputHeading = yaw;
         }
-
         if (controllerState->baddie.moveDone != 0) {
+            s16 sw;
             warrior->playerMotion.flags3F0.b40 = 0;
-            warrior->playerMotion.targetYaw = warrior->playerMotion.yaw;
-            warrior->playerMotion.lastInputHeading = warrior->playerMotion.yaw;
+            sw = warrior->playerMotion.yaw;
+            warrior->playerMotion.targetYaw = sw;
+            warrior->playerMotion.lastInputHeading = sw;
             warrior->playerMotion.gaitLevel = 0xc;
             warrior->playerMotion.flags3F1.b04 = 1;
             warrior->playerMotion.flags3F1.b08 = 1;
@@ -316,17 +334,19 @@ int DR_EarthWarrior_stateHandler02(GameObject* obj, EarthWarriorState* controlle
         }
     } else if (state->sub.flags994.b01) {
         controllerState->baddie.moveSpeed = 0.02f;
-
         if (controllerState->baddie.moveDone != 0) {
             state->sub.flags994.b01 = 0;
             warrior->playerMotion.flags3F1.b08 = 1;
             ObjAnim_GetPriorityHitState(&obj->anim)->suppressOutgoingHits = 0;
         }
-
-        warrior->playerMotion.targetYawSmoothRate *= 2.0f;
-        warrior->playerMotion.targetYawRateLimit *= 0.5f;
-        warrior->playerMotion.yawSmoothRate *= 2.0f;
-        warrior->playerMotion.yawRateLimit *= 0.5f;
+        {
+            f32 m2;
+            f32 m1;
+            warrior->playerMotion.targetYawSmoothRate *= (m1 = 2.0f);
+            warrior->playerMotion.targetYawRateLimit *= (m2 = 0.5f);
+            warrior->playerMotion.yawSmoothRate *= m1;
+            warrior->playerMotion.yawRateLimit *= m2;
+        }
         warrior->playerMotion.currentSpeed *= 0.75f;
         if (warrior->playerMotion.currentSpeed < speedRanges[1].maxSpeed) {
             warrior->playerMotion.currentSpeed = speedRanges[1].maxSpeed;
@@ -338,7 +358,7 @@ int DR_EarthWarrior_stateHandler02(GameObject* obj, EarthWarriorState* controlle
         controllerState->baddie.animSpeedC > 0.3f + speedRanges[2].maxSpeed &&
         (warrior->playerMotion.inputMagnitude < -0.3f || warrior->playerMotion.yawRateSigned >= 0x96)) {
         warrior->playerMotion.flags3F0.b80 = 1;
-        warrior->playerMotion.flags360 |= 0x1000000LL;
+        warrior->playerMotion.flags360 |= 0x1000000;
         warrior->playerMotion.animSpeedRate = controllerState->baddie.animSpeedA;
         ObjAnim_SetCurrentMove(obj, warrior->playerMotion.moveAnimIds[0x1E], 0.0f, 0);
         controllerState->baddie.moveSpeed = 0.035f;
@@ -375,16 +395,25 @@ int DR_EarthWarrior_stateHandler02(GameObject* obj, EarthWarriorState* controlle
     if (!warrior->playerMotion.flags3F0.b40 && !warrior->playerMotion.flags3F1.b04) {
         f32 r = interpolate(warrior->playerMotion.currentSpeed - controllerState->baddie.animSpeedC,
                             warrior->playerMotion.velSmoothRate, timeDelta);
-        r = CLAMP_EXPR(r, -0.1f * timeDelta, 0.1f * timeDelta);
+        r = r < -0.1f * timeDelta ? -0.1f * timeDelta : r > 0.1f * timeDelta ? 0.1f * timeDelta : r;
         if (warrior->playerMotion.yawRateSigned >= 0x96 && r > 0.0f) {
             r = 2.0f * -r;
         }
         controllerState->baddie.animSpeedC += r;
-        controllerState->baddie.animSpeedC = CLAMP_EXPR(controllerState->baddie.animSpeedC, speedRanges[0].minSpeed, warrior->playerMotion.maxSpeed);
+        controllerState->baddie.animSpeedC =
+            (controllerState->baddie.animSpeedC < speedRanges[0].minSpeed)
+                ? speedRanges[0].minSpeed
+                : ((controllerState->baddie.animSpeedC > warrior->playerMotion.maxSpeed)
+                       ? warrior->playerMotion.maxSpeed
+                       : controllerState->baddie.animSpeedC);
         controllerState->baddie.animSpeedB = 0.0f;
     } else {
-        controllerState->baddie.animSpeedC = CLAMP_EXPR(controllerState->baddie.animSpeedC,
-                                                       -warrior->playerMotion.maxSpeed, warrior->playerMotion.maxSpeed);
+        controllerState->baddie.animSpeedC =
+            (controllerState->baddie.animSpeedC < -warrior->playerMotion.maxSpeed)
+                ? -warrior->playerMotion.maxSpeed
+                : ((controllerState->baddie.animSpeedC > warrior->playerMotion.maxSpeed)
+                       ? warrior->playerMotion.maxSpeed
+                       : controllerState->baddie.animSpeedC);
     }
     controllerState->baddie.animSpeedA +=
         interpolate(controllerState->baddie.animSpeedC - controllerState->baddie.animSpeedA,
@@ -429,7 +458,7 @@ int DR_EarthWarrior_stateHandler02(GameObject* obj, EarthWarriorState* controlle
         }
         if ((skip != 0 || warrior->playerMotion.prevMoveAnimIds != warrior->playerMotion.moveAnimIds ||
              obj->anim.currentMove != warrior->playerMotion.moveAnimIds[warrior->playerMotion.gaitLevel]) &&
-            (ObjAnim_GetCurrentEventCountdown(&obj->anim) == 0 || warrior->playerMotion.flags3F2.b10 != 0)) {
+            (ObjAnim_GetCurrentEventCountdown(obj) == 0 || warrior->playerMotion.flags3F2.b10 != 0)) {
             if (obj->anim.currentMove == 0x14) {
                 blend = 0.85f;
             }
@@ -437,7 +466,7 @@ int DR_EarthWarrior_stateHandler02(GameObject* obj, EarthWarriorState* controlle
         }
     }
     if (!warrior->playerMotion.flags3F0.b80 && !warrior->playerMotion.flags3F0.b40 && !state->sub.flags994.b01) {
-        if (ObjAnim_SampleRootCurvePhase(&obj->anim, controllerState->baddie.animSpeedC,
+        if (ObjAnim_SampleRootCurvePhase(obj, controllerState->baddie.animSpeedC,
                                          &controllerState->baddie.moveSpeed) == 0) {
             controllerState->baddie.moveSpeed = 0.005f;
         }
@@ -450,7 +479,7 @@ int DR_EarthWarrior_stateHandler01(GameObject* obj, BaddieState* baddie) {
     EarthWarriorState* state = obj->extra;
     EarthWarriorSub* warrior = &state->sub;
     const EWSpeedRange* speedRanges = (const EWSpeedRange*)warrior->playerMotion.moveParamValues;
-
+    int moveId;
     if (baddie->moveJustStartedA != 0) {
         baddie->animSpeedC = 0.0f;
     }
@@ -458,9 +487,12 @@ int DR_EarthWarrior_stateHandler01(GameObject* obj, BaddieState* baddie) {
     if (baddie->animSpeedA <= gDREarthWarriorSpeedRows[1].minSpeed) {
         baddie->animSpeedA = 0.0f;
     }
-    baddie->animSpeedB = 0.0f;
-    obj->anim.velocityX = 0.0f;
-    obj->anim.velocityZ = 0.0f;
+    {
+        f32 z = 0.0f;
+        baddie->animSpeedB = z;
+        obj->anim.velocityX = z;
+        obj->anim.velocityZ = z;
+    }
     if (!warrior->playerMotion.flags3F0.b80 && !warrior->playerMotion.flags3F0.b40 && !state->sub.flags994.b01 &&
         (baddie->pressedButtons & 0x100)) {
         buttonDisable(0, PAD_BUTTON_A);
@@ -474,12 +506,17 @@ int DR_EarthWarrior_stateHandler01(GameObject* obj, BaddieState* baddie) {
         baddie->animSpeedC >= speedRanges[0].maxSpeed) {
         return 3;
     }
-    int moveId = warrior->playerMotion.moveAnimIds[0];
+    moveId = warrior->playerMotion.moveAnimIds[0];
     baddie->stateId = 0;
     warrior->playerMotion.maxSpeed = 4.32f;
-    f32 ph = (baddie->inputMagnitude - 0.2f) / 0.8f;
-    warrior->playerMotion.currentSpeed =
-        (warrior->playerMotion.maxSpeed - 0.05f) * (CLAMP_EXPR(ph, 0.0f, 1.0f) * warrior->playerMotion.speedScale);
+    {
+        f32 a;
+        f32 ph = (baddie->inputMagnitude - 0.2f) / 0.8f;
+        f32 t;
+        a = warrior->playerMotion.maxSpeed - 0.05f;
+        t = (ph < 0.0f) ? 0.0f : ((ph > 1.0f) ? 1.0f : ph);
+        warrior->playerMotion.currentSpeed = a * (t * warrior->playerMotion.speedScale);
+    }
     baddie->animSpeedC += interpolate(warrior->playerMotion.currentSpeed - baddie->animSpeedC,
                                       warrior->playerMotion.velSmoothRate, timeDelta);
     if (baddie->moveJustStartedA != 0) {
@@ -494,7 +531,7 @@ int DR_EarthWarrior_stateHandler01(GameObject* obj, BaddieState* baddie) {
     }
     if (obj->anim.currentMove == warrior->playerMotion.moveAnimIds[0x18] ||
         obj->anim.currentMove == warrior->playerMotion.moveAnimIds[0x19]) {
-        if (baddie->moveDone != 0 && ObjAnim_GetCurrentEventCountdown(&obj->anim) == 0 && !state->sub.flags994.b01) {
+        if (baddie->moveDone != 0 && ObjAnim_GetCurrentEventCountdown(obj) == 0 && !state->sub.flags994.b01) {
             ObjAnim_SetCurrentMove(obj, moveId, 0.0f, 0);
             baddie->moveSpeed = 0.005f;
         }
@@ -535,6 +572,7 @@ int DR_EarthWarrior_stateHandler00(GameObject* obj) {
 int DR_EarthWarrior_SeqFn(GameObject* obj, int unused, ObjSeqState* animUpdate) {
     EarthWarriorState* state = obj->extra;
     int i;
+    f32 fz;
     obj->anim.resetHitboxFlags |= INTERACT_FLAG_DISABLED;
     if (dll_2E_updateSequenceTurn(obj, animUpdate, &state->moveLib, 0, 0) != 0) {
         return 1;
@@ -555,14 +593,15 @@ int DR_EarthWarrior_SeqFn(GameObject* obj, int unused, ObjSeqState* animUpdate) 
             break;
         }
     }
-    state->sub.playerMotion.flags360 |= 0x800000LL;
-    (*gPathControlInterface)->attachObject(obj, &state->baddie.curvesCollision);
-    state->baddie.animSpeedC = 0.0f;
-    state->baddie.animSpeedB = 0.0f;
-    state->baddie.animSpeedA = 0.0f;
-    obj->anim.velocityX = 0.0f;
-    obj->anim.velocityY = 0.0f;
-    obj->anim.velocityZ = 0.0f;
+    state->sub.playerMotion.flags360 |= 0x800000;
+    (*gObjCollisionInterface)->reset(obj, &state->baddie.objectCollision);
+    fz = 0.0f;
+    state->baddie.animSpeedC = fz;
+    state->baddie.animSpeedB = fz;
+    state->baddie.animSpeedA = fz;
+    obj->anim.velocityX = fz;
+    obj->anim.velocityY = fz;
+    obj->anim.velocityZ = fz;
     return 0;
 }
 
@@ -592,8 +631,9 @@ int DR_EarthWarrior_getRacePosition(void) {
 
 f32 DR_EarthWarrior_func19(GameObject* obj, f32* out) {
     EarthWarriorState* state = obj->extra;
-    f32 animSpeed = 0.001f * state->baddie.animSpeedC + 0.005f;
-    *out = -CLAMP_EXPR(animSpeed, 0.005f, 0.01f);
+    f32 animSpeed;
+    animSpeed = 0.001f * state->baddie.animSpeedC + 0.005f;
+    *out = -(animSpeed < 0.005f ? 0.005f : animSpeed > 0.01f ? 0.01f : animSpeed);
     return 0.0f;
 }
 
@@ -613,12 +653,13 @@ void DR_EarthWarrior_setMountState(GameObject* obj, enum VehicleMountState mount
         state->sub.flags994.b02 = 0;
         (*gGameUIInterface)->airMeterShutdown();
     } else {
+        EarthWarriorState* reloadedState = obj->extra;
         DREarthWarriorPlacement* placement = (DREarthWarriorPlacement*)obj->anim.placementData;
-        state->sub.flags994.b02 = 1;
+        reloadedState->sub.flags994.b02 = 1;
         (*gGameUIInterface)
             ->initAirMeter(ObjAnim_ReadPlacementS16(&obj->anim, &(placement->energyCapacity)),
                            DREARTHWARRIOR_AIRMETER_BGTEXTURE);
-        (*gGameUIInterface)->runAirMeter(state->sub.energy);
+        (*gGameUIInterface)->runAirMeter(reloadedState->sub.energy);
         mainSetBits(GAMEBIT_DR_EarthWarriorUnknown_2, 1);
         mainSetBits(GAMEBIT_DR_EarthWarriorUnknown_3, 0);
     }
@@ -636,7 +677,10 @@ void DR_EarthWarrior_getCameraPosition(GameObject* obj, f32* x, f32* y, f32* z) 
 
 int DR_EarthWarrior_getDismountSide(GameObject* obj) {
     EarthWarriorState* state = obj->extra;
-    return state->sub.dismountSide != 0 ? 2 : 1;
+    if (state->sub.dismountSide != 0) {
+        return 2;
+    }
+    return 1;
 }
 
 int DR_EarthWarrior_canDismount(void) {
@@ -652,7 +696,10 @@ void DR_EarthWarrior_getRiderPosition(GameObject* obj, f32* x, f32* y, f32* z) {
 
 int DR_EarthWarrior_getMountSide(GameObject* obj) {
     EarthWarriorState* state = obj->extra;
-    return state->sub.mountSide != 0 ? 1 : 2;
+    if (state->sub.mountSide != 0) {
+        return 1;
+    }
+    return 2;
 }
 
 int DR_EarthWarrior_canMount(void) {
@@ -672,7 +719,7 @@ void DR_EarthWarrior_free(GameObject* obj) {
     if (state->sub.modelChain != NULL) {
         ObjModelChain_Free(state->sub.modelChain);
     }
-    objFreeObjectType(obj, DREARTHWARRIOR_OBJGROUP);
+    objFreeObjectType(obj, VEHICLE_OBJECT_GROUP);
     if (state->sub.flags994.b02) {
         (*gGameUIInterface)->airMeterShutdown();
     }
@@ -684,13 +731,15 @@ void DR_EarthWarrior_free(GameObject* obj) {
 
 void DR_EarthWarrior_render(GameObject* obj, int gdl, int mtxs, int vtxs, int pols, s8 visibility) {
     EarthWarriorState* state = obj->extra;
-    if (visibility != 0) {
+    if (visibility == -1) {
         objRenderModelAndHitVolumes(obj, gdl, mtxs, vtxs, pols, 1.0f);
         ObjPath_GetPointWorldPosition(obj, 0xb, &state->sub.riderPosX, &state->sub.riderPosY, &state->sub.riderPosZ, 0);
         ObjPath_GetPointWorldPositionArray(obj, 3, 4, (f32*)state->pathPoints);
-        if (visibility != -1) {
-            dll_2E_setTargetFromPathPoint(obj, &state->moveLib, 0);
-        }
+    } else if (visibility != 0) {
+        objRenderModelAndHitVolumes(obj, gdl, mtxs, vtxs, pols, 1.0f);
+        ObjPath_GetPointWorldPosition(obj, 0xb, &state->sub.riderPosX, &state->sub.riderPosY, &state->sub.riderPosZ, 0);
+        ObjPath_GetPointWorldPositionArray(obj, 3, 4, (f32*)state->pathPoints);
+        dll_2E_setTargetFromPathPoint(obj, &state->moveLib, 0);
     }
 }
 
@@ -709,7 +758,8 @@ void DR_EarthWarrior_hitDetect(GameObject* obj) {
     }
 
     if (hitState->contactFlags != 0) {
-        int i = CLAMP_EXPR(hitState->contactHitVolume, 0, 0x23);
+        int i = hitState->contactHitVolume;
+        i = i < 0 ? 0 : i > 0x23 ? 0x23 : i;
         spawnParams.scale = 1.0f;
         spawnParams.rotZ = 0;
         spawnParams.rotY = 0;
@@ -718,7 +768,7 @@ void DR_EarthWarrior_hitDetect(GameObject* obj) {
         spawnParams.posY = hitState->contactPosY;
         spawnParams.posZ = hitState->contactPosZ;
         (*gEarthWarriorResource)->spawn(NULL, 1, &spawnParams, 0x401, -1, &rows.rows[gDREarthWarriorRowIndices[i]]);
-        hitState->suppressOutgoingHits = 1;
+        ((ObjHitsPriorityState*)obj->anim.hitReactState)->suppressOutgoingHits = 1;
         doRumble(10.0f);
     }
 
@@ -738,30 +788,38 @@ void DR_EarthWarrior_hitDetect(GameObject* obj) {
                 hitObj->anim.romDefNo == DREARTHWARRIOR_ATTACKER_SEQID_SWORD) {
                 return;
             }
-            objSoundStartTimed(obj, &state->modelSoundState, 0x28e, 0x1000, -1, 1);
-            s16 d = obj->anim.rotX - (u16)hitObj->anim.rotX;
-            if (d > 0x8000) {
-                d = (s16)(d - 0xffff);
-            }
-            if (d < -0x8000) {
-                d += 0xffff;
-            }
-            state->sub.flags994.b80 = d <= 0x4000 && d >= -0x4000;
+            {
+                objSoundStartTimed(obj, &state->modelSoundState, 0x28e, 0x1000, -1, 1);
+                {
+                    s16 d = obj->anim.rotX - (u16)hitObj->anim.rotX;
+                    if (d > 0x8000) {
+                        d = (s16)(d - 0xffff);
+                    }
+                    if (d < -0x8000) {
+                        d += 0xffff;
+                    }
+                    if (d > 0x4000 || d < -0x4000) {
+                        state->sub.flags994.b80 = 0;
+                    } else {
+                        state->sub.flags994.b80 = 1;
+                    }
+                }
 
-            state->sub.savedControlMode = state->baddie.controlMode;
-            (*gPlayerInterface)->setState(obj, state, 3);
+                state->sub.savedControlMode = state->baddie.controlMode;
+                (*gPlayerInterface)->setState(obj, &state->baddie, 3);
+            }
         }
     }
 
     if (state->baddie.flags0 & 0x800000) {
         if ((state->baddie.groundContact != 0 || state->baddie.surfaceFlags & 0xf0) &&
             state->sub.playerMotion.rumbleCooldown <= 0.0f && state->baddie.animSpeedA > 3.408f) {
-            doRumble((f32)randomGetRange(2, 5));
+            doRumble(randomGetRange(2, 5));
             state->sub.playerMotion.rumbleCooldown = 30.0f;
             Sfx_PlayFromObject(obj, SFXTRIG_foot_run_jingle4);
         }
 
-        if (state->baddie.groundContact != 0 || hitState->flags & 8) {
+        if (state->baddie.groundContact != 0 || ((ObjHitsPriorityState*)obj->anim.hitReactState)->flags & 8) {
             f32 spd;
             f32 vcos;
             f32 vsin;
@@ -772,8 +830,13 @@ void DR_EarthWarrior_hitDetect(GameObject* obj) {
             vsin = mathCosf(3.1415927f * state->sub.playerMotion.yaw / 32768.0f);
             state->baddie.animSpeedA = -obj->anim.velocityZ * vsin - obj->anim.velocityX * vcos;
             state->baddie.animSpeedA *= 2.0f;
-            state->baddie.animSpeedA = CLAMP_EXPR(state->baddie.animSpeedA, 1.2960001f, state->sub.playerMotion.maxSpeed);
-            state->baddie.animSpeedA = CLAMP_EXPR(state->baddie.animSpeedA, 0.0f, spd);
+            state->baddie.animSpeedA = state->baddie.animSpeedA < 1.2960001f ? 1.2960001f
+                                       : state->baddie.animSpeedA > state->sub.playerMotion.maxSpeed
+                                           ? state->sub.playerMotion.maxSpeed
+                                           : state->baddie.animSpeedA;
+            state->baddie.animSpeedA = state->baddie.animSpeedA < 0.0f  ? 0.0f
+                                       : state->baddie.animSpeedA > spd ? spd
+                                                                        : state->baddie.animSpeedA;
 
             if (!state->sub.playerMotion.flags3F0.b40) {
                 state->baddie.animSpeedC = state->baddie.animSpeedA;
@@ -788,11 +851,16 @@ void DR_EarthWarrior_hitDetect(GameObject* obj) {
         state->sub.playerMotion.rumbleCooldown = 0.0f;
     }
 
-    ObjModelChain_AdvancePhase(state->sub.modelChain);
+    if (state != NULL) {
+        ObjModelChain_AdvancePhase(state->sub.modelChain);
+    }
 }
 
 void DR_EarthWarrior_runController(GameObject* obj, int updateRate, int frameIndex) {
     EarthWarriorState* state = obj->extra;
+    // Dinosaur Planet fossil: the earth warrior used to follow the player, but
+    // that code was stripped but they left in the call to get the player.
+    GameObject* player = Obj_GetPlayerObject();
     EarthWarriorSub* sub = &state->sub;
     Camera* camera = Camera_GetCurrent();
     state->baddie.hitPoints = 0;
@@ -815,7 +883,7 @@ void DR_EarthWarrior_runController(GameObject* obj, int updateRate, int frameInd
     state->baddie.flags0 |= 0x1000000;
     playerUpdateMotionState(obj, &sub->playerMotion, &state->baddie);
     (*gPlayerInterface)
-        ->update(obj, (void*)state, timeDelta, timeDelta, gDREarthWarriorStateHandlers,
+        ->update(obj, &state->baddie, timeDelta, timeDelta, gDREarthWarriorStateHandlers,
                  &gDREarthWarriorDefaultStateHandler);
     obj->anim.rotY += state->baddie.spawnRotY >> 2;
     obj->anim.rotZ += state->baddie.spawnRotZ >> 2;
@@ -827,9 +895,9 @@ void DR_EarthWarrior_runController(GameObject* obj, int updateRate, int frameInd
     playerUpdateVelocityFromMotion(obj, &sub->playerMotion, &state->baddie, timeDelta);
     playerClampVelocityAndMove(obj, timeDelta);
 
-    (*gPathControlInterface)->update(obj, &state->baddie.curvesCollision, timeDelta);
-    (*gPathControlInterface)->apply(obj, &state->baddie.curvesCollision);
-    (*gPathControlInterface)->advance(obj, &state->baddie.curvesCollision, timeDelta);
+    (*gObjCollisionInterface)->updateQueryBounds(obj, &state->baddie.objectCollision, timeDelta);
+    (*gObjCollisionInterface)->gatherTrackTriangles(obj, &state->baddie.objectCollision);
+    (*gObjCollisionInterface)->resolve(obj, &state->baddie.objectCollision, timeDelta);
 
     obj->anim.rotX = sub->playerMotion.targetYaw;
 }
@@ -841,7 +909,7 @@ void DR_EarthWarrior_update(GameObject* obj) {
     Obj_GetPlayerObject();
     ObjAnim_GetPriorityHitState(&obj->anim)->hitVolumePriority = 0;
     ObjAnim_GetPriorityHitState(&obj->anim)->hitVolumeId = 0;
-    if (state->helperObj == NULL && Obj_IsLoadingLocked() != 0) {
+    if (state->helperObj == NULL && (u8)Obj_CanSetupObject() != 0) {
         ObjPlacement* setup = Obj_AllocObjectSetup(0x18, DREARTHWARRIOR_CHILD_OBJ_HELPER);
         GameObject* newObj = objSetupObject(setup, 4, obj->anim.mapEventSlot, -1, obj->anim.parent);
         ObjLink_AttachChild(obj, newObj, 2);
@@ -856,14 +924,16 @@ void DR_EarthWarrior_update(GameObject* obj) {
         ObjAnim_GetPriorityHitState(&obj->anim)->axialResponseWeight = 0xf4;
         DR_EarthWarrior_runController(obj, timeDelta, -1);
     } else {
+        f32 z;
         ObjAnim_GetPriorityHitState(&obj->anim)->lateralResponseWeight = 0;
         ObjAnim_GetPriorityHitState(&obj->anim)->axialResponseWeight = 0;
-        state->baddie.animSpeedC = 0.0f;
-        state->baddie.animSpeedB = 0.0f;
-        state->baddie.animSpeedA = 0.0f;
-        obj->anim.velocityX = 0.0f;
-        obj->anim.velocityY = 0.0f;
-        obj->anim.velocityZ = 0.0f;
+        z = 0.0f;
+        state->baddie.animSpeedC = z;
+        state->baddie.animSpeedB = z;
+        state->baddie.animSpeedA = z;
+        obj->anim.velocityX = z;
+        obj->anim.velocityY = z;
+        obj->anim.velocityZ = z;
         DR_EarthWarrior_runController(obj, framesThisStep, -1);
     }
     characterDoEyeAnims(obj, &state->eyeAnimState);
@@ -871,7 +941,7 @@ void DR_EarthWarrior_update(GameObject* obj) {
     dll_2E_updateLookAt(obj, &state->moveLib);
     if (obj->anim.resetHitboxFlags & INTERACT_FLAG_ACTIVATED) {
         state->sub.flags994.b10 = 1;
-        if ((*gGameUIInterface)->isItemBeingUsed(0xc1) != 0) {
+        if ((*gGameUIInterface)->isItemBeingUsed(GAMEBIT_ITEM_TrickyFood_Count) != 0) {
             (*gObjectTriggerInterface)->runSequence(1, obj, -1);
             buttonDisable(0, PAD_BUTTON_A);
             state->sub.energy += 4;
@@ -893,27 +963,24 @@ void DR_EarthWarrior_update(GameObject* obj) {
         obj->anim.velocityY = 0.0f;
         state->baddie.eventFlags &= ~7;
         objAudioDispatchEventMask(obj, state->baddie.eventFlags, state->sub.playerMotion.animSoundId, state->pathPoints,
-                                  &state->baddie.flags4, state->baddie.animSpeedA,
+                                  &state->baddie.objectCollision, state->baddie.animSpeedA,
                                   (state->sub.playerMotion.animSoundId == 8) ? 2.5f : 2.75f);
         obj->anim.velocityY = saved;
     }
     if (state->sub.playerMotion.pendingFxFlags & 8) {
         f32 vecA[3];
-        struct {
-            s16 angles[4];
-            f32 mat[4];
-        } w;
+        PartFxSpawnParams w;
         vecA[0] = 0.05f * obj->anim.velocityX;
         vecA[1] = 0.0f;
         vecA[2] = 0.05f * obj->anim.velocityZ;
         for (i = 0; i < 4; i++) {
-            w.mat[1] = 8.0f * obj->anim.velocityX + state->pathPoints[i].x;
-            w.mat[2] = state->pathPoints[i].y;
-            w.mat[3] = 8.0f * obj->anim.velocityZ + state->pathPoints[i].z;
-            w.mat[0] = 1.0f;
-            w.angles[0] = 2;
+            w.x = 8.0f * obj->anim.velocityX + state->pathPoints[i].x;
+            w.y = state->pathPoints[i].y;
+            w.z = 8.0f * obj->anim.velocityZ + state->pathPoints[i].z;
+            w.scale = 1.0f;
+            w.arg0 = 2;
             for (j = 2; j != 0; j--) {
-                (*gPartfxInterface)->spawnObject(obj, DREARTHWARRIOR_PARTFX, &w, 0x200001, -1, vecA);
+                (*gPartfxInterface)->spawnEffect(obj, DREARTHWARRIOR_PARTFX, &w, 0x200001, -1, vecA);
             }
         }
         state->sub.playerMotion.pendingFxFlags &= ~8;
@@ -922,38 +989,42 @@ void DR_EarthWarrior_update(GameObject* obj) {
 
 void DR_EarthWarrior_init(GameObject* obj, DREarthWarriorPlacement* def) {
     EarthWarriorState* state = obj->extra;
-    u32 stk = *(const u32*)gDREarthWarriorPathSetupParam;
+    DREarthWarriorTerrainQueryTypes queryTypes = gDREarthWarriorPathSetupParam;
     EWPathRange r2 = gDREarthWarriorLookInitData1;
     EWPathRange r1 = gDREarthWarriorLookInitData2;
-    CurvesCollisionState* pathState;
+    ObjCollisionState* pathState;
     obj->anim.rotX = (s16)(def->spawnYaw << 8);
     obj->animEventCallback = DR_EarthWarrior_SeqFn;
-    objAddObjectType(obj, DREARTHWARRIOR_OBJGROUP);
+    objAddObjectType(obj, VEHICLE_OBJECT_GROUP);
     state->sub.setupVariant = def->setupVariant;
     state->sub.turnThreshold = 5;
     state->sub.talkSequenceId = -1;
-    (*gPlayerInterface)->init(obj, state, 4, 1);
+    (*gPlayerInterface)->init(obj, &state->baddie, 4, 1);
     state->baddie.flags0 |= 0x4000;
     state->baddie.gravity = 0.17f;
-    pathState = &state->baddie.curvesCollision;
-    (*gPathControlInterface)->init(pathState, 0, 0x48683, 1);
-    (*gPathControlInterface)->setup(pathState, 4, gDREarthWarriorSegmentLocalPoints, gDREarthWarriorSegmentRadii, &stk);
-    (*gPathControlInterface)
-        ->setLocalPointCollision(pathState, 1, gDREarthWarriorLocalPointPositions, gDREarthWarriorLocalPointRadii, 8);
+    pathState = &state->baddie.objectCollision;
+    (*gObjCollisionInterface)->init(pathState, 0, 0x48683, 1);
+    (*gObjCollisionInterface)
+        ->setSegments(pathState, 4, gDREarthWarriorSegmentLocalPoints, gDREarthWarriorSegmentRadii, queryTypes.types);
+    (*gObjCollisionInterface)
+        ->setLocalPoints(pathState, 1, gDREarthWarriorLocalPointPositions, gDREarthWarriorLocalPointRadii, 8);
     pathState->activeTimer = 0x28;
-    (*gPathControlInterface)->attachObject(obj, pathState);
+    (*gObjCollisionInterface)->reset(obj, pathState);
     ObjHits_EnableObject(obj);
     ObjAnim_GetPriorityHitState(&obj->anim)->trackContactMask = 9;
     dll_2E_initState(obj, &state->moveLib, -0x2000, 0x31c7, 2);
     dll_2E_setMoveTables(&state->moveLib, &r1, &r2, 2);
     dll_2E_setLookAtMaxDistance(&state->moveLib, 150.0f);
-    state->moveLib.modeBits |= 2;
+    state->moveLib.modeBits |= MOVELIB_STOP_WHEN_ALIGNED;
     state->sub.maxSpeed = 4.32f;
     state->sub.energy = ObjAnim_ReadPlacementS16(&obj->anim, &(def->energyCapacity));
     state->sub.playerMotion.moveAnimIds = (s16*)lbl_803352D0;
     state->sub.playerMotion.moveParamValues = (f32*)gDREarthWarriorSpeedRows;
-    state->sub.playerMotion.yawSmoothScale = 1.0f;
-    state->sub.playerMotion.targetAnimSpeed = 1.0f;
+    {
+        f32 v = 1.0f;
+        state->sub.playerMotion.yawSmoothScale = v;
+        state->sub.playerMotion.targetAnimSpeed = v;
+    }
     state->sub.playerMotion.velSmoothRateBase = 0.06f;
     state->sub.playerMotion.paramCurve0 = (f32*)&lbl_80335310[0];
     state->sub.playerMotion.paramCurve0Count = 0x29;
@@ -1065,6 +1136,8 @@ s32 gEarthWarriorTailChainJointIndices[4] = {0x17, 0x18, 0x19, 0x1A};
 
 ObjModelChainDesc gEarthWarriorTailChain = {gEarthWarriorTailChainJointIndices, 4};
 ObjModelChainDesc* gEarthWarriorTailChainDesc = &gEarthWarriorTailChain;
+
+f32 gDREarthWarriorExhaustedSpeed = 3.0f;
 
 OBJECT_INIT_ADAPTER(gDR_EarthWarriorObjDescriptorInitAdapter, DR_EarthWarrior_init, obj, placement)
 OBJECT_FREE_ADAPTER(gDR_EarthWarriorObjDescriptorFreeAdapter, DR_EarthWarrior_free, obj)

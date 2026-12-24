@@ -19,9 +19,9 @@
 #include "main/gamebit_ids.h"
 #include "main/objhits.h"
 #include "main/vecmath.h"
-#include "dolphin/math.h"
+#include "MSL_C/PPCEABI/bare/H/math_api.h"
 #include "main/audio/sfx_trigger_ids.h"
-#include "main/dll/ship_battle.h"
+#include "dlls/objects/601_SB_Cloudrun.h"
 #include "main/dll/partfx_interface.h"
 #include "main/gametext_show.h"
 #include "main/textrender.h"
@@ -55,9 +55,12 @@
 #define DBPROTECTION_TRICKY_TARGET_SEQID 0x8c
 #define DBPROTECTION_GAMEBIT_DIVE_ACTIVE 0xf1e
 
+#define CLAMP_EXPR(value, low, high) ((value) < (low) ? (low) : ((value) > (high) ? (high) : (value)))
+
 extern s8 gSB_GalleonTransitionPending;
 
 void SB_Galleon_updateFlight(GameObject* obj) {
+    int nextState;
     ObjPlacement* spawnData;
     SBGalleonState* state;
     f32 tx;
@@ -141,7 +144,7 @@ void SB_Galleon_updateFlight(GameObject* obj) {
         state->wanderTimerA -= timeDelta;
         if (state->wanderTimerA <= 0.0f) {
             state->wanderFlagA ^= 1;
-            state->wanderTimerA = (f32)randomGetRange(0xB4, 300);
+            state->wanderTimerA = randomGetRange(0xB4, 300);
         }
         if (state->wanderFlagA != 0) {
             state->wanderA = 4.0f * timeDelta + state->wanderA;
@@ -151,7 +154,7 @@ void SB_Galleon_updateFlight(GameObject* obj) {
         state->wanderTimerB -= timeDelta;
         if (state->wanderTimerB <= 0.0f) {
             state->wanderFlagB ^= 1;
-            state->wanderTimerB = (f32)randomGetRange(0xB4, 300);
+            state->wanderTimerB = randomGetRange(0xB4, 300);
         }
         if (state->wanderFlagB != 0) {
             state->wanderB = 4.0f * timeDelta + state->wanderB;
@@ -164,9 +167,9 @@ void SB_Galleon_updateFlight(GameObject* obj) {
         state->wanderB = -(amp * timeDelta - state->wanderB);
     }
     wander = state->wanderA;
-    state->wanderA = (wander < 0.0f) ? 0.0f : (wander > 35.0f) ? 35.0f : wander;
+    state->wanderA = CLAMP_EXPR(wander, 0.0f, 35.0f);
     wander = state->wanderB;
-    state->wanderB = (wander < 0.0f) ? 0.0f : (wander > 35.0f) ? 35.0f : wander;
+    state->wanderB = CLAMP_EXPR(wander, 0.0f, 35.0f);
     switch (state->phase) {
     case 0:
         camShake = 120.0f;
@@ -293,7 +296,7 @@ void SB_Galleon_updateFlight(GameObject* obj) {
             tx = tricky->anim.localPosX - 535.0f;
             tz = 220.0f + state->homeZ;
             ty = 250.0f + tricky->anim.localPosY;
-            tz = tz + (tricky->anim.localPosZ - state->posZ);
+            tz += (tricky->anim.localPosZ - state->posZ);
             state->unk7B = 0;
             break;
         case 4:
@@ -306,7 +309,7 @@ void SB_Galleon_updateFlight(GameObject* obj) {
             tx = tricky->anim.localPosX - 535.0f;
             tz = state->homeZ - 220.0f;
             ty = 250.0f + tricky->anim.localPosY;
-            tz = tz + (tricky->anim.localPosZ - state->posZ);
+            tz += (tricky->anim.localPosZ - state->posZ);
             state->unk7B = 0;
             break;
         default:
@@ -316,9 +319,9 @@ void SB_Galleon_updateFlight(GameObject* obj) {
             ty = 260.0f + tricky->anim.localPosY;
             break;
         }
-        tx = tx - obj->anim.localPosX;
+        tx -= obj->anim.localPosX;
         dy = ty - obj->anim.localPosY;
-        tz = tz - obj->anim.localPosZ;
+        tz -= obj->anim.localPosZ;
         state->speed = 3.0f;
         dist = sqrtf(tz * tz + (tx * tx + dy * dy));
         tx *= 0.0625f;
@@ -429,7 +432,6 @@ void SB_Galleon_updateFlight(GameObject* obj) {
     case 6:
     case 7:
     case 8: {
-        int nextState;
         camShake = 120.0f;
         Sfx_StopObjectChannel(obj, 2);
         (*gCameraInterface)->releaseAction(&camShake, 0);
@@ -517,10 +519,10 @@ void SB_Galleon_updateFlight(GameObject* obj) {
         angY = getAngle(dy, dist) & 0xFFFF;
         diff = wrap - (obj->anim.rotX & 0xFFFF);
         if (diff > 0x8000) {
-            diff = diff - 0xFFFF;
+            diff -= 0xFFFF;
         }
         if (diff < -0x8000) {
-            diff = diff + 0xFFFF;
+            diff += 0xFFFF;
         }
         state->turnRate = state->turnRate + ((framesThisStep * (diff - state->turnRate)) >> 4);
         c = state->phase;
@@ -533,10 +535,10 @@ void SB_Galleon_updateFlight(GameObject* obj) {
         }
         wrap = angY - (((GameObject*)obj)->anim.rotY & 0xFFFF);
         if (wrap > 0x8000) {
-            wrap = wrap - 0xFFFF;
+            wrap -= 0xFFFF;
         }
         if (wrap < -0x8000) {
-            wrap = wrap + 0xFFFF;
+            wrap += 0xFFFF;
         }
         obj->anim.rotY = obj->anim.rotY + ((wrap * framesThisStep) >> 6);
         dx = state->homeX - obj->anim.localPosX;
@@ -571,9 +573,9 @@ void SB_Galleon_updateFlight(GameObject* obj) {
             state->swayY = zero;
             state->swayZ = zero;
         } else {
-            state->posX = state->posX + state->driftX;
-            state->posY = state->posY + state->driftY;
-            state->posZ = state->posZ + state->driftZ;
+            state->posX += state->driftX;
+            state->posY += state->driftY;
+            state->posZ += state->driftZ;
         }
         ambB = 0.17f;
         obj->anim.localPosX = state->posX + state->swayX;
@@ -677,7 +679,7 @@ void SB_Galleon_updateEnvfxGameBits(SBGalleonState* state) {
 
     if (mainGetBit(DBPROTECTION_GAMEBIT_CYCLE_A_DONE) != 0) {
         if (state->envfxCycle != DBPROTECTION_GAMEBIT_CYCLE_A_DONE) {
-            state->envfxIndex = state->envfxIndex ^ 1;
+            state->envfxIndex ^= 1;
         }
         getEnvfxAct(player, player, state->envfxActs[state->envfxIndex ^ 1], 0);
         getEnvfxAct(player, player, state->envfxActs[state->envfxIndex + 4], 0);
@@ -687,7 +689,7 @@ void SB_Galleon_updateEnvfxGameBits(SBGalleonState* state) {
 
     if (mainGetBit(DBPROTECTION_GAMEBIT_CYCLE_B_DONE) != 0) {
         if (state->envfxCycle != DBPROTECTION_GAMEBIT_CYCLE_B_DONE) {
-            state->envfxIndex = state->envfxIndex ^ 1;
+            state->envfxIndex ^= 1;
         }
         getEnvfxAct(player, player, state->envfxActs[state->envfxIndex ^ 1], 0);
         getEnvfxAct(player, player, state->envfxActs[state->envfxIndex + 4], 0);
@@ -708,7 +710,8 @@ void SB_Galleon_updateShield(GameObject* obj) {
     obj->userData1 = 7;
 
     if (mainGetBit(DBPROTECTION_GAMEBIT_TRANSITION_ARMED) != 0 &&
-        mainGetBit(DBPROTECTION_GAMEBIT_TRANSITION_USED) == 0 && mainGetBit(GAMEBIT_ITEM_WMGoldKey_Got) != 0) {
+        mainGetBit(DBPROTECTION_GAMEBIT_TRANSITION_USED) == 0 &&
+        mainGetBit(GAMEBIT_ITEM_WMGoldKey_Got) != 0) {
         gSB_GalleonTransitionPending = 1;
         mainSetBits(DBPROTECTION_GAMEBIT_TRANSITION_USED, 1);
         (*gScreenTransitionInterface)->start(0xa, SCREEN_TRANSITION_BLACK);
@@ -776,6 +779,11 @@ f32 gSbGalleonSkyBlendHold;
 GameObject* gSbGalleon;
 Texture* gSbGalleonSkyTexB;
 Texture* gSbGalleonSkyTexA;
+
+static inline void SB_Galleon_blendSkyColorChannel(u8* color, int start, int end, f32 blendFactor) {
+    *color = start + blendFactor * (end - start);
+}
+
 /* Sequence-event opcodes consumed by SB_Galleon_SeqFn. */
 enum SbGalleonSeqEvent {
     SBGALLEON_SEQEV_TOGGLE_DAMAGE_PHASE_1 = 2, /* toggle damagePhase to 1 */
@@ -843,48 +851,30 @@ void SB_Galleon_updateSkyLighting(GameObject* obj, SBGalleonState* state) {
             gSbGalleonSkyBlendFactor = 0.0f;
         }
     }
-    {
-        int red = gSbGalleonSkyColorAStart[0];
-        gSbGalleonSkyColorA[0] = red + gSbGalleonSkyBlendFactor * (gSbGalleonSkyColorAEnd[0] - red);
-    }
-    {
-        int green = gSbGalleonSkyColorAStart[1];
-        gSbGalleonSkyColorA[1] = green + gSbGalleonSkyBlendFactor * (gSbGalleonSkyColorAEnd[1] - green);
-    }
-    {
-        int blue = gSbGalleonSkyColorAStart[2];
-        gSbGalleonSkyColorA[2] = blue + gSbGalleonSkyBlendFactor * (gSbGalleonSkyColorAEnd[2] - blue);
-    }
+    SB_Galleon_blendSkyColorChannel(&gSbGalleonSkyColorA[0], gSbGalleonSkyColorAStart[0], gSbGalleonSkyColorAEnd[0],
+                                    gSbGalleonSkyBlendFactor);
+    SB_Galleon_blendSkyColorChannel(&gSbGalleonSkyColorA[1], gSbGalleonSkyColorAStart[1], gSbGalleonSkyColorAEnd[1],
+                                    gSbGalleonSkyBlendFactor);
+    SB_Galleon_blendSkyColorChannel(&gSbGalleonSkyColorA[2], gSbGalleonSkyColorAStart[2], gSbGalleonSkyColorAEnd[2],
+                                    gSbGalleonSkyBlendFactor);
     skySetBaseColor(SBGALLEON_SKY_LIGHT_SLOT, gSbGalleonSkyColorA[0], gSbGalleonSkyColorA[1], gSbGalleonSkyColorA[2],
                     0x40, 0x40);
-    {
-        int red = gSbGalleonSkyColorBStart[0];
-        gSbGalleonSkyColorB[0] = red + gSbGalleonSkyBlendFactor * (gSbGalleonSkyColorBEnd[0] - red);
-    }
-    {
-        int green = gSbGalleonSkyColorBStart[1];
-        gSbGalleonSkyColorB[1] = green + gSbGalleonSkyBlendFactor * (gSbGalleonSkyColorBEnd[1] - green);
-    }
-    {
-        int blue = gSbGalleonSkyColorBStart[2];
-        gSbGalleonSkyColorB[2] = blue + gSbGalleonSkyBlendFactor * (gSbGalleonSkyColorBEnd[2] - blue);
-    }
+    SB_Galleon_blendSkyColorChannel(&gSbGalleonSkyColorB[0], gSbGalleonSkyColorBStart[0], gSbGalleonSkyColorBEnd[0],
+                                    gSbGalleonSkyBlendFactor);
+    SB_Galleon_blendSkyColorChannel(&gSbGalleonSkyColorB[1], gSbGalleonSkyColorBStart[1], gSbGalleonSkyColorBEnd[1],
+                                    gSbGalleonSkyBlendFactor);
+    SB_Galleon_blendSkyColorChannel(&gSbGalleonSkyColorB[2], gSbGalleonSkyColorBStart[2], gSbGalleonSkyColorBEnd[2],
+                                    gSbGalleonSkyBlendFactor);
     skySetAmbientColor(SBGALLEON_SKY_LIGHT_SLOT, gSbGalleonSkyColorB[0], gSbGalleonSkyColorB[1],
                        gSbGalleonSkyColorB[2]);
-    {
-        int red = gSbGalleonSkyColorCStart[0];
-        gSbGalleonSkyColorC[0] = red + gSbGalleonSkyBlendFactor * (gSbGalleonSkyColorCEnd[0] - red);
-    }
-    {
-        int green = gSbGalleonSkyColorCStart[1];
-        gSbGalleonSkyColorC[1] = green + gSbGalleonSkyBlendFactor * (gSbGalleonSkyColorCEnd[1] - green);
-    }
-    {
-        int blue = gSbGalleonSkyColorCStart[2];
-        gSbGalleonSkyColorC[2] = blue + gSbGalleonSkyBlendFactor * (gSbGalleonSkyColorCEnd[2] - blue);
-    }
+    SB_Galleon_blendSkyColorChannel(&gSbGalleonSkyColorC[0], gSbGalleonSkyColorCStart[0], gSbGalleonSkyColorCEnd[0],
+                                    gSbGalleonSkyBlendFactor);
+    SB_Galleon_blendSkyColorChannel(&gSbGalleonSkyColorC[1], gSbGalleonSkyColorCStart[1], gSbGalleonSkyColorCEnd[1],
+                                    gSbGalleonSkyBlendFactor);
+    SB_Galleon_blendSkyColorChannel(&gSbGalleonSkyColorC[2], gSbGalleonSkyColorCStart[2], gSbGalleonSkyColorCEnd[2],
+                                    gSbGalleonSkyBlendFactor);
     skySetMoonColor(SBGALLEON_SKY_LIGHT_SLOT, gSbGalleonSkyColorC[0], gSbGalleonSkyColorC[1], gSbGalleonSkyColorC[2]);
-    gSbGalleonSkyLightIntensity = gSbGalleonSkyBlendFactor * 128.0f + 32.0f;
+    SB_Galleon_blendSkyColorChannel(&gSbGalleonSkyLightIntensity, 32, 160, gSbGalleonSkyBlendFactor);
     skySetOverrideLightDirectionEnabled(1);
     skySetOverrideLightDirection(
         gSbGalleonSkyBlendFactor * (overrideDirectionEnd.x - overrideDirectionStart.x) + overrideDirectionStart.x,
@@ -992,7 +982,7 @@ int SB_Galleon_SeqFn(GameObject* obj, int unused, ObjSeqState* animUpdate) {
         }
     }
     if (state->textTimer >= 0.0f) {
-        state->textTimer = state->textTimer - timeDelta;
+        state->textTimer -= timeDelta;
         if (state->textTimer < 0.0f) {
             state->textTimer = 0.0f;
             state->textRising = 0;
@@ -1005,7 +995,7 @@ int SB_Galleon_SeqFn(GameObject* obj, int unused, ObjSeqState* animUpdate) {
     }
     {
         f32 v = state->textAlpha;
-        state->textAlpha = (v < 0.0f) ? 0.0f : ((v > 255.0f) ? 255.0f : v);
+        state->textAlpha = CLAMP_EXPR(v, 0.0f, 255.0f);
     }
     if (state->textAlpha > 0.0f) {
         gameTextSetColor(0xff, 0xff, 0xff, state->textAlpha);
@@ -1117,24 +1107,17 @@ void SB_Galleon_free(GameObject* obj, int leavingMap) {
 
 void SB_Galleon_render(GameObject* obj, int p2, int p3, int p4, int p5, s8 visible) {
     SBGalleonState* state = (SBGalleonState*)obj->extra;
-    struct {
-        u8 pad[6];
-        u16 mode;
-        f32 unused;
-        f32 a;
-        f32 b;
-        f32 c;
-    } stk;
+    PartFxSpawnParams stk;
     if (visible != 0) {
         if (state->cameraState < 2) {
-            stk.mode = state->wanderA;
-            stk.c = 570.0f;
-            stk.b = 85.0f;
-            stk.a = 217.0f;
-            (*gPartfxInterface)->spawnObject((void*)obj, SBGALLEON_FX_WANDER, stk.pad, 2, -1, NULL);
-            stk.mode = state->wanderB;
-            stk.a = -217.0f;
-            (*gPartfxInterface)->spawnObject((void*)obj, SBGALLEON_FX_WANDER, stk.pad, 2, -1, NULL);
+            stk.effectParam = state->wanderA;
+            stk.z = 570.0f;
+            stk.y = 85.0f;
+            stk.x = 217.0f;
+            (*gPartfxInterface)->spawnEffect(obj, SBGALLEON_FX_WANDER, &stk, 2, -1, NULL);
+            stk.effectParam = state->wanderB;
+            stk.x = -217.0f;
+            (*gPartfxInterface)->spawnEffect(obj, SBGALLEON_FX_WANDER, &stk, 2, -1, NULL);
         }
         objRenderModelAndHitVolumes(obj, p2, p3, p4, p5, 1.0f);
     }
@@ -1143,22 +1126,15 @@ void SB_Galleon_render(GameObject* obj, int p2, int p3, int p4, int p5, s8 visib
 void SB_Galleon_hitDetect(GameObject* obj) {
     SBGalleonState* state = (SBGalleonState*)obj->extra;
     u8 i;
-    struct {
-        u8 pad[6];
-        u16 mode;
-        f32 a;
-        f32 b;
-        f32 c;
-        f32 d;
-    } stk;
+    PartFxSpawnParams stk;
     if (state->sprayActive != 0 && state->linkedActor != NULL) {
-        stk.a = 1.5f;
-        stk.mode = 0xc0a;
-        stk.b = 0.0f;
-        stk.c = 60.0f;
-        stk.d = 120.0f;
+        stk.scale = 1.5f;
+        stk.effectParam = 0xc0a;
+        stk.x = 0.0f;
+        stk.y = 60.0f;
+        stk.z = 120.0f;
         for (i = 0; i < framesThisStep; i++) {
-            (*gPartfxInterface)->spawnObject(state->linkedActor, SBGALLEON_FX_SPRAY, stk.pad, 2, -1, 0);
+            (*gPartfxInterface)->spawnEffect(state->linkedActor, SBGALLEON_FX_SPRAY, &stk, 2, -1, 0);
         }
     }
 }
@@ -1199,7 +1175,7 @@ void SB_Galleon_update(GameObject* obj) {
             state->cameraState = SBGALLEON_CAM_DONE;
             break;
         }
-        GameBitLatch_Update(&state->gameBitLatch, 1, -1, -1, 0xa71, 0xa4);
+        GameBitLatch_Update(&state->gameBitLatch, 1, -1, -1, GAMEBIT_SfxMute0A71, 0xa4);
     }
 }
 

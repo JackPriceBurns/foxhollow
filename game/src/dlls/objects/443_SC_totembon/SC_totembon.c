@@ -72,20 +72,20 @@ STATIC_ASSERT(offsetof(ScTotemBondState, eventFlags) == 0x26);
 STATIC_ASSERT(offsetof(ScTotemBondState, unused27) == 0x27);
 
 static const u16 sTotemBondRingGameBits[SC_TOTEM_BOND_RING_COUNT] = {
-    GAMEBIT_SC_TotemBondRing0Active, GAMEBIT_SC_TotemBondRing1Active, GAMEBIT_SC_TotemBondRing2Active,
-    GAMEBIT_SC_TotemBondRing3Active, GAMEBIT_SC_TotemBondRing4Active, GAMEBIT_SC_TotemBondRing5Active,
-    GAMEBIT_SC_TotemBondRing6Active, GAMEBIT_SC_TotemBondRing7Active,
+    GAMEBIT_SC_TotemBondRing0, GAMEBIT_SC_TotemBondRing1, GAMEBIT_SC_TotemBondRing2,
+    GAMEBIT_SC_TotemBondRing3, GAMEBIT_SC_TotemBondRing4, GAMEBIT_SC_TotemBondRing5,
+    GAMEBIT_SC_TotemBondRing6, GAMEBIT_SC_TotemBondRing7,
 };
 
 static const u16 sTotemBondOrbGameBits[SC_TOTEM_BOND_RING_COUNT] = {
-    GAMEBIT_SC_LightfootChallengeDifficulty0, GAMEBIT_SC_LightfootChallengeDifficulty1,
-    GAMEBIT_SC_LightfootChallengeDifficulty2, GAMEBIT_SC_LightfootChallengeDifficulty3,
-    GAMEBIT_SC_LightfootChallengeDifficulty4, GAMEBIT_SC_LightfootChallengeDifficulty5,
-    GAMEBIT_SC_LightfootChallengeDifficulty6, GAMEBIT_SC_LightfootChallengeDifficulty7,
+    GAMEBIT_SC_TotemBondOrb0, GAMEBIT_SC_TotemBondOrb1,
+    GAMEBIT_SC_TotemBondOrb2, GAMEBIT_SC_TotemBondOrb3,
+    GAMEBIT_SC_TotemBondOrb4, GAMEBIT_SC_TotemBondOrb5,
+    GAMEBIT_SC_TotemBondOrb6, GAMEBIT_SC_TotemBondOrb7,
 };
 
 static void sc_totembond_spawnGameBitOrbs(GameObject* obj, f32 radius) {
-    if (Obj_IsLoadingLocked() == 0) {
+    if (Obj_CanSetupObject() == 0) {
         return;
     }
 
@@ -107,7 +107,7 @@ static void sc_totembond_spawnGameBitOrbs(GameObject* obj, f32 radius) {
         placement->base.color[2] = sourcePlacement->color[2];
         placement->base.color[3] = 30;
         placement->presenceGameBit = -1;
-        placement->completionGameBit = GAMEBIT_SC_TotemBondOrbCollected;
+        placement->completionGameBit = GAMEBIT_Dll1B5CompletionSCTotemBond;
         placement->eventGameBit = sTotemBondOrbGameBits[ringIndex];
         placement->activeGameBit = sTotemBondRingGameBits[ringIndex];
         placement->rotation = (s8)((obj->anim.rotX + 0x8000 + angleOffset) >> 8);
@@ -252,11 +252,11 @@ static void sc_totembond_update(GameObject* obj) {
                 return;
             }
         } else {
-            if (mainGetBit(GAMEBIT_SC_TotemBondOrbCollected) != 0) {
+            if (mainGetBit(GAMEBIT_Dll1B5CompletionSCTotemBond) != 0) {
                 u8 availableOrbs[SC_TOTEM_BOND_RING_COUNT];
                 u8 availableCount;
 
-                mainSetBits(GAMEBIT_SC_TotemBondOrbCollected, 0);
+                mainSetBits(GAMEBIT_Dll1B5CompletionSCTotemBond, 0);
                 availableCount = sc_totembond_gatherAvailableOrbs(availableOrbs);
                 if (availableCount == 0) {
                     state->completionTimer = 35.0f;

@@ -7,52 +7,85 @@
 /* Shared struct layouts for the in-game GameUI / HUD / C-menu subsystem
  * exposed through DLL 0. Field offsets are recovered from the EN v1.0 asm. */
 
-typedef struct TaskHintEntry {
-    u16 hint0;     /* 0x00 */
-    u16 hint2;     /* 0x02 */
-    u16 hint4;     /* 0x04 */
-    u8 pad06[0x2]; /* 0x06 */
-    s32 hint8;     /* 0x08 */
-    s32 hintC;     /* 0x0c */
-    s32 hint10;    /* 0x10 */
+typedef struct ArwingMissionBriefing {
+    u16 textMission; /* 0x00 text ID for mission briefing */
+    u16 textGoBack;  /* 0x02 text ID for going back unnecessarily */
+    u16 textDone;    /* 0x04 text ID for returning when done */
+    s32 streamId08;  /* 0x08 */
+    s32 streamId0C;  /* 0x0c */
+    s32 streamId10;  /* 0x10 */
     u16 unk14;     /* 0x14 */
     u16 bit_id;    /* 0x16 */
     u8 thresh;     /* 0x18 */
-    u8 unk19;      /* 0x19 */
-    u16 bit1a;     /* 0x1a */
-} TaskHintEntry;   /* sizeof = 0x1c */
+    u16 bitCompletedArea;     /* 0x1a */
+} ArwingMissionBriefing;   /* sizeof = 0x1c */
 
 typedef struct {
-    s16 id;     /* 0x00 */
-    u16 x;      /* 0x02 */
-    u16 y;      /* 0x04 */
-    s16 ofs6;   /* 0x06 */
-    u8 trailX;  /* 0x08 */
-    u8 trailY;  /* 0x09 */
-    u8 count;   /* 0x0a */
-    s8 xOffset; /* 0x0b */
-    s8 nav[4];  /* 0x0c */
-    f32 f10;    /* 0x10 */
-    s32 f14;    /* 0x14 */
-    s32 f18;    /* 0x18 */
-    u8 f1c;     /* 0x1c */
-    u8 pad1D[3];
+    s16 id;       /* 0x00 */
+    u16 x;        /* 0x02 */
+    u16 y;        /* 0x04 */
+    s16 ofs6;     /* 0x06 */
+    u8 trailX;    /* 0x08 */
+    u8 trailY;    /* 0x09 */
+    u8 count;     /* 0x0a */
+    s8 xOffset;   /* 0x0b */
+    s8 navDown;   /* 0x0c item index below this one */
+    s8 navUp;     /* 0x0d item index above this one */
+    s8 navLeft;   /* 0x0e item index left of this one */
+    s8 navRight;  /* 0x0f item index right of this one */
+    f32 scale;    /* 0x10 */
+    s32 textId14; /* 0x14 */
+    s32 textId;   /* 0x18 */
+    u8 hint;      /* 0x1c */
 } GridEntry; /* sizeof = 0x20 */
 
 typedef struct {
     u16 unk0;
-    u16 titleId;
+    u16 gameTextId;
 } HighScoreTitleIdEntry;
+
+typedef struct {
+    int streamId;
+    u16 textId;
+    u8 panelType;
+    u8 npcDialogue;
+    u16 box;
+} HeadDisplayEntry;
+
+typedef enum HeadDisplayId {
+    HEADDISP_FLY1RING,
+    HEADDISP_FLY3RINGS,
+    HEADDISP_FLY5RINGS,
+    HEADDISP_FLY10RINGS,
+    HEADDISP_FLY7RINGS,
+    HEADDISP_GOODFLYING,
+    HEADDISP_NEWHIGHSCORE,
+    HEADDISP_FORCEFIELDDOWN,
+    HEADDISP_WELLDONE,
+    HEADDISP_GOODJOBFOX,
+    HEADDISP_MISSEDGOLDRING,
+    HEADDISP_WATCHOUTMINES,
+    HEADDISP_CAREFULFOX,
+    HEADDISP_DANGERAHEAD,
+    HEADDISP_KEEPGOING,
+    HEADDISP_LOOKOUTFOX,
+    HEADDISP_ENEMYAPPROACHING,
+    HEADDISP_SHOOTBIGASTEROIDS,
+    HEADDISP_USETHEBOMB,
+    HEADDISP_GOTRINGS,
+    HEADDISP_NOTGOTRINGS,
+    HEADDISP_COUNT, //number of entries, not a valid entry
+} HeadDisplayId;
 
 typedef struct {
     s16 bitA;
     s16 bitB;
-    u8 thresh;
+    u8 numFuel; //fuel cells needed
     u8 unk5;
-    s16 alt;
-} PauseMenuTokenEntry;
+    s16 gameTextId; //ID of place name
+} NeededFuelCells;
 
-STATIC_ASSERT(sizeof(PauseMenuTokenEntry) == 0x8);
+STATIC_ASSERT(sizeof(NeededFuelCells) == 0x8);
 
 typedef enum HudStatusSlot {
     HUD_STATUS_HEALTH,
@@ -109,36 +142,6 @@ STATIC_ASSERT(offsetof(CMenuHud, statusOpacity) == 0xAFC);
 STATIC_ASSERT(offsetof(CMenuHud, statusPrevious) == 0xB30);
 STATIC_ASSERT(offsetof(CMenuHud, statusGameBitSet) == 0xB64);
 STATIC_ASSERT(offsetof(CMenuHud, statusValue) == 0xB74);
-
-typedef struct {
-    u8 pad000[0x210];
-
-    PauseMenuTokenEntry tokens[4]; /* 0x210 */
-    u8 pad230[0x490];              /* 0x230 */
-    struct {
-        s16 id;
-        u8 unk2[4];
-        s16 alt;
-        u8 unk8[8];
-    } items[8];     /* 0x6c0 */
-    int list740[4]; /* 0x740 */
-    struct {
-        u8 unk0[0xe];
-        s16 alt;
-    } alts[31];   /* 0x750 */
-    u8 pad940[4]; /* 0x940 */
-    struct {
-        u16 cell;
-        u16 code;
-    } cellMap[0x2d];       /* 0x944 */
-    GridEntry grid9F8[14]; /* 0x9f8 */
-    s16 gbids[12];         /* 0xbb8 */
-    GridEntry gridBD0[13]; /* 0xbd0 */
-    GridEntry gridD70[13]; /* 0xd70 */
-    GridEntry gridF10[3];  /* 0xf10 */
-    GridEntry gridF70[19]; /* 0xf70 */
-    int flags11D0[12];     /* 0x11d0 */
-} PauseTbl;
 
 extern u32 gGameUiHudAnimObjIds[6];
 

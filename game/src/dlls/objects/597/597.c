@@ -1,7 +1,5 @@
-/*
- * DLL 597 - SnowBike vehicle logic, including its trail, route, attachment,
- * collision, movement, and rendering helpers.
- */
+#include "dlls/objects/597_SnowBike.h"
+#include "dlls/objects/common/vehicle.h"
 #include "dlls/object_descriptor.h"
 #include "dolphin/math.h"
 #include "dolphin/gx/GXCull.h"
@@ -11,27 +9,24 @@
 #include "dolphin/gx/GXTev.h"
 #include "dolphin/gx/GXTransform.h"
 #include "dolphin/mtx/vec.h"
+#include "dolphin/pad.h"
 #include "dolphin/os/OSReport.h"
 #include "game/objects/object.h"
 #include "game/objects/object_setup.h"
 #include "main/audio/sfx.h"
-#include "main/audio/sfx_ids.h"
 #include "main/audio/sfx_trigger_ids.h"
 #include "main/camera.h"
 #include "main/camera_interface.h"
 #include "main/checkpoint_interface.h"
-#include "main/dll/SP/dll_0287_spscarab.h"
 #include "main/dll/dll_0015_curves.h"
-#include "main/dll/dll_0255_snowbike.h"
-#include "main/dll/dll_801e991c.h"
-#include "main/dll/drhightop.h"
 #include "main/dll/objfx.h"
 #include "main/dll/partfx_interface.h"
-#include "main/dll/path_control_interface.h"
+#include "main/dll/obj_collision.h"
 #include "main/dll/ppcwgpipe_struct.h"
 #include "main/dll/tricky.h"
 #include "main/frame_timing.h"
 #include "main/game_ui_interface.h"
+#include "main/gamebit_ids.h"
 #include "main/gamebits.h"
 #include "main/gametext_show.h"
 #include "main/lightmap.h"
@@ -56,77 +51,128 @@
 #include "track/intersect_depth_state.h"
 #include "track/intersect_geom.h"
 #include "track/intersect_render_setup.h"
-#include "main/dll/DR/DRcradle.h"
 
-#define SNOWBIKE_OBJGROUP           0xa
 #define SNOWBIKE_AIRMETER_BGTEXTURE 0x5cd
+#define SNOWBIKE_TRAIL_TEXTURE      0x186
 
-const GXColor lbl_803E5AE0 = {5, 5, 5, 5};
+#define SNOWBIKE_IM_BIKE_OBJ        0x72
+#define SNOWBIKE_IM_CLAWBIKE_V0_OBJ 0x16c
+#define SNOWBIKE_IM_CLAWBIKE_V1_OBJ 0x16f
+#define SNOWBIKE_CR_CLAWBIKE_V0_OBJ 0x38d
+#define SNOWBIKE_CR_CLAWBIKE_V1_OBJ 0x38e
+#define SNOWBIKE_CR_CLAWBIKE_V2_OBJ 0x4d4
+
+#define SNOWBIKE_MOUNT_STATE_RIDING 2
+
+#define SNOWBIKE_SOUNDFLAG_ENGINE 1
+#define SNOWBIKE_SOUNDFLAG_HISS   2
+#define SNOWBIKE_SOUNDFLAG_JETS   4
+
+#define SNOWBIKE_TRAIL_COUNT       9
+#define SNOWBIKE_TRAIL_FLAG_ACTIVE 1
+
+#define SNOWBIKE_SWING_ANGLE_STEP         0xb6
+#define SNOWBIKE_SWING_BLEND_LIMIT        0x41
+#define SNOWBIKE_SWING_ANGLE_RETURN_LIMIT 0x2aaa
+
+#define SNOWBIKE_PARTFX_IMPACT_A        0x551
+#define SNOWBIKE_PARTFX_IMPACT_B        0x552
+#define SNOWBIKE_PARTFX_COLLISION_SPRAY 0x553
+#define SNOWBIKE_PARTFX_IMPACT_C        0x554
+#define SNOWBIKE_PARTFX_SPLASH          0x80a
+#define SNOWBIKE_PARTFX_ICE_SPRAY       0x80b
+#define SNOWBIKE_HIT_VOLUME_SLOT        0x15
+#define SNOWBIKE_TRAIL_POINT_CAPACITY   100
+#define SNOWBIKE_TEXT_WRONG_WAY         0x475
+
+#define CLAMP_EXPR(value, low, high) ((value) < (low) ? (low) : ((value) > (high) ? (high) : (value)))
+
+const SnowBikeSegmentTypes sSnowBikeSegmentTypes = {{5, 5, 5, 5}};
 const GXColor sSnowBikeTrailTevColor = {0x20, 0x20, 0x20, 0x80};
 
-CheckpointRouteState gSnowBikeLeaderRouteState;
+SnowBikeLeaderRankItem gSnowBikeLeaderRankItem;
 
-f32 gSnowBikePathSetupPoints[19] = {
-    -6.5f, 0.0f,  -13.0f, 6.5f, 0.0f, -13.0f, 6.5f, 0.0f, 13.0f, -6.5f,
-    0.0f,  13.0f, 1.0f,   1.0f, 1.0f, 1.0f,   0.0f, 0.0f, 0.0f,
+SnowBikePathSetup gSnowBikePathSetup = {
+    {{-6.5f, 0.0f, -13.0f}, {6.5f, 0.0f, -13.0f}, {6.5f, 0.0f, 13.0f}, {-6.5f, 0.0f, 13.0f}},
+    {1.0f, 1.0f, 1.0f, 1.0f},
+    {0.0f, 0.0f, 0.0f},
 };
 
-int gDrHighTopHitObjectKinds[] = {
-    0x72, 0x16D, 0x170, 0x16C, 0x16F, 0x38C, 0x389, 0x38A, 0x4D3, 0x38D, 0x38E, 0x4D4,
+int gSnowBikeCollisionObjectIds[12] = {
+    0x72, 0x16D, 0x170, 0x16C, 0x16F, SNOWBIKE_CR_BIKE_OBJ, 0x389, 0x38A, 0x4D3, 0x38D, 0x38E, 0x4D4,
 };
 
-/* Hittable rider, bike, and scenery object IDs, followed by the per-bikeType
-   route gamebit triples (enable, disable, unused) from index 20 on. */
-#define SNOWBIKE_ROUTE_GAMEBIT_FIRST 20
+int gSnowBikeRiderObjectIds[10] = {365, 368, 364, 367, 905, 906, 1235, 909, 910, 1236};
 
-s16 gSnowBikeHitObjectIdTable[26] = {
-    0, 365, 0, 368, 0, 364, 0, 367, 0, 905, 0, 906, 0, 1235, 0, 909, 0, 910, 0, 1236, 1175, 1176, 1180, 930, 931, 1180,
-};
+s16 gSnowBikeRaceGameBits[2][3] = {{1175, 1176, 1180}, {930, 931, 1180}};
 
-int gSnowBikeMountRomListTable[6] = {0x30C60, 0x30C60, 0x30C60, 0xC9E, 0xC9F, 0xCB3};
+int gSnowBikeCheckpointRomListIds[2][3] = {{0x30C60, 0x30C60, 0x30C60}, {0xC9E, 0xC9F, 0xCB3}};
 
 f32 gSnowBikeCollisionRadius = 15.0f;
 int gSnowBikeLeaderRouteRank = -1;
 f32 gSnowBikeClawBikeVelLimitZ = 8.5f;
 f32 gSnowBikeCrBikeVelLimitZ = 6.0f;
-f32 gSnowBikeBoostFxDamping = 1.05f;
+f32 gSnowBikeBoostVelScale = 1.05f;
 int gSnowBikeAirRefillAmount = 5000;
-int gSnowBikeBoostFxDuration = 60;
-int gSnowBikeHardCollisionFxDuration = 20;
+int gSnowBikeBoostDuration = 60;
+int gSnowBikeHardCollisionDuration = 20;
 f32 gSnowBikeAirDrainRate = 4.7f;
 s16 gSnowBikeWrongWayAngleThreshold = 0x4000;
 f32 gSnowBikeRouteDistGate = 2000.0f;
 char sSnowBikeVelDebugFmt[] = "vel %f\n";
 
-/* Trail renderer used by the SnowBike effects below. */
-
-
 f32 gSnowBikeWindVolume;
 Texture* sSnowBikeTrailTexture;
 
-static inline void shPos3f32(const f32 x, const f32 y, const f32 z)
-{
+const SnowBikeTrailTemplate gSnowBikeTrailPointTemplate = {{
+    -6.0f,
+    1.0f,
+    15.0f,
+    6.0f,
+    1.0f,
+    15.0f,
+    -7.5f,
+    1.0f,
+    15.0f,
+    -4.0f,
+    1.0f,
+    15.0f,
+    4.0f,
+    1.0f,
+    15.0f,
+    7.5f,
+    1.0f,
+    15.0f,
+}};
+
+static inline void shPos3f32(const f32 x, const f32 y, const f32 z) {
     GXPosition3f32(x, y, z);
 }
 
-static inline void shColor4u8(u8 r, u8 g, u8 b, u8 a)
-{
+static inline void shColor4u8(u8 r, u8 g, u8 b, u8 a) {
     GXColor4u8(r, g, b, a);
 }
 
-static inline void shTexCoord2f32(const f32 s, const f32 t)
-{
+static inline void shTexCoord2f32(const f32 s, const f32 t) {
     GXTexCoord2f32(s, t);
 }
 
-void SnowBike_DrawTrails(GameObject* p1, char* table)
-{
+static inline void SnowBike_SyncHitReactPosition(GameObject* obj) {
+    ((ObjHitsPriorityState*)obj->anim.hitReactState)->localPosX = obj->anim.localPosX;
+    ((ObjHitsPriorityState*)obj->anim.hitReactState)->localPosY = obj->anim.localPosY;
+    ((ObjHitsPriorityState*)obj->anim.hitReactState)->localPosZ = obj->anim.localPosZ;
+    ((ObjHitsPriorityState*)obj->anim.hitReactState)->worldPosX = obj->anim.worldPosX;
+    ((ObjHitsPriorityState*)obj->anim.hitReactState)->worldPosY = obj->anim.worldPosY;
+    ((ObjHitsPriorityState*)obj->anim.hitReactState)->worldPosZ = obj->anim.worldPosZ;
+}
+
+void SnowBike_DrawTrails(GameObject* obj, SnowBikeState* state) {
     u8 r;
     u8 g;
     u8 b;
     GXColor color;
-    f32* verts;
-    SnowBikeState* state;
+    SnowBikeTrailPoint* point;
+    u8* p;
     SnowBikeTrail* trail;
     int i;
     int j;
@@ -134,7 +180,7 @@ void SnowBike_DrawTrails(GameObject* p1, char* table)
     f32 texS;
 
     color = sSnowBikeTrailTevColor;
-    selectTexture((Texture*)sSnowBikeTrailTexture, 0);
+    selectTexture(sSnowBikeTrailTexture, 0);
     gxTevResetStages();
     gxTevTextureTimesRasStage();
     gxTevCommitStages();
@@ -151,992 +197,606 @@ void SnowBike_DrawTrails(GameObject* p1, char* table)
     GXLoadPosMtxImm((const f32(*)[4])Camera_GetViewMatrix(), GX_PNMTX0);
     GXSetCurrentMtx(GX_PNMTX0);
     skyGetSunColor(0, &r, &g, &b);
-    state = (SnowBikeState*)table;
-    i = 0;
-    for (; i < 9; i++)
-    {
-        trail = &state->trails[i];
-        if (((trail->flags & 1) != 0) && (trail->count >= 4))
-        {
+    for (i = 0, p = (u8*)state; i < SNOWBIKE_TRAIL_COUNT; p += sizeof(SnowBikeTrail), i++) {
+        trail = (SnowBikeTrail*)(p + offsetof(SnowBikeState, trails));
+        if ((trail->flags & SNOWBIKE_TRAIL_FLAG_ACTIVE) && trail->count >= 4) {
             j = 0;
-            verts = (f32*)trail->points;
+            point = trail->points;
             texS = 0.0f;
             texT = 1.0f;
-            while (j < trail->count - 2)
-            {
+            while (j < trail->count - 2) {
                 GXBegin(GX_QUADS, GX_VTXFMT2, 4);
-                shPos3f32(verts[0] - playerMapOffsetX, verts[0 + 1], verts[0 + 2] - playerMapOffsetZ);
-                shColor4u8(r, g, b, (u8) * (s16*)((char*)verts + 0xc));
+                shPos3f32(point[0].x - playerMapOffsetX, point[0].y, point[0].z - playerMapOffsetZ);
+                shColor4u8(r, g, b, point[0].alpha);
                 shTexCoord2f32(texS, texS);
-                shPos3f32(verts[4] - playerMapOffsetX, verts[4 + 1], verts[4 + 2] - playerMapOffsetZ);
-                shColor4u8(r, g, b, (u8) * (s16*)((char*)verts + 0x1c));
+                shPos3f32(point[1].x - playerMapOffsetX, point[1].y, point[1].z - playerMapOffsetZ);
+                shColor4u8(r, g, b, point[1].alpha);
                 shTexCoord2f32(texT, texS);
-                shPos3f32(verts[0xc] - playerMapOffsetX, verts[0xc + 1], verts[0xc + 2] - playerMapOffsetZ);
-                shColor4u8(r, g, b, (u8) * (s16*)((char*)verts + 0x3c));
+                shPos3f32(point[3].x - playerMapOffsetX, point[3].y, point[3].z - playerMapOffsetZ);
+                shColor4u8(r, g, b, point[3].alpha);
                 shTexCoord2f32(texT, texS);
-                shPos3f32(verts[8] - playerMapOffsetX, verts[8 + 1], verts[8 + 2] - playerMapOffsetZ);
-                shColor4u8(r, g, b, (u8) * (s16*)((char*)verts + 0x2c));
+                shPos3f32(point[2].x - playerMapOffsetX, point[2].y, point[2].z - playerMapOffsetZ);
+                shColor4u8(r, g, b, point[2].alpha);
                 shTexCoord2f32(texS, texS);
-                verts += 8;
+                point += 2;
                 j += 2;
             }
         }
     }
 }
-
-/*
- * Cloud-cage trail and audio effects used by the SnowBike.
- *
- * Provides three routines for the vehicle's trail, sound, and pitch state:
- *   SnowBike_UpdateTrails  builds and fades the swirling cloud-trail ribbons. Each of the
- *                three emitters casts a transformed segment, ray-tests it
- *                (trackGetHeight, mask 0x20), and when it strikes ground
- *                inserts a new fully-opaque point pair at the head of one of the
- *                nine trail buffers; every existing pair's alpha decays by
- *                timeDelta and exhausted trails are freed.
- *   SnowBike_UpdateEngineFx  drives the wind/engine sfx channels (8,1,2,4) by distance and
- *                rotZ, clamps each channel volume, and spawns two light pulses;
- *                then advances the trails via SnowBike_UpdateTrails.
- *   SnowBike_GetRouteIntensity  returns a distance/route-rank weighted scalar (pitch/intensity)
- *                from the checkpoint route rank, falling back to player distance
- *                when no rank gate (gSnowBikeLeaderRouteRank) is set.
- *
- * State is addressed through raw byte offsets into the owning object's extra
- * block; trail buffers begin at SNOWBIKE_TRAILS_OFFSET (SNOWBIKE_TRAIL_COUNT
- * records of SNOWBIKE_TRAIL_STRIDE bytes), with the three active head-trail
- * pointers immediately following at +0x510/+0x514/+0x518.
- */
-
-/* Shared route-rank state used by the trail, pitch, and vehicle routines. */
-struct SnowBikeTrailPoints;
-
-#define SNOWBIKE_TRAIL_COUNT       9
-#define SNOWBIKE_PAIR_SIZE         0x10
-#define SNOWBIKE_TRAIL_FLAG_ACTIVE 1
-
-typedef struct SnowBikeTrailPoints
-{
-    f32 m[18];
-} SnowBikeTrailPoints;
-
-const SnowBikeTrailPoints gSnowBikeTrailPointTemplate = {
-    {-6.0f, 1.0f, 15.0f, 6.0f, 1.0f, 15.0f, -7.5f, 1.0f, 15.0f, -4.0f, 1.0f,
-     15.0f, 4.0f, 1.0f, 15.0f, 7.5f, 1.0f, 15.0f}};
-
-void SnowBike_UpdateTrails(GameObject* obj, uintptr_t state)
-{
-    f32 endZ;
-    f32 endY;
-    f32 endX;
-    f32 startZ;
-    f32 startY;
-    f32 startX;
+void SnowBike_UpdateTrails(GameObject* obj, SnowBikeState* state) {
     TrackGroundHit** hits;
     MatrixTransform transform;
+    Vec pos[2];
     f32 matrix[16];
-    SnowBikeTrailPoints localPoints;
+    SnowBikeTrailTemplate localPoints;
     int trailIndex;
-    SnowBikeTrail* trail;
-    int pairIndex;
-    u8* points;
-    SnowBikeTrailPointPair* pair;
-    s32 a;
-    f32 fade;
-    int copyOffset;
-    int activeOffset;
-    f32* endpoint;
-    f32* pStartZ;
-    f32* pStartY;
-    f32* pEndZ;
-    f32* pEndY;
-    f32* pEndX;
     int endpointIndex;
     SnowBikeTrail* selectedTrail;
-    int activeIndex;
-    int nextOffset;
+    int i;
+    u32 k;
+    u32 k2;
+    int start;
+    int end;
+    SnowBikeTrail* trail;
+    SnowBikeTrailPoint* point;
+    int pointIndex;
+    SnowBikeTrailPoint* points;
+    SnowBikeTrailPoint* tail;
+    int tailIndex;
+    int copyIndex;
     int scanIndex;
     int hitIndex;
     int hitCount;
-    int copyIndex;
     u8 hitDetected;
     f32 deltaY;
-    f32 maxDelta;
-    f32 zero;
-    f32 scaleV;
-    f32 minDelta;
-    u32 baseOffset;
-    u32 baseOffset2;
-    SnowBikeState* bikeState;
 
     localPoints = gSnowBikeTrailPointTemplate;
-    bikeState = (SnowBikeState*)state;
 
-    for (trailIndex = 0; trailIndex < SNOWBIKE_TRAIL_COUNT; trailIndex++)
-    {
-        trail = &bikeState->trails[trailIndex];
-        if (trail->flags & SNOWBIKE_TRAIL_FLAG_ACTIVE)
-        {
-            pairIndex = trail->count - 2;
-            points = (u8*)trail->points;
-            pair = (SnowBikeTrailPointPair*)((u8*)trail->points + pairIndex * SNOWBIKE_PAIR_SIZE);
-            fade = 8.0f;
-            for (; pairIndex >= 0; pair--, pairIndex -= 2)
-            {
-                pair->startAlpha = -(fade * timeDelta - pair->startAlpha);
-                pair->endAlpha = pair->startAlpha;
-                a = pair->startAlpha;
-                if (a < 0)
-                {
-                    a = 0;
-                }
-                else if (a > 0xff)
-                {
-                    a = 0xff;
-                }
-                pair->startAlpha = a;
-                a = pair->endAlpha;
-                if (a < 0)
-                {
-                    a = 0;
-                }
-                else if (a > 0xff)
-                {
-                    a = 0xff;
-                }
-                pair->endAlpha = a;
+    for (trailIndex = 0; trailIndex < SNOWBIKE_TRAIL_COUNT; trailIndex++) {
+        trail = &state->trails[trailIndex];
+        if (trail->flags & SNOWBIKE_TRAIL_FLAG_ACTIVE) {
+            pointIndex = trail->count - 2;
+            points = trail->points;
+            for (; pointIndex >= 0; pointIndex -= 2) {
+                point = &points[pointIndex];
+                point[0].alpha = point[0].alpha - 8.0f * timeDelta;
+                point[1].alpha = point[0].alpha;
+                point[0].alpha = CLAMP_EXPR(point[0].alpha, 0, 255);
+                point[1].alpha = CLAMP_EXPR(point[1].alpha, 0, 255);
             }
 
-            pairIndex = trail->count - 2;
-            pair = (SnowBikeTrailPointPair*)(points + pairIndex * SNOWBIKE_PAIR_SIZE);
-            for (; pairIndex >= 0; pair--, pairIndex -= 2)
-            {
-                if (pairIndex >= 2)
-                {
-                    if ((pair->startAlpha <= 0) && (pair->endAlpha <= 0) && (*(s16*)((u8*)pair - 4) <= 0) &&
-                        (*(s16*)((u8*)pair - 0x14) <= 0))
-                    {
+            tailIndex = trail->count - 2;
+            for (; tailIndex >= 0; tailIndex -= 2) {
+                tail = &points[tailIndex];
+                if (tailIndex >= 2) {
+                    if (tail[0].alpha <= 0 && tail[1].alpha <= 0 && tail[-1].alpha <= 0 && tail[-2].alpha <= 0) {
                         trail->count -= 2;
                     }
-                }
-                else
-                {
-                    if ((pair->startAlpha <= 0) && (pair->endAlpha <= 0))
-                    {
-                        trail->count -= 2;
-                    }
+                } else if (tail[0].alpha <= 0 && tail[1].alpha <= 0) {
+                    trail->count -= 2;
                 }
             }
 
-            /* The three active head-trail pointer slots (0x510/0x514/0x518)
-             * stay raw: the spawn loop below walks them via a running `slot`
-             * base (slot += 4), so naming them as fixed struct fields shifts
-             * the walker's addressing/CSE. */
-            if ((trail != bikeState->activeTrails[0]) && (trail != bikeState->activeTrails[1]) &&
-                (trail != bikeState->activeTrails[2]) && (trail->count == 0))
-            {
+            if (trail != state->activeTrails[0] && trail != state->activeTrails[1] && trail != state->activeTrails[2] &&
+                trail->count == 0) {
                 trail->flags &= ~SNOWBIKE_TRAIL_FLAG_ACTIVE;
             }
         }
     }
 
-    activeIndex = 0;
-    baseOffset = 0;
-    baseOffset2 = 12;
-    pStartZ = &startZ;
-    pStartY = &startY;
-    pEndZ = &endZ;
-    pEndY = &endY;
-    pEndX = &endX;
-    zero = 0.0f;
-    maxDelta = 20.0f;
-    minDelta = -20.0f;
-    scaleV = 1.0f;
-    for (; activeIndex < 3; baseOffset += 0x18, baseOffset2 += 0x18, activeIndex++)
-    {
-        activeOffset = baseOffset;
-        nextOffset = baseOffset2;
+    for (i = 0, k = 0, k2 = 3; i < 3; k += 6, k2 += 6, i++) {
+        start = k;
+        end = k2;
         transform.x = obj->anim.worldPosX;
         transform.y = obj->anim.worldPosY;
         transform.z = obj->anim.worldPosZ;
         transform.rotX = obj->anim.rotX;
         transform.rotY = obj->anim.rotY;
-        transform.rotZ = (s16)(obj->anim.rotZ + bikeState->unk410);
-        transform.scale = scaleV;
+        transform.rotZ = obj->anim.rotZ + state->rollOffset;
+        transform.scale = 1.0f;
         setMatrixFromObjectPos(matrix, &transform);
-
-        Matrix_TransformPoint(matrix, ((f32*)((u8*)&localPoints + activeOffset))[0],
-                              ((f32*)((u8*)&localPoints + activeOffset))[1],
-                              ((f32*)((u8*)&localPoints + activeOffset))[2], &startX, pStartY, pStartZ);
-        Matrix_TransformPoint(matrix, ((f32*)((u8*)&localPoints + nextOffset))[0],
-                              ((f32*)((u8*)&localPoints + nextOffset))[1], ((f32*)((u8*)&localPoints + nextOffset))[2],
-                              pEndX, pEndY, pEndZ);
+        Matrix_TransformPoint(matrix, localPoints.points[start], localPoints.points[start + 1],
+                              localPoints.points[start + 2], &pos[0].x, &pos[0].y, &pos[0].z);
+        Matrix_TransformPoint(matrix, localPoints.points[end], localPoints.points[end + 1], localPoints.points[end + 2],
+                              &pos[1].x, &pos[1].y, &pos[1].z);
 
         hitDetected = 0;
-        endpointIndex = 0;
-        endpoint = &startX;
-        for (; endpointIndex < 2; endpoint += 3, endpointIndex++)
-        {
-            hitCount = trackGetHeight(obj, endpoint[0], endpoint[1], endpoint[2], &hits, 0, 0x20);
-            for (hitIndex = 0; hitIndex < hitCount; hitIndex++)
-            {
-                deltaY = hits[hitIndex]->height - endpoint[1];
-                if (activeIndex > 0)
-                {
-                    if ((deltaY > zero) && (deltaY < maxDelta))
-                    {
+        for (endpointIndex = 0; endpointIndex < 2; endpointIndex++) {
+            hitCount =
+                trackGetHeight(obj, pos[endpointIndex].x, pos[endpointIndex].y, pos[endpointIndex].z, &hits, 0, 0x20);
+            for (hitIndex = 0; hitIndex < hitCount; hitIndex++) {
+                deltaY = hits[hitIndex]->height - pos[endpointIndex].y;
+                if (i > 0) {
+                    if (deltaY > 0.0f && deltaY < 20.0f) {
                         hitDetected = 1;
-                        endpoint[1] = 0.5f + hits[hitIndex]->height;
+                        pos[endpointIndex].y = 0.5f + hits[hitIndex]->height;
                         break;
                     }
-                }
-                else if ((deltaY >= minDelta) && (deltaY < maxDelta))
-                {
+                } else if (deltaY >= -20.0f && deltaY < 20.0f) {
                     hitDetected = 1;
-                    endpoint[1] = 0.5f + hits[hitIndex]->height;
+                    pos[endpointIndex].y = 0.5f + hits[hitIndex]->height;
                     break;
                 }
             }
         }
 
-        if (!bikeState->routeFlags.positionAnchored && hitDetected)
-        {
-            selectedTrail = bikeState->activeTrails[activeIndex];
-            if (selectedTrail == NULL)
-            {
-                for (scanIndex = 0; scanIndex < SNOWBIKE_TRAIL_COUNT; scanIndex++)
-                {
-                    selectedTrail = &bikeState->trails[scanIndex];
-                    if (!(selectedTrail->flags & SNOWBIKE_TRAIL_FLAG_ACTIVE))
-                    {
+        if (!state->flags.airborne && hitDetected) {
+            selectedTrail = state->activeTrails[i];
+            if (selectedTrail == NULL) {
+                for (scanIndex = 0; scanIndex < SNOWBIKE_TRAIL_COUNT; scanIndex++) {
+                    selectedTrail = &state->trails[scanIndex];
+                    if (!(selectedTrail->flags & SNOWBIKE_TRAIL_FLAG_ACTIVE)) {
                         break;
                     }
                 }
-                if (scanIndex >= SNOWBIKE_TRAIL_COUNT)
-                {
+                if (scanIndex >= SNOWBIKE_TRAIL_COUNT) {
                     break;
                 }
                 selectedTrail->flags |= SNOWBIKE_TRAIL_FLAG_ACTIVE;
                 selectedTrail->count = 0;
-                bikeState->activeTrails[activeIndex] = selectedTrail;
-            }
-            else
-            {
-                copyIndex = selectedTrail->count - 1;
-                copyOffset = copyIndex * SNOWBIKE_PAIR_SIZE;
-                while (copyIndex >= 0)
-                {
-                    memcpy((u8*)selectedTrail->points + (copyIndex + 2) * SNOWBIKE_PAIR_SIZE,
-                           (u8*)selectedTrail->points + copyOffset, SNOWBIKE_PAIR_SIZE);
-                    copyOffset -= SNOWBIKE_PAIR_SIZE;
-                    copyIndex--;
+                state->activeTrails[i] = selectedTrail;
+            } else {
+                for (copyIndex = selectedTrail->count - 1; copyIndex >= 0; copyIndex--) {
+                    memcpy(&selectedTrail->points[copyIndex + 2], &selectedTrail->points[copyIndex],
+                           sizeof(SnowBikeTrailPoint));
                 }
             }
 
-            selectedTrail->points[0].startX = startX;
-            selectedTrail->points[0].startY = startY;
-            selectedTrail->points[0].startZ = startZ;
-            selectedTrail->points[0].endX = endX;
-            selectedTrail->points[0].endY = endY;
-            selectedTrail->points[0].endZ = endZ;
-            selectedTrail->points[0].startAlpha = 0xff;
-            selectedTrail->points[0].endAlpha = 0xff;
-            selectedTrail->points[0].startColorByte = bikeState->dampPresetMode;
-            selectedTrail->points[0].endColorByte = bikeState->dampPresetMode;
+            selectedTrail->points[0].x = pos[0].x;
+            selectedTrail->points[0].y = pos[0].y;
+            selectedTrail->points[0].z = pos[0].z;
+            selectedTrail->points[1].x = pos[1].x;
+            selectedTrail->points[1].y = pos[1].y;
+            selectedTrail->points[1].z = pos[1].z;
+            selectedTrail->points[0].alpha = 255;
+            selectedTrail->points[1].alpha = 255;
+            selectedTrail->points[0].surfaceType = state->groundSurfaceType;
+            selectedTrail->points[1].surfaceType = state->groundSurfaceType;
             selectedTrail->count += 2;
-            bikeState->homePosX = obj->anim.worldPosX;
-            bikeState->homePosY = obj->anim.worldPosY;
-            bikeState->homePosZ = obj->anim.worldPosZ;
-        }
-        else
-        {
-            bikeState->activeTrails[activeIndex] = NULL;
+            state->lastTrailPosX = obj->anim.worldPosX;
+            state->lastTrailPosY = obj->anim.worldPosY;
+            state->lastTrailPosZ = obj->anim.worldPosZ;
+        } else {
+            state->activeTrails[i] = NULL;
         }
     }
 }
 
-typedef struct SnowBikePulseParams
+static void SnowBike_ClampWindVolume(volume, limit) f32 volume;
+f32 limit;
 {
-    u8 pad[8];
-    f32 unk8;
-    f32 unkC;
-    f32 unk10;
-    f32 unk14;
-} SnowBikePulseParams;
+    if (volume < 0.0f) {
+        gSnowBikeWindVolume = -volume;
+    } else if (volume > limit) {
+        gSnowBikeWindVolume = limit;
+    }
+}
 
-void SnowBike_UpdateEngineFx(GameObject* obj, void* state, f32 localVelZ, int intensity, u8* unused,
-                                u8 channelFlags)
-{
-    SnowBikeState* bikeState;
-    f32 clamped;
-    f32 windVol;
-    f32 fv;
-    int vol;
-    f32 channelVol;
-    f32 channelVol4;
-    SnowBikePulseParams pulse;
+void SnowBike_UpdateEngineFx(GameObject* obj, SnowBikeState* state, f32 forwardSpeed, int yJoy, s8* unused,
+                             u8 soundFlags) {
+    f32 speed;
+    int volume;
+    MatrixTransform pulse;
 
-    bikeState = (SnowBikeState*)state;
-    clamped =
-        (localVelZ < 0.0f) ? 0.0f : ((localVelZ > 70.0f) ? 70.0f : localVelZ);
-    if (channelFlags & 1)
-    {
-        if (Sfx_IsPlayingFromObjectChannel(obj, 8))
-        {
-            gSnowBikeWindVolume = 11.6f * clamped;
-            if (gSnowBikeWindVolume < 0.0f)
-            {
+    speed = CLAMP_EXPR(forwardSpeed, 0.0f, 70.0f);
+    if (soundFlags & SNOWBIKE_SOUNDFLAG_ENGINE) {
+        if (Sfx_IsPlayingFromObjectChannel(obj, 8)) {
+            gSnowBikeWindVolume = 11.6f * speed;
+            if (gSnowBikeWindVolume < 0.0f) {
                 gSnowBikeWindVolume = -gSnowBikeWindVolume;
             }
-            if (gSnowBikeWindVolume < 40.0f)
-            {
+            if (gSnowBikeWindVolume < 40.0f) {
                 gSnowBikeWindVolume = 40.0f;
             }
-            if (gSnowBikeWindVolume > 200.0f)
-            {
+            if (gSnowBikeWindVolume > 200.0f) {
                 gSnowBikeWindVolume = 200.0f;
             }
-            if (bikeState->impactShakeTimer < 18.0f)
-            {
-                vol = (int)(30.0f * clamped);
-                if (vol < 0)
-                {
-                    vol = -vol;
+            if (state->airTime < 18.0f) {
+                volume = 30.0f * speed;
+                if (volume < 0) {
+                    volume = -volume;
                 }
-                if (vol > 0x7f)
-                {
-                    vol = 0x7f;
+                if (volume > 127) {
+                    volume = 127;
                 }
+            } else {
+                volume = 0;
             }
-            else
-            {
-                vol = 0;
-            }
-            Sfx_SetObjectChannelVolume(obj, 8, vol & 0xff,
-                                       0.1f + gSnowBikeWindVolume / 70.0f);
+            Sfx_SetObjectChannelVolume(obj, 8, volume, 0.1f + gSnowBikeWindVolume / 70.0f);
         }
     }
-    if (channelFlags & 2)
-    {
-        if (Sfx_IsPlayingFromObjectChannel(obj, 1))
-        {
-            if (bikeState->impactShakeTimer < 18.0f)
-            {
-                windVol = 0.0f;
-                if (windVol != clamped)
-                {
-                    windVol = clamped * (f32)obj->anim.rotZ / 30000.0f;
+    if (soundFlags & SNOWBIKE_SOUNDFLAG_HISS) {
+        if (Sfx_IsPlayingFromObjectChannel(obj, 1)) {
+            if (state->airTime < 18.0f) {
+                gSnowBikeWindVolume = speed != 0.0f ? speed * obj->anim.rotZ / 30000.0f : 0.0f;
+                SnowBike_ClampWindVolume(gSnowBikeWindVolume, 1.0f);
+                volume = 127.0f * gSnowBikeWindVolume;
+                if (volume > 127.0f) {
+                    volume = 127;
+                } else if (volume < 0.0f) {
+                    volume = 0;
                 }
-                gSnowBikeWindVolume = windVol;
-                fv = (f32)(f64)windVol;
-                if (fv < 0.0f)
-                {
-                    gSnowBikeWindVolume = -fv;
-                }
-                else if (fv > 1.0f)
-                {
-                    gSnowBikeWindVolume = 1.0f;
-                }
-                vol = (int)(127.0f * gSnowBikeWindVolume);
-                if ((f32)vol > 127.0f)
-                {
-                    vol = 0x7f;
-                }
-                else if ((f32)vol < 0.0f)
-                {
-                    vol = 0;
-                }
-                Sfx_SetObjectChannelVolume(obj, 1, vol & 0xff, 0.1f + gSnowBikeWindVolume);
+                Sfx_SetObjectChannelVolume(obj, 1, volume, 0.1f + gSnowBikeWindVolume);
             }
         }
     }
-    if (channelFlags & 4)
-    {
-        Sfx_PlayFromObject(obj, bikeState->modelId);
+    if (soundFlags & SNOWBIKE_SOUNDFLAG_JETS) {
+        Sfx_PlayFromObject(obj, state->engineSfxId);
         Sfx_PlayFromObject(obj, SFXTRIG_tr_gal_rumblelp11);
-        if (intensity > 5)
-        {
-            bikeState->unk3F8 = bikeState->unk3F8 + timeDelta;
+        if (yJoy > 5) {
+            state->jetsVolume += timeDelta;
+        } else if (state->jetsVolume > 40.0f) {
+            state->jetsVolume -= 1.5f * timeDelta;
         }
-        else
-        {
-            if (bikeState->unk3F8 > 40.0f)
-            {
-                bikeState->unk3F8 = -(1.5f * timeDelta - bikeState->unk3F8);
-            }
+        if (state->jetsVolume > 70.0f) {
+            state->jetsVolume = 70.0f;
         }
-        if (bikeState->unk3F8 > 70.0f)
-        {
-            bikeState->unk3F8 = 70.0f;
+        if (state->jetsVolume < 45.0f) {
+            state->jetsVolume = 45.0f;
         }
-        if (bikeState->unk3F8 < 45.0f)
-        {
-            bikeState->unk3F8 = 45.0f;
+        Sfx_SetObjectChannelVolume(obj, 2, state->jetsVolume, state->jetsVolume / 256.0f + 0.3f);
+        if (yJoy > 5) {
+            state->rumbleVolume = 60.0f + yJoy;
+        } else if (state->rumbleVolume > 60.0f) {
+            state->rumbleVolume -= 0.5f * timeDelta;
         }
-        channelVol = bikeState->unk3F8;
-        Sfx_SetObjectChannelVolume(obj, 2, channelVol, channelVol / 256.0f + 0.3f);
-        if (intensity > 5)
-        {
-            bikeState->unk3F4 = 60.0f + intensity;
+        if (state->rumbleVolume > 80.0f) {
+            state->rumbleVolume = 80.0f;
         }
-        else
-        {
-            if (bikeState->unk3F4 > 60.0f)
-            {
-                bikeState->unk3F4 = -(0.5f * timeDelta - bikeState->unk3F4);
-            }
+        if (state->rumbleVolume < 65.0f) {
+            state->rumbleVolume = 65.0f;
         }
-        if (bikeState->unk3F4 > 80.0f)
-        {
-            bikeState->unk3F4 = 80.0f;
-        }
-        if (bikeState->unk3F4 < 65.0f)
-        {
-            bikeState->unk3F4 = 65.0f;
-        }
-        channelVol4 = bikeState->unk3F4;
-        Sfx_SetObjectChannelVolume(obj, 4, channelVol4, channelVol4 / 100.0f);
-        pulse.unkC = -5.3f;
-        pulse.unk10 = 4.4f;
-        pulse.unk14 = 24.0f;
-        pulse.unk8 = 0.0f;
-        objfx_spawnLightPulse(obj, 0.5f, 2, 0, 1, bikeState->unk3F4 / 250.0f,
-                              &pulse);
-        pulse.unkC = 5.3f;
-        objfx_spawnLightPulse(obj, 0.5f, 2, 0, 1, bikeState->unk3F4 / 250.0f,
-                              &pulse);
+        Sfx_SetObjectChannelVolume(obj, 4, state->rumbleVolume, state->rumbleVolume / 100.0f);
+        pulse.x = -5.3f;
+        pulse.y = 4.4f;
+        pulse.z = 24.0f;
+        pulse.scale = 0.0f;
+        objfx_spawnLightPulse(obj, 0.5f, 2, 0, 1, state->rumbleVolume / 250.0f, &pulse);
+        pulse.x = 5.3f;
+        objfx_spawnLightPulse(obj, 0.5f, 2, 0, 1, state->rumbleVolume / 250.0f, &pulse);
     }
-    SnowBike_UpdateTrails(obj, (uintptr_t)state);
+    SnowBike_UpdateTrails(obj, state);
 }
 
-f32 SnowBike_GetRouteIntensity(GameObject* obj, uintptr_t state)
-{
-    SnowBikeState* bikeState;
+f32 SnowBike_GetRouteIntensity(GameObject* obj, SnowBikeState* state) {
     f32 result;
     f32 d;
-    f32 templateMetric;
+    f32 leaderMetric;
     f32 stateMetric;
     int rank;
 
-    bikeState = (SnowBikeState*)state;
     if ((gSnowBikeLeaderRouteRank == -1) ||
-        (rank = (*gCheckpointInterface)->getRouteRank(&bikeState->routeState), gSnowBikeLeaderRouteRank > rank))
-    {
-        if (gSnowBikeLeaderRouteRank == -1)
-        {
+        (rank = (*gCheckpointInterface)->getRouteRank(&state->rankItem), gSnowBikeLeaderRouteRank > rank)) {
+        if (gSnowBikeLeaderRouteRank == -1) {
             GameObject* playerObj = Obj_GetPlayerObject();
             d = Vec_distance(&obj->anim.worldPosX, &playerObj->anim.worldPosX);
             d *= 0.5f;
-        }
-        else
-        {
-            templateMetric = 100.0f * (f32)gSnowBikeLeaderRouteState.linkDepth +
-                             100.0f * gSnowBikeLeaderRouteState.routeProgress;
-            stateMetric = 100.0f * (f32)bikeState->routeState.linkDepth +
-                          100.0f * bikeState->routeState.routeProgress;
-            d = templateMetric - stateMetric;
+        } else {
+            leaderMetric =
+                100.0f * gSnowBikeLeaderRankItem.item.linkDepth + 100.0f * gSnowBikeLeaderRankItem.item.routeProgress;
+            stateMetric = 100.0f * state->routeState.linkDepth + 100.0f * state->routeState.routeProgress;
+            d = leaderMetric - stateMetric;
             d = (d >= 0.0f) ? d : -d;
         }
-        if (d <= bikeState->unk01C)
-        {
-            result = bikeState->unk024;
+        if (d <= state->cpuSpeedNearDist) {
+            result = state->cpuSpeedNear;
+        } else if (d >= state->cpuSpeedFarDist) {
+            result = state->cpuSpeedFar;
+        } else {
+            f32 ratio = (d - state->cpuSpeedNearDist) / (state->cpuSpeedFarDist - state->cpuSpeedNearDist);
+            d = state->cpuSpeedNear;
+            result = ratio * (state->cpuSpeedFar - d) + d;
         }
-        else if (d >= bikeState->unk018)
-        {
-            result = bikeState->unk020;
-        }
-        else
-        {
-            f32 ratio = (d - bikeState->unk01C) / (bikeState->unk018 - bikeState->unk01C);
-            d = bikeState->unk024;
-            result = ratio * (bikeState->unk020 - d) + d;
-        }
-        if (bikeState->bikeType == 0)
-        {
-            d = stateMetric - templateMetric;
+        if (state->bikeType == 0) {
+            d = stateMetric - leaderMetric;
             d = (d >= 0.0f) ? d : -d;
-            if (d > gSnowBikeRouteDistGate)
-            {
+            if (d > gSnowBikeRouteDistGate) {
                 result = 0.0f;
             }
         }
-    }
-    else
-    {
-        rank = (*gCheckpointInterface)->getRouteRank(&bikeState->routeState);
-        if (rank == 2)
-        {
+    } else {
+        rank = (*gCheckpointInterface)->getRouteRank(&state->rankItem);
+        if (rank == 2) {
             result = 7.0f;
-        }
-        else
-        {
+        } else {
             result = 6.5f;
         }
     }
     return result;
 }
 
-/*
- * SnowBike route auto-pilot (riderMode 2): the bike rides its checkpoint
- * route on its own instead of being driven.
- *
- * SnowBike_UpdateAttachedPosition anchors to the route on first contact
- * (snapping yaw, reseeding the dynamics, dropping to the floor for a
- * ground bike) and thereafter advances the route each frame.
- * SnowBike_UpdateSwingBlend synthesises the controller input the driven
- * path reads from padGetStickX/getButtonsHeld: the yaw delta between the
- * object and its route anchor becomes stickX (same /56.0f scale and
- * [-1,1] clamp as the driven branch) and the return direction becomes
- * buttonsHeld.
- *
- * Several `lbl_803E5Bxx` are plain float constants (see the inline value
- * comments).
- */
-
-STATIC_ASSERT(offsetof(SnowBikeState, posSnapshotX) == 0x0C);
-STATIC_ASSERT(offsetof(SnowBikeState, routeState) == 0x28);
-STATIC_ASSERT(offsetof(SnowBikeState, routeMode) == 0x5D);
-STATIC_ASSERT(offsetof(SnowBikeState, pathState) == 0x178);
-STATIC_ASSERT(offsetof(SnowBikeState, collisionFxTimer) == 0x3E4);
-STATIC_ASSERT(offsetof(SnowBikeState, yawCurrent) == 0x40C);
-STATIC_ASSERT(offsetof(SnowBikeState, yaw) == 0x40E);
-STATIC_ASSERT(offsetof(SnowBikeState, engineFxLevel) == 0x430);
-STATIC_ASSERT(offsetof(SnowBikeState, bikeType) == 0x434);
-STATIC_ASSERT(offsetof(SnowBikeState, steerAngleDeg) == 0x44C);
-STATIC_ASSERT(offsetof(SnowBikeState, buttonsHeld) == 0x458);
-STATIC_ASSERT(offsetof(SnowBikeState, stickX) == 0x45C);
-STATIC_ASSERT(offsetof(SnowBikeState, localVelX) == 0x494);
-STATIC_ASSERT(offsetof(SnowBikeState, localVelY) == 0x498);
-STATIC_ASSERT(offsetof(SnowBikeState, localVelZ) == 0x49C);
-
-#define SNOWBIKE_SWING_ANGLE_STEP         0xb6
-#define SNOWBIKE_SWING_BLEND_LIMIT  0x41
-#define SNOWBIKE_SWING_BUTTON  0x100
-#define SNOWBIKE_SWING_ANGLE_RETURN_LIMIT 0x2aaa
-
-int SnowBike_UpdateSwingBlend(GameObject* obj, SnowBikeState* state)
-{
-    GameObject* o = (GameObject*)obj;
-    SnowBikeState* s = state;
-    int hitResult;
+int SnowBike_UpdateSwingBlend(GameObject* obj, SnowBikeState* state) {
+    f32 dx;
+    f32 dz;
+    int routeDone;
+    f32 speed;
     int yawDelta;
-    f32 fade;
-    f32 zero;
+    int steer;
 
-    zero = 0.0f;
-    {
-        f32 dx = o->anim.localPosX;
-        f32 dz = o->anim.localPosZ;
-        dx = dx - s->posSnapshotX;
-        dz = dz - s->posSnapshotZ;
-        fade = 180.0f - sqrtf(dx * dx + dz * dz);
+    dx = obj->anim.localPosX;
+    dz = obj->anim.localPosZ;
+    dx -= state->routeCursor.x;
+    dz -= state->routeCursor.z;
+    speed = 180.0f - sqrtf(SQUARE(dx) + SQUARE(dz));
+    if (state->impactTimer) {
+        speed += CLAMP_EXPR(speed - 40.0f, 0.0f, 70.0f);
+    }
+    if (speed < 0.0f) {
+        speed = 0.0f;
     }
 
-    if (s->collisionFxTimer != zero)
-    {
-        fade = fade + (((fade - 40.0f) < 0.0f)
-                           ? 0.0f
-                           : (((fade - 40.0f) > 70.0f) ? 70.0f : (fade - 40.0f)));
-    }
-    if (fade < 0.0f)
-    {
-        fade = 0.0f;
-    }
-
-    hitResult = (*gCheckpointInterface)->advanceRoute((u8*)state, &s->routeState, fade, s->routeMode, 1, 0);
-
-    (*gCheckpointInterface)->getRouteHeading(obj, &s->routeState);
-
-    (*gCheckpointInterface)->queueRouteRankItem(&s->routeState);
-
-    if (hitResult != 0)
-    {
-        s->stickX = 0.0f;
+    routeDone =
+        (*gCheckpointInterface)->advanceRoute(&state->routeCursor, &state->routeState, speed, state->routeMode, 1, 0);
+    (*gCheckpointInterface)->getRouteHeading(obj, &state->routeState);
+    (*gCheckpointInterface)->queueRouteRankItem(&state->rankItem);
+    if (routeDone != 0) {
+        state->stickX = 0.0f;
         return 0;
     }
 
-    yawDelta = (s32)(u16)getAngle(o->anim.localPosX - s->posSnapshotX, o->anim.localPosZ - s->posSnapshotZ) - (s32)(u16)s->yawCurrent;
-    if (yawDelta > 0x8000)
-    {
-        yawDelta = yawDelta + -0xffff;
+    yawDelta =
+        getAngle(obj->anim.localPosX - state->routeCursor.x, obj->anim.localPosZ - state->routeCursor.z) & 0xffff;
+    yawDelta -= state->velYaw & 0xffff;
+    if (yawDelta > 0x8000) {
+        yawDelta -= 0xffff;
     }
-    if (yawDelta < -0x8000)
-    {
-        yawDelta = yawDelta + 0xffff;
+    if (yawDelta < -0x8000) {
+        yawDelta += 0xffff;
     }
-    {
-        s32 blendStep = yawDelta / SNOWBIKE_SWING_ANGLE_STEP;
-        if (blendStep < -SNOWBIKE_SWING_BLEND_LIMIT)
-        {
-            blendStep = -SNOWBIKE_SWING_BLEND_LIMIT;
-        }
-        else if (blendStep > SNOWBIKE_SWING_BLEND_LIMIT)
-        {
-            blendStep = SNOWBIKE_SWING_BLEND_LIMIT;
-        }
-        s->stickX = (f32)(-blendStep);
-    }
-    s->steerAngleDeg = 0;
-    s->stickX = s->stickX / 56.0f;
+    steer = CLAMP_EXPR(yawDelta / SNOWBIKE_SWING_ANGLE_STEP, -SNOWBIKE_SWING_BLEND_LIMIT, SNOWBIKE_SWING_BLEND_LIMIT);
+    state->stickX = -steer;
+    state->steerAngleDeg = 0;
+    state->stickX /= 56.0f;
+    state->stickX = CLAMP_EXPR(state->stickX, -1.0f, 1.0f);
 
     {
-        f32 blend = s->stickX;
-        s->stickX = (blend < -1.0f) ? -1.0f : ((blend > 1.0f) ? 1.0f : blend);
-    }
-
-    {
-        f32 ang = SnowBike_GetRouteIntensity(o, (uintptr_t)state);
-        ang = -ang;
-        if (s->localVelZ < ang || yawDelta > SNOWBIKE_SWING_ANGLE_RETURN_LIMIT || yawDelta < -SNOWBIKE_SWING_ANGLE_RETURN_LIMIT)
-        {
-            s->buttonsHeld = 0;
-        }
-        else if (s->localVelZ > ang)
-        {
-            s->buttonsHeld = SNOWBIKE_SWING_BUTTON;
+        f32 maxSpeed = -SnowBike_GetRouteIntensity(obj, state);
+        if (state->localVel.z < maxSpeed || yawDelta > SNOWBIKE_SWING_ANGLE_RETURN_LIMIT ||
+            yawDelta < -SNOWBIKE_SWING_ANGLE_RETURN_LIMIT) {
+            state->buttonsHeld = 0;
+        } else if (state->localVel.z > maxSpeed) {
+            state->buttonsHeld = PAD_BUTTON_A;
         }
     }
     return 1;
 }
 
-int SnowBike_UpdateAttachedPosition(GameObject* obj, SnowBikeState* state)
-{
-    SnowBikeState* s = state;
-    SnowBikeRouteFlags* flags;
+int SnowBike_UpdateAttachedPosition(GameObject* obj, SnowBikeState* state) {
+    SnowBikeFlags* flags;
     int mapBlockIdx;
-    int hitResult;
+    int routeDone;
     s16 angle;
     f32 floorOffset;
 
-    flags = &s->routeFlags;
-    if (flags->active == 0)
-    {
+    flags = &state->flags;
+    if (flags->raceActive == 0) {
         return 0;
     }
     mapBlockIdx = objPosToMapBlockIdx(obj->anim.localPosX, obj->anim.localPosY, obj->anim.localPosZ);
-    if (mapBlockIdx > -1)
-    {
-        if (flags->positionAnchored == 0)
-        {
-            {
-                f32 zero = 0.0f;
-                s->localVelX = zero;
-                s->localVelY = zero;
-            }
-            s->localVelZ = -SnowBike_GetRouteIntensity(obj, (uintptr_t)state);
-            hitResult = (*gCheckpointInterface)
-                            ->advanceRoute((u8*)state, &s->routeState, -s->localVelZ * timeDelta, s->routeMode, 1, 0);
-            (*gCheckpointInterface)->getRouteHeading(obj, &s->routeState);
-            (*gCheckpointInterface)->queueRouteRankItem(&s->routeState);
-            if (hitResult != 0)
-            {
+    if (mapBlockIdx > -1) {
+        if (flags->routeAnchored == 0) {
+            state->localVel.x = 0.0f;
+            state->localVel.y = 0.0f;
+            state->localVel.z = -SnowBike_GetRouteIntensity(obj, state);
+            routeDone = (*gCheckpointInterface)
+                            ->advanceRoute(&state->routeCursor, &state->routeState, -state->localVel.z * timeDelta,
+                                           state->routeMode, 1, 0);
+            (*gCheckpointInterface)->getRouteHeading(obj, &state->routeState);
+            (*gCheckpointInterface)->queueRouteRankItem(&state->rankItem);
+            if (routeDone != 0) {
                 return 0;
             }
 
-            SnowBike_ResetDynamics((uintptr_t)obj, (uintptr_t)state);
-            angle = (s16)getAngle(obj->anim.localPosX - s->posSnapshotX, obj->anim.localPosZ - s->posSnapshotZ);
+            SnowBike_ResetDynamics(obj, state);
+            angle = getAngle(obj->anim.localPosX - state->routeCursor.x, obj->anim.localPosZ - state->routeCursor.z);
             obj->anim.rotX = angle;
-            s->yaw = angle;
-            s->yawCurrent = angle;
-            s->engineFxLevel = -0.05f;
-            obj->anim.localPosX = s->posSnapshotX;
-            obj->anim.localPosY = s->posSnapshotY;
-            obj->anim.localPosZ = s->posSnapshotZ;
-            (*gPathControlInterface)->attachObject((void*)obj, &s->pathState);
-            ((ObjHitsPriorityState*)obj->anim.hitReactState)->localPosX = obj->anim.localPosX;
-            ((ObjHitsPriorityState*)obj->anim.hitReactState)->localPosY = obj->anim.localPosY;
-            ((ObjHitsPriorityState*)obj->anim.hitReactState)->localPosZ = obj->anim.localPosZ;
-            ((ObjHitsPriorityState*)obj->anim.hitReactState)->worldPosX = obj->anim.worldPosX;
-            ((ObjHitsPriorityState*)obj->anim.hitReactState)->worldPosY = obj->anim.worldPosY;
-            ((ObjHitsPriorityState*)obj->anim.hitReactState)->worldPosZ = obj->anim.worldPosZ;
+            state->yaw = angle;
+            state->velYaw = angle;
+            state->throttle = -0.05f;
+            obj->anim.localPosX = state->routeCursor.x;
+            obj->anim.localPosY = state->routeCursor.y;
+            obj->anim.localPosZ = state->routeCursor.z;
+            (*gObjCollisionInterface)->reset(obj, &state->pathState);
+            SnowBike_SyncHitReactPosition(obj);
 
-            if (s->bikeType == 0)
-            {
-                trackGetNearestGroundOffset(obj, obj->anim.localPosX, obj->anim.localPosY, obj->anim.localPosZ, &floorOffset,
-                                     0);
-                obj->anim.localPosY = obj->anim.localPosY - floorOffset;
+            if (state->bikeType == 0) {
+                trackGetNearestGroundOffset(obj, obj->anim.localPosX, obj->anim.localPosY, obj->anim.localPosZ,
+                                            &floorOffset, 0);
+                obj->anim.localPosY -= floorOffset;
                 obj->anim.localPosY += 2.0f;
             }
-            flags->positionAnchored = 1;
+            flags->routeAnchored = 1;
             return 0;
         }
         return SnowBike_UpdateSwingBlend(obj, state) != 0;
     }
 
-    hitResult = (*gCheckpointInterface)
-                    ->advanceRoute((u8*)state, &s->routeState, timeDelta * SnowBike_GetRouteIntensity(obj, (uintptr_t)state), s->routeMode,
-                                   1, 0);
-    (*gCheckpointInterface)->getRouteHeading(obj, &s->routeState);
-    (*gCheckpointInterface)->queueRouteRankItem(&s->routeState);
-    if (hitResult != 0)
-    {
+    routeDone = (*gCheckpointInterface)
+                    ->advanceRoute(&state->routeCursor, &state->routeState,
+                                   timeDelta * SnowBike_GetRouteIntensity(obj, state), state->routeMode, 1, 0);
+    (*gCheckpointInterface)->getRouteHeading(obj, &state->routeState);
+    (*gCheckpointInterface)->queueRouteRankItem(&state->rankItem);
+    if (routeDone != 0) {
         return 0;
     }
 
-    angle = (s16)getAngle(obj->anim.localPosX - s->posSnapshotX, obj->anim.localPosZ - s->posSnapshotZ);
+    angle = getAngle(obj->anim.localPosX - state->routeCursor.x, obj->anim.localPosZ - state->routeCursor.z);
     obj->anim.rotX = angle;
-    obj->anim.localPosX = s->posSnapshotX;
-    obj->anim.localPosY = s->posSnapshotY;
-    obj->anim.localPosZ = s->posSnapshotZ;
-    (*gPathControlInterface)->attachObject((void*)obj, &s->pathState);
-    ((ObjHitsPriorityState*)obj->anim.hitReactState)->localPosX = obj->anim.localPosX;
-    ((ObjHitsPriorityState*)obj->anim.hitReactState)->localPosY = obj->anim.localPosY;
-    ((ObjHitsPriorityState*)obj->anim.hitReactState)->localPosZ = obj->anim.localPosZ;
-    ((ObjHitsPriorityState*)obj->anim.hitReactState)->worldPosX = obj->anim.worldPosX;
-    ((ObjHitsPriorityState*)obj->anim.hitReactState)->worldPosY = obj->anim.worldPosY;
-    ((ObjHitsPriorityState*)obj->anim.hitReactState)->worldPosZ = obj->anim.worldPosZ;
-    flags->positionAnchored = 0;
+    obj->anim.localPosX = state->routeCursor.x;
+    obj->anim.localPosY = state->routeCursor.y;
+    obj->anim.localPosZ = state->routeCursor.z;
+    (*gObjCollisionInterface)->reset(obj, &state->pathState);
+    SnowBike_SyncHitReactPosition(obj);
+    flags->routeAnchored = 0;
     return 0;
 }
 
-/*
- * SnowBike "Hightop" vehicle helpers.
- *
- * Implements the per-frame logic of the snowbike vehicle: route following
- * along a checkpoint path (SnowBike_UpdateRouteFollowing / gCheckpointInterface), the air /
- * fuel meter and its UI + shutdown sequence (SnowBike_UpdateAirMeter), spawn / reset
- * latching (SnowBike_onSeqFree), the animation-event/sequence callback that seeds
- * the launch impulse from per-step velocity (SnowBike_SeqFn),
- * collision response and impact particle bursts (SnowBike_UpdateCollisionResponse), steering /
- * pitch-roll integration with rumble + camera shake (SnowBike_UpdateSteering), and the
- * exhaust/contrail particle drivers blended toward per-state targets
- * (SnowBike_UpdateExhaustFx). State lives in SnowBikeState (dll_0255_snowbike.h); routeFlags at
- * 0x428 carries the per-bike latch bits.
- */
-
-/* particle spray spawned in a burst loop (~0x32/framesThisStep) on a bike collision */
-#define DRHIGHTOP_PARTFX_COLLISION_SPRAY 0x553
-#define DRHIGHTOP_HIT_VOLUME_SLOT        0x15
-
-void SnowBike_UpdateRouteFollowing(GameObject* obj, SnowBikeState* st)
-{
-    f32 pathStep;
+void SnowBike_UpdateRouteFollowing(GameObject* obj, SnowBikeState* state) {
+    f32 wrongWayStep;
     u32 gameBitSet;
-    u32 absoluteHeadingDelta;
+    u32 absHeadingDelta;
     s16 headingDelta;
     u16 routeHeading;
-    s8 routeRank;
+    s8 raceRank;
 
-    if (st->routeFlags.active == 0)
-    {
-        st->routeState.startCheckpointId = -1;
-        st->routeState.matchedCheckpointId = -1;
-        st->routeState.currentCheckpointId = -1;
-        st->routeState.linkDepth = 0;
+    if (state->flags.raceActive == 0) {
+        state->routeState.startCheckpointId = -1;
+        state->routeState.matchedCheckpointId = -1;
+        state->routeState.currentCheckpointId = -1;
+        state->routeState.linkDepth = 0;
         gSnowBikeLeaderRouteRank = -1;
-        gameBitSet = mainGetBit(st->gameBitPtr[0]);
-        if (gameBitSet != 0)
-        {
-            st->routeFlags.active = 1;
+        gameBitSet = mainGetBit(state->raceGameBits[0]);
+        if (gameBitSet != 0) {
+            state->flags.raceActive = 1;
         }
-        if (st->routeFlags.active != 0)
-        {
-            if (st->routeFlags.b02 != 0)
-            {
+        if (state->flags.raceActive != 0) {
+            if (state->flags.cpuDriven != 0) {
                 SnowBike_resetToRomListPosition(obj);
+            } else {
+                (*gCheckpointInterface)->findRouteForObject(obj, &state->routeState, state->routeFilter);
             }
-            else
-            {
-                (*gCheckpointInterface)
-                    ->findRouteForObject(obj, &st->routeState, st->routeFilter);
-            }
-            (*gCheckpointInterface)->rewindRoute(&st->routeState);
+            (*gCheckpointInterface)->rewindRoute(&state->routeState);
         }
-    }
-    else
-    {
-        if (st->routeFlags.b02 == 0)
-        {
-            routeHeading = (*gCheckpointInterface)->getRouteHeading(obj, &st->routeState);
+    } else {
+        if (state->flags.cpuDriven == 0) {
+            routeHeading = (*gCheckpointInterface)->getRouteHeading(obj, &state->routeState);
             headingDelta = obj->anim.rotX - routeHeading;
-            if (headingDelta > 0x8000)
-            {
+            if (headingDelta > 0x8000) {
                 headingDelta = headingDelta - 0xffff;
             }
-            if (headingDelta < -0x8000)
-            {
-                headingDelta = headingDelta + 0xffff;
+            if (headingDelta < -0x8000) {
+                headingDelta += 0xffff;
             }
-            absoluteHeadingDelta = ((int)headingDelta >= 0) ? headingDelta : -headingDelta;
-            gameBitSet = (int)absoluteHeadingDelta > gSnowBikeWrongWayAngleThreshold;
-            if ((int)gameBitSet == 0)
-            {
-                pathStep = timeDelta;
+            absHeadingDelta = ((int)headingDelta >= 0) ? headingDelta : -headingDelta;
+            gameBitSet = (int)absHeadingDelta > gSnowBikeWrongWayAngleThreshold;
+            if ((int)gameBitSet == 0) {
+                wrongWayStep = timeDelta;
+            } else {
+                wrongWayStep = -timeDelta;
             }
-            else
-            {
-                pathStep = -timeDelta;
+            state->wrongWayTimer += wrongWayStep;
+            wrongWayStep = state->wrongWayTimer;
+            state->wrongWayTimer = CLAMP_EXPR(wrongWayStep, 0.0f, 180.0f);
+            if (state->wrongWayTimer > 90.0f) {
+                gameTextShow(SNOWBIKE_TEXT_WRONG_WAY);
             }
-            st->pathProgress += pathStep;
-            pathStep = st->pathProgress;
-            st->pathProgress =
-                (pathStep < 0.0f) ? 0.0f : ((pathStep > 180.0f) ? 180.0f : pathStep);
-            if (st->pathProgress > 90.0f)
-            {
-                gameTextShow(0x475);
-            }
-            (*gCheckpointInterface)->queueRouteRankItem(&st->routeState);
-            st->routeRank = (s8)(*gCheckpointInterface)->getRouteRank(&st->routeState);
-            routeRank = st->routeRank;
-            if ((routeRank == 1) && (gSnowBikeLeaderRouteRank == -1))
-            {
+            (*gCheckpointInterface)->queueRouteRankItem(&state->rankItem);
+            state->raceRank = (*gCheckpointInterface)->getRouteRank(&state->rankItem);
+            raceRank = state->raceRank;
+            if ((raceRank == 1) && (gSnowBikeLeaderRouteRank == -1)) {
                 gSnowBikeLeaderRouteRank = -1;
-            }
-            else
-            {
-                gSnowBikeLeaderRouteRank = routeRank;
-                gSnowBikeLeaderRouteState.linkDepth = st->routeState.linkDepth;
-                gSnowBikeLeaderRouteState.routeProgress = st->routeState.routeProgress;
+            } else {
+                gSnowBikeLeaderRouteRank = raceRank;
+                gSnowBikeLeaderRankItem.item.linkDepth = state->routeState.linkDepth;
+                gSnowBikeLeaderRankItem.item.routeProgress = state->routeState.routeProgress;
             }
         }
-        gameBitSet = mainGetBit(st->gameBitPtr[1]);
-        if (gameBitSet != 0)
-        {
-            st->routeFlags.active = 0;
+        gameBitSet = mainGetBit(state->raceGameBits[1]);
+        if (gameBitSet != 0) {
+            state->flags.raceActive = 0;
         }
     }
 }
 
-void SnowBike_UpdateAirMeter(GameObject* obj, u8* stateRaw)
-{
-    SnowBikeState* st = (SnowBikeState*)stateRaw;
+void SnowBike_UpdateAirMeter(GameObject* obj, SnowBikeState* state) {
     f32 rate;
     f32 lim;
     f32 td;
 
-    if (st->routeFlags.uiPrompt != 0)
-    {
-        if (st->airMeterCurrent >= 0.0f)
-        {
+    if (state->flags.airMeterActive != 0) {
+        if (state->airMeterCurrent >= 0.0f) {
             td = timeDelta;
-            st->airMeterCurrent -= td * gSnowBikeAirDrainRate + (f32)(s32)(st->airDrainRate * (td * PSVECMag((Vec*)&st->localVelX)));
+            state->airMeterCurrent -=
+                td * gSnowBikeAirDrainRate + (f32)(s32)(state->airDrainRate * (td * PSVECMag(&state->localVel)));
             lim = 0.0f;
-            if (lim != st->airMeterRefillTimer)
-            {
+            if (lim != state->airMeterRefillTimer) {
                 rate = 200.0f;
-                st->airMeterCurrent = rate * timeDelta + st->airMeterCurrent;
-                st->airMeterRefillTimer = st->airMeterRefillTimer - (f32)(s32)(rate * timeDelta);
-                st->airMeterRefillTimer =
-                    (st->airMeterRefillTimer < lim)
-                        ? lim
-                        : ((st->airMeterRefillTimer > 100000.0f) ? 100000.0f : st->airMeterRefillTimer);
-                st->airMeterCurrent =
-                    (st->airMeterCurrent < 0.0f)
-                        ? 0.0f
-                        : ((st->airMeterCurrent > st->airMeterMax) ? st->airMeterMax : st->airMeterCurrent);
+                state->airMeterCurrent = rate * timeDelta + state->airMeterCurrent;
+                state->airMeterRefillTimer = state->airMeterRefillTimer - (f32)(s32)(rate * timeDelta);
+                state->airMeterRefillTimer = CLAMP_EXPR(state->airMeterRefillTimer, lim, 100000.0f);
+                state->airMeterCurrent = CLAMP_EXPR(state->airMeterCurrent, 0.0f, state->airMeterMax);
             }
-            if (st->airMeterCurrent < 10000.0f)
-            {
+            if (state->airMeterCurrent < 10000.0f) {
                 Sfx_KeepAliveLoopedObjectSound(obj, SFXTRIG_ar_bomb_pickup);
             }
-            (*gGameUIInterface)->runAirMeter((s32)st->airMeterCurrent);
-        }
-        else
-        {
-            Sfx_StopObjectChannel((GameObject*)obj, 0x7f);
-            if (st->velLimitX > 0.1f)
-            {
-                if (randomGetRange(0, 10) == 0)
-                {
+            (*gGameUIInterface)->runAirMeter((s32)state->airMeterCurrent);
+        } else {
+            Sfx_StopObjectChannel(obj, 0x7f);
+            if (state->velLimit.x > 0.1f) {
+                if (randomGetRange(0, 10) == 0) {
                     Sfx_PlayFromObject(0, SFXTRIG_dn_boar1_c_117);
                 }
-                PSVECScale((Vec*)&st->velLimitX, (Vec*)&st->velLimitX, 0.95f);
-                if (st->routeFlags.resetLatch != 0)
-                {
-                    if (st->velLimitX < 0.1f)
-                    {
-                        st->velLimitX = 0.1f;
+                PSVECScale(&state->velLimit, &state->velLimit, 0.95f);
+                if (state->flags.airborne != 0) {
+                    if (state->velLimit.x < 0.1f) {
+                        state->velLimit.x = 0.1f;
                     }
                 }
-            }
-            else
-            {
+            } else {
                 (*gGameUIInterface)->airMeterShutdown();
-                (*gObjectTriggerInterface)->runSequence(0, (void*)obj, -1);
+                (*gObjectTriggerInterface)->runSequence(0, obj, -1);
                 lim = 0.01f;
-                st->velLimitX = 0.01f;
-                st->velLimitY = lim;
-                st->velLimitZ = lim;
+                state->velLimit.x = 0.01f;
+                state->velLimit.y = lim;
+                state->velLimit.z = lim;
             }
         }
     }
 }
 
-static void SnowBike_ResetAirMeter(SnowBikeState* s)
-{
-    s->airMeterMax = 70000.0f;
-    s->airDrainRate = 1.0f;
-    s->airMeterCurrent = 69999.0f;
-    if (s->riderMode == 2)
-    {
-        (*gGameUIInterface)->initAirMeter((int)s->airMeterMax, SNOWBIKE_AIRMETER_BGTEXTURE);
+static void SnowBike_ResetAirMeter(SnowBikeState* state) {
+    state->airMeterMax = 70000.0f;
+    state->airDrainRate = 1.0f;
+    state->airMeterCurrent = 69999.0f;
+    if (state->mountState == SNOWBIKE_MOUNT_STATE_RIDING) {
+        (*gGameUIInterface)->initAirMeter((int)state->airMeterMax, SNOWBIKE_AIRMETER_BGTEXTURE);
         (*gGameUIInterface)->airMeterSetField24(4.0f);
     }
 }
 
-void SnowBike_onSeqFree(GameObject* obj)
-{
+void SnowBike_onSeqFree(GameObject* obj) {
     SnowBikeState* state = obj->extra;
-    if (state->routeFlags.b02 == 0)
-    {
-        s16 sv;
-        f32 fz = 0.0f;
-        state->localVelX = fz;
-        state->localVelY = fz;
-        state->localVelZ = -2.0f;
-        state->routeFlags.resetLatch = 0;
-        state->impactShakeTimer = fz;
-        sv = obj->anim.rotX;
-        state->yaw = sv;
-        state->yawCurrent = sv;
-        state->engineFxLevel = -0.05f;
+
+    if (state->flags.cpuDriven == 0) {
+        s16 yaw;
+
+        state->localVel.x = 0.0f;
+        state->localVel.y = 0.0f;
+        state->localVel.z = -2.0f;
+        state->flags.airborne = 0;
+        state->airTime = 0.0f;
+        yaw = obj->anim.rotX;
+        state->yaw = yaw;
+        state->velYaw = yaw;
+        state->throttle = -0.05f;
     }
     ObjHits_EnableObject(obj);
-    (*gPathControlInterface)->attachObject(obj, &state->pathState);
-    ((ObjHitsPriorityState*)obj->anim.hitReactState)->localPosX = obj->anim.localPosX;
-    ((ObjHitsPriorityState*)obj->anim.hitReactState)->localPosY = obj->anim.localPosY;
-    ((ObjHitsPriorityState*)obj->anim.hitReactState)->localPosZ = obj->anim.localPosZ;
-    ((ObjHitsPriorityState*)obj->anim.hitReactState)->worldPosX = obj->anim.worldPosX;
-    ((ObjHitsPriorityState*)obj->anim.hitReactState)->worldPosY = obj->anim.worldPosY;
-    ((ObjHitsPriorityState*)obj->anim.hitReactState)->worldPosZ = obj->anim.worldPosZ;
+    (*gObjCollisionInterface)->reset(obj, &state->pathState);
+    SnowBike_SyncHitReactPosition(obj);
 }
 
-int SnowBike_SeqFn(GameObject* obj, int unused, ObjSeqState* seq)
-{
-    typedef struct HightopMatrixSeed
-    {
-        s16 rotX;
-        s16 rotY;
-        s16 rotZ;
-        f32 unused;
-        f32 x;
-        f32 y;
-        f32 z;
-    } HightopMatrixSeed;
-
-    u8 triggerType;
+int SnowBike_SeqFn(GameObject* obj, int unused, ObjSeqState* seq) {
+    u8 eventId;
     int i;
-    uintptr_t state;
-    SnowBikeState* st;
+    SnowBikeState* state;
     f32 matrix[16];
-    HightopMatrixSeed transform;
-    f64 xSpeed;
-    f64 ySpeed;
-    f64 zSpeed;
+    MatrixTransform transform;
+    f64 velX;
+    f64 velY;
+    f64 velZ;
 
-    state = (uintptr_t)obj->extra;
-    st = (SnowBikeState*)state;
+    state = obj->extra;
     seq->freeCallback = (ObjAnimSequenceFreeCallback)SnowBike_onSeqFree;
     ObjHits_DisableObject(obj);
 
-    for (i = 0; i < (int)(u32)seq->eventCount; i++)
-    {
-        triggerType = seq->eventIds[i];
-        switch (triggerType)
-        {
+    for (i = 0; i < seq->eventCount; i++) {
+        eventId = seq->eventIds[i];
+        switch (eventId) {
         case 2:
-            if (obj->anim.romDefNo != 0x16c && obj->anim.romDefNo != 0x16f)
-            {
-                mainSetBits(0x499, 1);
+            if (obj->anim.romDefNo != SNOWBIKE_IM_CLAWBIKE_V0_OBJ &&
+                obj->anim.romDefNo != SNOWBIKE_IM_CLAWBIKE_V1_OBJ) {
+                mainSetBits(GAMEBIT_CloudRaceInFinishVolume, 1);
             }
             break;
         case 3:
@@ -1145,51 +805,45 @@ int SnowBike_SeqFn(GameObject* obj, int unused, ObjSeqState* seq)
         }
     }
 
-    if (st->riderMode == 2)
-    {
-        xSpeed = (double)(float)(oneOverTimeDelta * (obj->anim.localPosX - st->refPosX));
-        ySpeed = (double)(float)(oneOverTimeDelta * (obj->anim.localPosY - st->refPosY));
-        zSpeed = (double)(float)(oneOverTimeDelta * (obj->anim.localPosZ - st->refPosZ));
+    if (state->mountState == SNOWBIKE_MOUNT_STATE_RIDING) {
+        velX = (f32)(oneOverTimeDelta * (obj->anim.localPosX - state->prevPosX));
+        velY = (f32)(oneOverTimeDelta * (obj->anim.localPosY - state->prevPosY));
+        velZ = (f32)(oneOverTimeDelta * (obj->anim.localPosZ - state->prevPosZ));
 
         transform.x = 0.0f;
         transform.y = 0.0f;
         transform.z = 0.0f;
-        transform.unused = 1.0f;
+        transform.scale = 1.0f;
         transform.rotX = -obj->anim.rotX;
         transform.rotY = 0;
         transform.rotZ = 0;
         mtxRotateByVec3s(matrix, &transform);
-        Matrix_TransformPoint(matrix, xSpeed, ySpeed, zSpeed, &st->localVelX, &st->localVelY, &st->localVelZ);
+        Matrix_TransformPoint(matrix, velX, velY, velZ, &state->localVel.x, &state->localVel.y, &state->localVel.z);
 
-        st->stickY = st->stickY + (framesThisStep << 3);
-        if (st->stickY > 0x46)
-        {
-            st->stickY = 0x46;
+        state->stickY += (framesThisStep << 3);
+        if (state->stickY > 0x46) {
+            state->stickY = 0x46;
         }
 
-        SnowBike_UpdateEngineFx(obj, (void*)state, st->localVelZ,
-                                   (int)(850.0f * -st->engineFxLevel), (u8*)&st->stickY + 1, 4);
+        SnowBike_UpdateEngineFx(obj, state, state->localVel.z, (int)(850.0f * -state->throttle), &state->unk461,
+                                SNOWBIKE_SOUNDFLAG_JETS);
     }
 
-    st->routeFlags.active = 0;
+    state->flags.raceActive = 0;
     return 0;
 }
 
-static void SnowBike_SnapSmallToZero(f32* value)
-{
+static void SnowBike_SnapSmallToZero(f32* value) {
     f32 v = *value;
-    if (v < 0.01f)
-    {
-        if (v > -0.01f)
-        {
+
+    if (v < 0.01f) {
+        if (v > -0.01f) {
             *value = 0.0f;
         }
     }
 }
 
-void SnowBike_UpdateCollisionResponse(GameObject* obj, uintptr_t stateRaw)
-{
-    SnowBikeState* st = (SnowBikeState*)stateRaw;
+void SnowBike_UpdateCollisionResponse(GameObject* obj, SnowBikeState* state) {
     int hitKind;
     ObjHitsPriorityState* hitReact;
     int burstCount;
@@ -1198,242 +852,202 @@ void SnowBike_UpdateCollisionResponse(GameObject* obj, uintptr_t stateRaw)
     int hitOutB;
     u32 hitOutC;
     GameObject* hitObj;
-    f32 velNrm[3];
+    Vec velNrm;
     f32 zero;
 
     zero = 0.0f;
     hitReact = (ObjHitsPriorityState*)obj->anim.hitReactState;
-    if (ObjHits_IsObjectEnabled(&obj->anim) != 0)
-    {
-        if (st->routeFlags.b02 == 0)
-        {
-            ObjHits_SetHitVolumeSlot(&obj->anim, DRHIGHTOP_HIT_VOLUME_SLOT, 1, 0);
-        }
-        else
-        {
+    if (ObjHits_IsObjectEnabled(&obj->anim) != 0) {
+        if (state->flags.cpuDriven == 0) {
+            ObjHits_SetHitVolumeSlot(&obj->anim, SNOWBIKE_HIT_VOLUME_SLOT, 1, 0);
+        } else {
             ObjHits_ClearHitVolumes(&obj->anim);
             ObjHits_SyncObjectPositionIfDirty(obj);
         }
         hitKind = ObjHits_GetPriorityHit(obj, &hitObj, &hitOutB, &hitOutC);
-        switch (hitKind)
-        {
+        switch (hitKind) {
         case 0xd:
-            if (st->routeFlags.b02 == 0)
-            {
-                st->linkedObject = hitObj;
-                st->collisionFxDamping = 1.0f;
+            if (state->flags.cpuDriven == 0) {
+                state->collidedObject = hitObj;
+                state->impactVelScale = 1.0f;
             }
             break;
         case 0x15:
-            if (st->collisionFxTimer == zero)
-            {
-                PSVECNormalize((Vec*)&obj->anim.velocityX, (Vec*)velNrm);
-                dot = PSVECDotProduct((Vec*)velNrm, (Vec*)&hitObj->anim.velocityX);
-                PSVECScale((Vec*)&st->localVelX, (Vec*)&st->localVelX, dot * st->collisionBounceScale + 1.0f);
-                st->localVelY *= 0.2f;
-                st->collisionFxTimer = 20.0f;
-                st->collisionFxDamping = 1.0f;
+            if (state->impactTimer == zero) {
+                PSVECNormalize(&obj->anim.velocity, &velNrm);
+                dot = PSVECDotProduct(&velNrm, &hitObj->anim.velocity);
+                PSVECScale(&state->localVel, &state->localVel, dot * state->collisionBounceScale + 1.0f);
+                state->localVel.y *= 0.2f;
+                state->impactTimer = 20.0f;
+                state->impactVelScale = 1.0f;
             }
             break;
         case 0x1d:
-            if (st->routeFlags.b02 == 0)
-            {
+            if (state->flags.cpuDriven == 0) {
                 setMotionBlur(1, 0.7f);
-                st->collisionFxTimer = (f32)gSnowBikeBoostFxDuration;
-                st->collisionFxDamping = gSnowBikeBoostFxDamping;
-                st->airMeterRefillTimer = (f32)gSnowBikeAirRefillAmount;
+                state->impactTimer = gSnowBikeBoostDuration;
+                state->impactVelScale = gSnowBikeBoostVelScale;
+                state->airMeterRefillTimer = gSnowBikeAirRefillAmount;
             }
             break;
         }
         hit = (GameObject*)hitReact->lastHitObject;
-        if (((hit != NULL) && (hitObj = hit, st->linkedObject = hit, st->collisionFxTimer == zero)) &&
-            (hitKind = arrayIndexOf(gDrHighTopHitObjectKinds, 0xc, (int)hitObj->anim.romDefNo), hitKind != -1))
-        {
+        if (((hit != NULL) && (hitObj = hit, state->collidedObject = hit, state->impactTimer == zero)) &&
+            (hitKind = arrayIndexOf(gSnowBikeCollisionObjectIds, 0xc, hitObj->anim.romDefNo), hitKind != -1)) {
             objfx_shakeCameraByDistance(obj, 300.0f);
-            (*gPartfxInterface)->spawnObject((void*)obj, 0x551, NULL, 4, -1, NULL);
-            (*gPartfxInterface)->spawnObject((void*)obj, 0x552, NULL, 4, -1, NULL);
-            (*gPartfxInterface)->spawnObject((void*)obj, 0x554, NULL, 4, -1, NULL);
+            (*gPartfxInterface)->spawnEffect(obj, SNOWBIKE_PARTFX_IMPACT_A, NULL, 4, -1, NULL);
+            (*gPartfxInterface)->spawnEffect(obj, SNOWBIKE_PARTFX_IMPACT_B, NULL, 4, -1, NULL);
+            (*gPartfxInterface)->spawnEffect(obj, SNOWBIKE_PARTFX_IMPACT_C, NULL, 4, -1, NULL);
             burstCount = 0x32 / framesThisStep;
-            while (burstCount-- != 0)
-            {
-                (*gPartfxInterface)->spawnObject((void*)obj, DRHIGHTOP_PARTFX_COLLISION_SPRAY, NULL, 2, -1, NULL);
+            while (burstCount-- != 0) {
+                (*gPartfxInterface)->spawnEffect(obj, SNOWBIKE_PARTFX_COLLISION_SPRAY, NULL, 2, -1, NULL);
             }
-            st->collisionFxTimer = 20.0f;
-            st->collisionFxDamping = 1.0f;
-            if (st->routeFlags.b02 == 0)
-            {
-                st->collisionFxTimer = (f32)gSnowBikeHardCollisionFxDuration;
+            state->impactTimer = 20.0f;
+            state->impactVelScale = 1.0f;
+            if (state->flags.cpuDriven == 0) {
+                state->impactTimer = gSnowBikeHardCollisionDuration;
             }
         }
     }
 }
 
-void SnowBike_UpdateSteering(short* obj, uintptr_t stateRaw)
-{
-    SnowBikeState* st = (SnowBikeState*)stateRaw;
-    void* pathState = &st->pathState;
+void SnowBike_UpdateSteering(GameObject* obj, SnowBikeState* state) {
+    ObjCollisionState* pathState = &state->pathState;
     f32 fa;
-    f32 fb;
+    f32 volume;
     int rotClamped;
     int yawDelta;
-    int ival;
+    int tiltShift;
 
-    (*gPathControlInterface)->update(obj, pathState, timeDelta);
-    (*gPathControlInterface)->apply(obj, pathState);
-    (*gPathControlInterface)->advance(obj, pathState, timeDelta);
-    ival = 2;
-    if (st->pathState.surfaceCounter == '\0')
-    {
-        st->impactShakeTimer = st->impactShakeTimer + timeDelta;
-        fa = st->impactShakeTimer;
-        st->impactShakeTimer = (fa < 0.0f) ? 0.0f : ((fa > 120.0f) ? 120.0f : fa);
-        if (st->impactShakeTimer >= 5.0f)
-        {
-            if (st->routeFlags.resetLatch == 0)
-            {
-                st->unk584 = 0.0f;
+    (*gObjCollisionInterface)->updateQueryBounds(obj, pathState, timeDelta);
+    (*gObjCollisionInterface)->gatherTrackTriangles(obj, pathState);
+    (*gObjCollisionInterface)->resolve(obj, pathState, timeDelta);
+    tiltShift = 2;
+    if (state->pathState.surfaceCounter == 0) {
+        state->airTime += timeDelta;
+        fa = state->airTime;
+        state->airTime = CLAMP_EXPR(fa, 0.0f, 120.0f);
+        if (state->airTime >= 5.0f) {
+            if (state->flags.airborne == 0) {
+                state->pitchVel = 0.0f;
             }
-            st->routeFlags.resetLatch = 1;
+            state->flags.airborne = 1;
         }
-    }
-    else
-    {
-        if (st->routeFlags.resetLatch != 0)
-        {
-            ival = 0;
+    } else {
+        if (state->flags.airborne != 0) {
+            tiltShift = 0;
             fa = 0.25f;
-            st->haloYawDrift = fa * (f32)(s32)obj[1];
-            st->haloDriftAmpB = fa * (f32)(s32)obj[2];
-            st->haloDriftPhaseA = ival;
-            st->haloDriftPhaseB = ival;
-            if (st->routeFlags.b02 == 0)
-            {
-                doRumble(st->impactShakeTimer * fa);
+            state->wobbleAmpY = fa * obj->anim.rotY;
+            state->wobbleAmpZ = fa * obj->anim.rotZ;
+            state->wobblePhaseY = tiltShift;
+            state->wobblePhaseZ = tiltShift;
+            if (state->flags.cpuDriven == 0) {
+                doRumble(state->airTime * fa);
                 CameraShake_Enable();
-                CameraShake_SetOffset(st->impactShakeTimer / 12.0f);
-                Sfx_PlayFromObject((GameObject*)obj, SFXTRIG_tr_jbike_bombbeep);
-                fb = (80.0f < 3.0f * st->impactShakeTimer) ? 80.0f
-                                                                          : 3.0f * st->impactShakeTimer;
-                {
-                    Sfx_SetObjectSfxVolume((GameObject*)obj, SFXTRIG_tr_jbike_bombbeep, fb, 0.1f);
-                }
+                CameraShake_SetOffset(state->airTime / 12.0f);
+                Sfx_PlayFromObject(obj, SFXTRIG_tr_jbike_bombbeep);
+                volume = (80.0f < 3.0f * state->airTime) ? 80.0f : 3.0f * state->airTime;
+                Sfx_SetObjectSfxVolume(obj, SFXTRIG_tr_jbike_bombbeep, volume, 0.1f);
             }
         }
-        st->routeFlags.resetLatch = 0;
-        st->impactShakeTimer = 0.0f;
-        st->dampPresetMode = st->pathState.segmentHits.surfaceTypes[0];
+        state->flags.airborne = 0;
+        state->airTime = 0.0f;
+        state->groundSurfaceType = state->pathState.segmentHits.surfaceTypes[0];
     }
     fa = 16384.0f;
-    st->haloDriftPhaseA = fa * timeDelta + (f32)(s32)st->haloDriftPhaseA;
-    st->haloDriftPhaseB = fa * timeDelta + (f32)(s32)st->haloDriftPhaseB;
-    st->haloYawDrift = st->haloYawDrift * powfBitEstimate(0.8f, timeDelta);
-    st->haloDriftAmpB = st->haloDriftAmpB * powfBitEstimate(0.8f, timeDelta);
-    st->haloPitchDrift = st->haloYawDrift * mathSinf((3.1415927f * (f32)(s32)st->haloDriftPhaseA) / 32768.0f);
-    st->haloDriftB = st->haloDriftAmpB * mathSinf((3.1415927f * (f32)(s32)st->haloDriftPhaseB) / 32768.0f);
-    yawDelta = (int)*obj - ((int)st->yaw & 0xffffU);
-    if (yawDelta > 0x8000)
-    {
-        yawDelta = yawDelta + -0xffff;
+    state->wobblePhaseY = fa * timeDelta + state->wobblePhaseY;
+    state->wobblePhaseZ = fa * timeDelta + state->wobblePhaseZ;
+    state->wobbleAmpY *= powfBitEstimate(0.8f, timeDelta);
+    state->wobbleAmpZ *= powfBitEstimate(0.8f, timeDelta);
+    state->wobbleY = state->wobbleAmpY * mathSinf((3.1415927f * state->wobblePhaseY) / 32768.0f);
+    state->wobbleZ = state->wobbleAmpZ * mathSinf((3.1415927f * state->wobblePhaseZ) / 32768.0f);
+    yawDelta = obj->anim.rotX - (state->yaw & 0xffff);
+    if (yawDelta > 0x8000) {
+        yawDelta -= 0xffff;
     }
-    if (yawDelta < -0x8000)
-    {
-        yawDelta = yawDelta + 0xffff;
+    if (yawDelta < -0x8000) {
+        yawDelta += 0xffff;
     }
-    st->yaw += yawDelta;
-    st->yawCurrent = st->yawCurrent + yawDelta;
-    obj[1] = obj[1] + ((int)st->pathState.tiltPitch >> ival);
-    obj[2] = obj[2] + ((int)st->pathState.tiltRoll >> ival);
-    rotClamped = obj[1];
-    if (rotClamped < -0x2000)
-    {
+    state->yaw += yawDelta;
+    state->velYaw += yawDelta;
+    obj->anim.rotY += (state->pathState.tiltPitch >> tiltShift);
+    obj->anim.rotZ += (state->pathState.tiltRoll >> tiltShift);
+    rotClamped = obj->anim.rotY;
+    if (rotClamped < -0x2000) {
         rotClamped = -0x2000;
-    }
-    else if (rotClamped > 0x2000)
-    {
+    } else if (rotClamped > 0x2000) {
         rotClamped = 0x2000;
     }
-    obj[1] = rotClamped;
-    rotClamped = obj[2];
-    if (rotClamped < -0x2000)
-    {
+    obj->anim.rotY = rotClamped;
+    rotClamped = obj->anim.rotZ;
+    if (rotClamped < -0x2000) {
         rotClamped = -0x2000;
-    }
-    else if (rotClamped > 0x2000)
-    {
+    } else if (rotClamped > 0x2000) {
         rotClamped = 0x2000;
     }
-    obj[2] = rotClamped;
+    obj->anim.rotZ = rotClamped;
 }
 
-void SnowBike_UpdateExhaustFx(GameObject* obj, uintptr_t stateRaw)
-{
-
-    SnowBikeState* st = (SnowBikeState*)stateRaw;
-    s16 motionFrame;
+void SnowBike_UpdateExhaustFx(GameObject* obj, SnowBikeState* state) {
+    s16 steerAngle;
     f32 fa;
     f32 fb;
     f32 speed;
-    f32 target558;
-    f32 target530;
-    f32 target534;
-    f32 target548;
-    f32 target54c;
-    f32 target540;
-    f32 target544;
+    f32 yawFollowGain;
+    f32 turnDamping;
+    f32 turnVelLimit;
+    f32 localVelXDamp;
+    f32 localVelZDamp;
+    f32 turnVelScale;
+    f32 turnForceGain;
     f32 k;
     MatrixTransform effect;
 
-    speed =
-        sqrtf(st->localVelZ * st->localVelZ + (st->localVelX * st->localVelX + st->localVelY * st->localVelY));
-    st->timer -= timeDelta;
-    fa = st->timer;
-    st->timer = (fa < 0.0f) ? 0.0f : ((fa > 30.0f) ? 30.0f : fa);
+    speed = sqrtf(state->localVel.z * state->localVel.z +
+                  (state->localVel.x * state->localVel.x + state->localVel.y * state->localVel.y));
+    state->surfaceRumbleTimer -= timeDelta;
+    fa = state->surfaceRumbleTimer;
+    state->surfaceRumbleTimer = CLAMP_EXPR(fa, 0.0f, 30.0f);
 
-    if (st->routeFlags.resetLatch == 0)
-    {
-        switch (st->dampPresetMode)
-        {
+    if (state->flags.airborne == 0) {
+        switch (state->groundSurfaceType) {
         case 0xd:
-            target558 = 0.005f;
-            target534 = 1500.0f;
-            target530 = 0.95f;
-            target548 = 0.98f;
-            target54c = 0.99f;
-            target540 = 0.15f;
-            target544 = 0.5f;
-            if ((st->routeFlags.b02 == 0) && (st->timer <= 0.0f))
-            {
-                st->timer = (f32)(s32)randomGetRange(5, 10);
-                if (PSVECMag((Vec*)&obj->anim.velocityX) > 3.0f)
-                {
-                    doRumble((f32)(s32)randomGetRange(1, 3));
+            yawFollowGain = 0.005f;
+            turnVelLimit = 1500.0f;
+            turnDamping = 0.95f;
+            localVelXDamp = 0.98f;
+            localVelZDamp = 0.99f;
+            turnVelScale = 0.15f;
+            turnForceGain = 0.5f;
+            if ((state->flags.cpuDriven == 0) && (state->surfaceRumbleTimer <= 0.0f)) {
+                state->surfaceRumbleTimer = randomGetRange(5, 10);
+                if (PSVECMag(&obj->anim.velocity) > 3.0f) {
+                    doRumble(randomGetRange(1, 3));
                 }
             }
-            if (speed > 0.4f)
-            {
-                (*gPartfxInterface)->spawnObject((void*)obj, 0x80b, NULL, 2, -1, NULL);
+            if (speed > 0.4f) {
+                (*gPartfxInterface)->spawnEffect(obj, SNOWBIKE_PARTFX_ICE_SPRAY, NULL, 2, -1, NULL);
             }
             break;
         case 3:
         default:
-            target558 = 0.18f;
-            target534 = 700.0f;
-            target530 = 0.87f;
-            target548 = 0.97f;
-            target54c = 0.99f;
-            target540 = 0.15f;
-            target544 = 0.5f;
+            yawFollowGain = 0.18f;
+            turnVelLimit = 700.0f;
+            turnDamping = 0.87f;
+            localVelXDamp = 0.97f;
+            localVelZDamp = 0.99f;
+            turnVelScale = 0.15f;
+            turnForceGain = 0.5f;
             break;
         case 9:
-            target558 = 0.4f;
-            target534 = 700.0f;
-            target530 = 0.75f;
-            target548 = 0.965f;
-            target54c = 0.985f;
-            target540 = 0.1f;
-            target544 = 0.45f;
-            if (speed > 0.3f)
-            {
+            yawFollowGain = 0.4f;
+            turnVelLimit = 700.0f;
+            turnDamping = 0.75f;
+            localVelXDamp = 0.965f;
+            localVelZDamp = 0.985f;
+            turnVelScale = 0.1f;
+            turnForceGain = 0.45f;
+            if (speed > 0.3f) {
                 effect.scale = 1.0f;
                 effect.rotZ = 0;
                 effect.rotY = 0;
@@ -1441,570 +1055,455 @@ void SnowBike_UpdateExhaustFx(GameObject* obj, uintptr_t stateRaw)
                 effect.x = obj->anim.localPosX;
                 effect.y = 15.0f + obj->anim.localPosY;
                 effect.z = obj->anim.localPosZ;
-                (*gPartfxInterface)->spawnObject((void*)obj, 0x80a, &effect, 1, -1, NULL);
+                (*gPartfxInterface)->spawnEffect(obj, SNOWBIKE_PARTFX_SPLASH, &effect, 1, -1, NULL);
             }
             break;
         }
 
-        motionFrame = st->steerAngleDeg;
-        if (((motionFrame >= 0x1e) && (motionFrame <= 0x3c)) || ((motionFrame >= 0x12c) && (motionFrame <= 0x14a)))
-        {
-            target558 *= 0.1f;
-            target534 *= 1.5f;
-            target530 += 0.1f;
-            if (target530 < 0.0f)
-            {
-                target530 = 0.0f;
-            }
-            else if (target530 > 0.95f)
-            {
-                target530 = 0.95f;
+        steerAngle = state->steerAngleDeg;
+        if (((steerAngle >= 0x1e) && (steerAngle <= 0x3c)) || ((steerAngle >= 0x12c) && (steerAngle <= 0x14a))) {
+            yawFollowGain *= 0.1f;
+            turnVelLimit *= 1.5f;
+            turnDamping += 0.1f;
+            if (turnDamping < 0.0f) {
+                turnDamping = 0.0f;
+            } else if (turnDamping > 0.95f) {
+                turnDamping = 0.95f;
             }
         }
-    }
-    else
-    {
-        target558 = st->unk578;
-        target534 = st->unk574;
-        target530 = st->unk56C;
-        target548 = st->localVelXDampTarget;
-        target54c = st->localVelZDampTarget;
-        target540 = 0.1f;
-        target544 = 0.5f;
+    } else {
+        yawFollowGain = state->yawFollowGainAirborne;
+        turnVelLimit = state->turnVelLimitAirborne;
+        turnDamping = state->turnDampingAirborne;
+        localVelXDamp = state->localVelXDampAirborne;
+        localVelZDamp = state->localVelZDampAirborne;
+        turnVelScale = 0.1f;
+        turnForceGain = 0.5f;
     }
 
-    if (st->routeFlags.b02 != 0)
-    {
-        target558 = 0.5f;
+    if (state->flags.cpuDriven != 0) {
+        yawFollowGain = 0.5f;
     }
     fb = timeDelta;
     speed = 0.04f;
-    st->unk558 +=
-        fb * (speed *
-              (((target558 < 0.005f) ? 0.005f : ((target558 > 1.0f) ? 1.0f : target558)) -
-               st->unk558));
-    st->unk534 += timeDelta * (0.25f * (target534 - st->unk534));
-    st->unk530 += timeDelta * (0.04f * (target530 - st->unk530));
-    st->localVelXDamp += timeDelta * ((k = 0.1f) * (target548 - st->localVelXDamp));
-    st->localVelZDamp += timeDelta * (k * (target54c - st->localVelZDamp));
-    st->turnVelScale += timeDelta * (k * (target540 - st->turnVelScale));
-    st->turnForceGain += timeDelta * (k * (target544 - st->turnForceGain));
+    state->yawFollowGain += fb * (speed * (CLAMP_EXPR(yawFollowGain, 0.005f, 1.0f) - state->yawFollowGain));
+    state->turnVelLimit += timeDelta * (0.25f * (turnVelLimit - state->turnVelLimit));
+    state->turnDamping += timeDelta * (0.04f * (turnDamping - state->turnDamping));
+    state->localVelXDamp += timeDelta * ((k = 0.1f) * (localVelXDamp - state->localVelXDamp));
+    state->localVelZDamp += timeDelta * (k * (localVelZDamp - state->localVelZDamp));
+    state->turnVelScale += timeDelta * (k * (turnVelScale - state->turnVelScale));
+    state->turnForceGain += timeDelta * (k * (turnForceGain - state->turnForceGain));
 }
 
-static f32 SnowBike_GetStickAngleDeg(f32 stickX, f32 stickY)
-{
+static f32 SnowBike_GetStickAngleDeg(f32 stickX, f32 stickY) {
     return (f32)(u16)getAngle(stickX, stickY) / 182.04f;
 }
 
-void SnowBike_UpdateLiftSway(uintptr_t obj, uintptr_t state)
-{
-    SnowBikeState* st;
-    int origBit4;
+void SnowBike_UpdateLiftSway(GameObject* obj, SnowBikeState* state) {
+    SnowBikeFlags* flags;
+    int wasBraking;
     f32 rate;
     f32 target;
     f32 clampedRate;
-    f32 out[3];
-    f32 vec_args[4];
+    Vec thrust;
+    f32 cameraArgs[4];
+    s32 delta;
 
-    st = (SnowBikeState*)state;
-    origBit4 = st->routeFlags.impulseLatch;
+    flags = &state->flags;
+    wasBraking = flags->braking;
 
-    if ((st->buttonsHeld & 0x100) != 0)
-    {
-        st->routeFlags.pathActive = 1;
-    }
-    else
-    {
-        st->routeFlags.pathActive = 0;
+    if ((state->buttonsHeld & PAD_BUTTON_A) != 0) {
+        flags->accelerating = 1;
+    } else {
+        flags->accelerating = 0;
     }
 
-    if ((st->buttonsHeld & 0x200) != 0)
-    {
-        st->routeFlags.impulseLatch = 1;
-    }
-    else
-    {
-        st->routeFlags.impulseLatch = 0;
+    if ((state->buttonsHeld & PAD_BUTTON_B) != 0) {
+        flags->braking = 1;
+    } else {
+        flags->braking = 0;
     }
 
-    if ((origBit4 == 0) && (st->routeFlags.impulseLatch != 0))
-    {
-        Sfx_PlayFromObject((GameObject*)obj, SFXTRIG_bblast16);
+    if ((wasBraking == 0) && (flags->braking != 0)) {
+        Sfx_PlayFromObject(obj, SFXTRIG_bblast16);
     }
 
     target = 0.0f;
-    if (st->routeFlags.pathActive != 0)
-    {
-        target = st->unk538;
+    if (flags->accelerating != 0) {
+        target = state->throttleTarget;
     }
-    rate = (target - st->engineFxLevel) * 0.05f;
-    clampedRate = (rate < -0.002f) ? -0.002f : ((rate > 0.01f) ? 0.01f : rate);
-    st->engineFxLevel = clampedRate * timeDelta + st->engineFxLevel;
+    rate = (target - state->throttle) * 0.05f;
+    clampedRate = CLAMP_EXPR(rate, -0.002f, 0.01f);
+    state->throttle += clampedRate * timeDelta;
 
     target = 0.0f;
-    if (st->routeFlags.impulseLatch != 0)
-    {
-        f32 vy53c = st->unk53C;
-        f32 v49c = st->localVelZ;
-        if (v49c >= target)
-        {
-            f32 nv = -vy53c;
-            target = (nv < -v49c * oneOverTimeDelta) ? -v49c * oneOverTimeDelta : ((nv > target) ? target : nv);
-        }
-        else
-        {
-            target =
-                (vy53c < target) ? target : ((vy53c > -v49c * oneOverTimeDelta) ? -v49c * oneOverTimeDelta : vy53c);
+    if (flags->braking != 0) {
+        f32 brakeDecel = state->brakeDecel;
+        f32 localVelZ = state->localVel.z;
+        if (localVelZ >= target) {
+            f32 decel = -brakeDecel;
+            target = CLAMP_EXPR(decel, -localVelZ * oneOverTimeDelta, target);
+        } else {
+            target = CLAMP_EXPR(brakeDecel, target, -localVelZ * oneOverTimeDelta);
         }
     }
-    {
-        f32 fz = 0.0f;
-        st->liftOffsetX = fz;
-        st->liftOffsetY = fz;
-    }
-    st->liftOffsetZ = (st->engineFxLevel + target) * timeDelta;
+    state->thrust.x = 0.0f;
+    state->thrust.y = 0.0f;
+    state->thrust.z = (state->throttle + target) * timeDelta;
 
-    Matrix_TransformPoint(st->matrix6C, st->liftOffsetX,
-                          st->liftOffsetY, st->liftOffsetZ, &out[0],
-                          &out[1], &out[2]);
-    Matrix_TransformPoint(st->matrix12C, out[0], out[1], out[2], &out[0], &out[1], &out[2]);
-    PSVECAdd((Vec*)out, (Vec*)&st->localVelX, (Vec*)&st->localVelX);
+    Matrix_TransformPoint(state->yawMatrix, state->thrust.x, state->thrust.y, state->thrust.z, &thrust.x, &thrust.y,
+                          &thrust.z);
+    Matrix_TransformPoint(state->invHeadingMatrix, thrust.x, thrust.y, thrust.z, &thrust.x, &thrust.y, &thrust.z);
+    PSVECAdd(&thrust, &state->localVel, &state->localVel);
 
-    st->unk414 = (-st->stickX * st->unk52C) * timeDelta + st->unk414;
-    st->unk414 = powfBitEstimate(st->unk530, timeDelta) * st->unk414;
+    state->yawVel = (-state->stickX * state->turnAccel) * timeDelta + state->yawVel;
+    state->yawVel = powfBitEstimate(state->turnDamping, timeDelta) * state->yawVel;
 
     {
         f32 lim;
         f32 v;
-        v = st->unk414;
-        lim = st->unk534;
-        st->unk414 = (v < -lim) ? -lim : ((v > lim) ? lim : v);
+        v = state->yawVel;
+        lim = state->turnVelLimit;
+        state->yawVel = CLAMP_EXPR(v, -lim, lim);
     }
 
-    {
-        f32 newF = (f32)(s32)st->yaw + st->unk414 * timeDelta;
-        s32 delta;
-        st->yaw = newF;
-        delta = (s32)(st->unk414 * st->unk550);
-        delta -= (s32)(u16)st->unk410;
-        if (delta > 0x8000)
-        {
-            delta = delta - 0xFFFF;
-        }
-        if (delta < -0x8000)
-        {
-            delta = delta + 0xFFFF;
-        }
-        st->unk410 = (u32)(s32)((f32)delta * st->unk554 + (f32)(s32)st->unk410);
+    state->yaw += state->yawVel * timeDelta;
+    delta = (s32)(state->yawVel * state->rollScale);
+    delta -= (u16)state->rollOffset;
+    if (delta > 0x8000) {
+        delta = delta - 0xffff;
     }
-    {
-        s32 delta = (s32)st->yaw - (s32)(u16)st->yawCurrent;
-        if (delta > 0x8000)
+    if (delta < -0x8000) {
+        delta += 0xffff;
+    }
+    state->rollOffset += delta * state->rollGain;
+
+    delta = state->yaw - (u16)state->velYaw;
+    if (delta > 0x8000) {
+        delta = delta - 0xffff;
+    }
+    if (delta < -0x8000) {
+        delta += 0xffff;
+    }
+    state->velYaw += delta * state->yawFollowGain;
+
+    if (flags->airborne != 0) {
+        state->pitchVel = (-state->pitchDecel) * timeDelta + state->pitchVel;
         {
-            delta = delta - 0xFFFF;
+            f32 v = state->pitchVel;
+            state->pitchVel = CLAMP_EXPR(v, -100.0f, 100.0f);
         }
-        if (delta < -0x8000)
-        {
-            delta = delta + 0xFFFF;
-        }
-        st->yawCurrent = (s16)((f32)delta * st->unk558 + (f32)(s32)st->yawCurrent);
+        obj->anim.rotY += state->pitchVel * timeDelta;
     }
 
-    if (st->routeFlags.resetLatch != 0)
-    {
-        st->unk584 = (-st->unk570) * timeDelta + st->unk584;
-        {
-            f32 v = st->unk584;
-            st->unk584 = (v < -100.0f) ? -100.0f : ((v > 100.0f) ? 100.0f : v);
-        }
-        *(s16*)(obj + 0x2) = (f32)(s32) * (s16*)(obj + 0x2) + st->unk584 * timeDelta;
-    }
-
-    if (st->routeFlags.b02 == 0)
-    {
-        vec_args[0] = st->unk414;
-        vec_args[1] = st->localVelZ;
-        vec_args[2] = (f32)(s32) * (s16*)(obj + 0x4);
-        vec_args[3] = (f32)(s32) * (s16*)(obj + 0x2);
-        (*gCameraInterface)->releaseAction(vec_args, 0x10);
+    if (flags->cpuDriven == 0) {
+        cameraArgs[0] = state->yawVel;
+        cameraArgs[1] = state->localVel.z;
+        cameraArgs[2] = obj->anim.rotZ;
+        cameraArgs[3] = obj->anim.rotY;
+        (*gCameraInterface)->releaseAction(cameraArgs, 0x10);
     }
 
     {
         f32 lim;
         f32 v;
-        v = st->localVelX;
-        lim = st->localVelXLimit;
-        st->localVelX = (v < -lim) ? -lim : ((v > lim) ? lim : v);
-        SnowBike_SnapSmallToZero(&st->localVelX);
+        v = state->localVel.x;
+        lim = state->localVelLimit.x;
+        state->localVel.x = CLAMP_EXPR(v, -lim, lim);
+        SnowBike_SnapSmallToZero(&state->localVel.x);
     }
 
     {
-        f32 v = st->localVelY;
-        f32 lim = -st->localVelYLimit;
-        st->localVelY = (v < lim) ? lim : ((v > 1.0f) ? 1.0f : v);
-        SnowBike_SnapSmallToZero(&st->localVelY);
+        f32 v = state->localVel.y;
+        f32 lim = -state->localVelLimit.y;
+        state->localVel.y = CLAMP_EXPR(v, lim, 1.0f);
+        SnowBike_SnapSmallToZero(&state->localVel.y);
     }
 
     {
         f32 lim;
         f32 v;
-        v = st->localVelZ;
-        lim = st->localVelZLimit;
-        st->localVelZ = (v < -lim) ? -lim : ((v > lim) ? lim : v);
-        SnowBike_SnapSmallToZero(&st->localVelZ);
+        v = state->localVel.z;
+        lim = state->localVelLimit.z;
+        state->localVel.z = CLAMP_EXPR(v, -lim, lim);
+        SnowBike_SnapSmallToZero(&state->localVel.z);
     }
 }
 
-/* SnowBike defNos (anim.romDefNo), names from retail OBJECTS.bin at def+0x91; all gate
-   to this DLL. The three CRSnowClawB / two IMSnowClawB entries share
-   one truncated bin name apiece and are told apart by the bikeVariant ordinal that
-   SnowBike_init assigns them below. IM = Ice Mountain, CR = CloudRunner Fortress. */
-#define SNOWBIKE_IM_BIKE_OBJ           0x72
-#define SNOWBIKE_IM_CLAWBIKE_V0_OBJ    0x16c
-#define SNOWBIKE_IM_CLAWBIKE_V1_OBJ    0x16f
-#define SNOWBIKE_CR_BIKE_OBJ           0x38c
-#define SNOWBIKE_CR_CLAWBIKE_V0_OBJ    0x38d
-#define SNOWBIKE_CR_CLAWBIKE_V1_OBJ    0x38e
-#define SNOWBIKE_CR_CLAWBIKE_V2_OBJ    0x4d4
+void SnowBike_buildOrientationMatrices(GameObject* obj, SnowBikeState* state) {
+    MatrixTransform transform;
 
-void SnowBike_buildOrientationMatrices(GameObject* obj, uintptr_t state)
-{
-    MatrixTransform v;
-    SnowBikeState* s = (SnowBikeState*)state;
+    transform.x = 0.0f;
+    transform.y = 0.0f;
+    transform.z = 0.0f;
+    transform.scale = 1.0f;
 
-    v.x = 0.0f;
-    v.y = 0.0f;
-    v.z = 0.0f;
-    v.scale = 1.0f;
+    transform.rotX = state->yaw;
+    transform.rotY = 0;
+    transform.rotZ = 0;
+    setMatrixFromObjectPos(state->yawMatrix, &transform);
 
-    v.rotX = s->yaw;
-    v.rotY = 0;
-    v.rotZ = 0;
-    setMatrixFromObjectPos(s->matrix6C, &v);
+    transform.rotX = -state->yaw;
+    transform.rotY = 0;
+    transform.rotZ = 0;
+    mtxRotateByVec3s(state->invYawMatrix, &transform);
 
-    v.rotX = -s->yaw;
-    v.rotY = 0;
-    v.rotZ = 0;
-    mtxRotateByVec3s(s->matrixAC, &v);
+    transform.rotX = state->velYaw;
+    transform.rotY = 0;
+    transform.rotZ = 0;
+    setMatrixFromObjectPos(state->headingMatrix, &transform);
 
-    v.rotX = s->yawCurrent;
-    v.rotY = 0;
-    v.rotZ = 0;
-    setMatrixFromObjectPos(s->matrixEC, &v);
-
-    v.rotX = -s->yawCurrent;
-    v.rotY = 0;
-    v.rotZ = 0;
-    mtxRotateByVec3s(s->matrix12C, &v);
+    transform.rotX = -state->velYaw;
+    transform.rotY = 0;
+    transform.rotZ = 0;
+    mtxRotateByVec3s(state->invHeadingMatrix, &transform);
 }
 
-void SnowBike_ResetDynamics(uintptr_t obj, register uintptr_t state)
-{
-    f32 fz, fa, fb, fc;
-    SnowBikeRouteFlags* flags;
-    SnowBikeState* s = (SnowBikeState*)state;
-    s->unk52C = 50.0f;
-    s->unk530 = 0.85f;
-    s->unk534 = 700.0f;
-    fz = 0.0f;
-    ((SnowBikeState*)state)->unk414 = fz;
-    s->unk584 = fz;
-    s->localVelXDamp = 0.97f;
-    s->localVelZDamp = 0.99f;
-    s->turnVelScale = 0.1f;
-    s->turnForceGain = 0.5f;
-    s->unk558 = 0.2f;
-    s->unk56C = 0.75f;
-    flags = &s->routeFlags;
-    flags->resetLatch = 0;
-    s->engineFxLevel = fz;
-    fa = s->baseVelLimitX;
-    s->velLimitX = fa;
-    s->localVelXLimit = fa;
-    fb = s->baseVelLimitY;
-    s->velLimitY = fb;
-    s->localVelYLimit = fb;
-    fc = s->baseVelLimitZ;
-    s->velLimitZ = fc;
-    s->localVelZLimit = fc;
-    flags->pathActive = 0;
-    flags->impulseLatch = 0;
-    s->linkedObject = NULL;
-    s->collisionFxTimer = fz;
-    s->collisionFxDamping = 1.0f;
+void SnowBike_ResetDynamics(GameObject* obj, SnowBikeState* state) {
+    f32 zero;
+    f32 limitX;
+    f32 limitY;
+    f32 limitZ;
+    SnowBikeFlags* flags;
+
+    state->turnAccel = 50.0f;
+    state->turnDamping = 0.85f;
+    state->turnVelLimit = 700.0f;
+    zero = 0.0f;
+    state->yawVel = zero;
+    state->pitchVel = zero;
+    state->localVelXDamp = 0.97f;
+    state->localVelZDamp = 0.99f;
+    state->turnVelScale = 0.1f;
+    state->turnForceGain = 0.5f;
+    state->yawFollowGain = 0.2f;
+    state->turnDampingAirborne = 0.75f;
+    flags = &state->flags;
+    flags->airborne = 0;
+    state->throttle = zero;
+    limitX = state->baseVelLimit.x;
+    state->velLimit.x = limitX;
+    state->localVelLimit.x = limitX;
+    limitY = state->baseVelLimit.y;
+    state->velLimit.y = limitY;
+    state->localVelLimit.y = limitY;
+    limitZ = state->baseVelLimit.z;
+    state->velLimit.z = limitZ;
+    state->localVelLimit.z = limitZ;
+    flags->accelerating = 0;
+    flags->braking = 0;
+    state->collidedObject = NULL;
+    state->impactTimer = zero;
+    state->impactVelScale = 1.0f;
 }
 
-void SnowBike_InitTuning(GameObject* obj, uintptr_t state)
-{
-    f32 fa, fz;
-    SnowBikeState* s = (SnowBikeState*)state;
-    s->liftAccel = -0.12f;
-    s->unk530 = 0.85f;
-    s->unk534 = 700.0f;
-    s->unk538 = -0.05f;
-    s->unk53C = 0.04f;
-    s->localVelXDamp = 0.97f;
-    s->localVelZDamp = 0.99f;
-    s->turnVelScale = 0.1f;
-    s->turnForceGain = 0.5f;
-    fa = 0.995f;
-    s->localVelXDampTarget = fa;
-    s->localVelZDampTarget = fa;
-    s->unk554 = 0.08f;
-    s->unk550 = 15.0f;
-    s->unk570 = 5.0f;
-    fz = 0.2f;
-    s->unk558 = fz;
-    s->unk578 = 0.01f;
-    s->unk574 = 300.0f;
-    s->unk56C = 0.75f;
-    s->collisionBounceScale = fz;
-}
-/* texture asset loaded into sSnowBikeTrailTexture (this DLL's only texture) */
-#define SNOWBIKE_TEXTURE_ID 0x186
-typedef struct SnowBikeRomListItem
-{
-    ObjPlacement base;
-    u8 pad18[0x29 - 0x18];
-    u8 yawByte;
-} SnowBikeRomListItem;
-typedef struct SnowBikePlacement
-{
-    ObjPlacement base;
-    u8 yawByte;
-    u8 startFlag;
-    s16 completionGameBit;
-    u8 param1c;
-    u8 param1d;
-    s16 gameBitId;
-    u8 pad20[0x24 - 0x20];
-} SnowBikePlacement;
+void SnowBike_InitTuning(GameObject* obj, SnowBikeState* state) {
+    f32 damp;
+    f32 gain;
 
-void SnowBike_init(GameObject* obj, SnowBikePlacement* params, int flag);
-
-typedef struct
-{
-    s16 rot[3];
-    f32 quad[4];
-} SBRotQuad;
-
-s32 SnowBike_getRouteRank(GameObject* obj)
-{
-    return (*gCheckpointInterface)->getRouteRank((CheckpointRankItem*)((u8*)obj->extra + 0x28));
+    state->gravity = -0.12f;
+    state->turnDamping = 0.85f;
+    state->turnVelLimit = 700.0f;
+    state->throttleTarget = -0.05f;
+    state->brakeDecel = 0.04f;
+    state->localVelXDamp = 0.97f;
+    state->localVelZDamp = 0.99f;
+    state->turnVelScale = 0.1f;
+    state->turnForceGain = 0.5f;
+    damp = 0.995f;
+    state->localVelXDampAirborne = damp;
+    state->localVelZDampAirborne = damp;
+    state->rollGain = 0.08f;
+    state->rollScale = 15.0f;
+    state->pitchDecel = 5.0f;
+    gain = 0.2f;
+    state->yawFollowGain = gain;
+    state->yawFollowGainAirborne = 0.01f;
+    state->turnVelLimitAirborne = 300.0f;
+    state->turnDampingAirborne = 0.75f;
+    state->collisionBounceScale = gain;
 }
 
-s32 SnowBike_isAtRankGate(GameObject* obj)
-{
-    int result = (*gCheckpointInterface)->getRouteRank((CheckpointRankItem*)((u8*)obj->extra + 0x28));
-    if (result == 3)
-    {
-        if (gSnowBikeLeaderRouteRank == -1)
-        {
+s32 SnowBike_getRouteRank(GameObject* obj) {
+    SnowBikeState* state = obj->extra;
+
+    return (*gCheckpointInterface)->getRouteRank(&state->rankItem);
+}
+
+s32 SnowBike_isAtRankGate(GameObject* obj) {
+    SnowBikeState* state = obj->extra;
+    int rank = (*gCheckpointInterface)->getRouteRank(&state->rankItem);
+
+    if (rank == 3) {
+        if (gSnowBikeLeaderRouteRank == -1) {
             return 1;
         }
     }
-    return (u32)__cntlzw(gSnowBikeLeaderRouteRank - 1 - result) >> 5;
+    return gSnowBikeLeaderRouteRank - 1 - rank == 0;
 }
 
-void SnowBike_func17(void)
-{
+void SnowBike_func17(void) {
 }
 
-void SnowBike_func16(void)
-{
+void SnowBike_func16(void) {
 }
 
-void SnowBike_resetToRomListPosition(GameObject* obj)
-{
+void SnowBike_resetToRomListPosition(GameObject* obj) {
     SnowBikeState* state = obj->extra;
-    int* table;
+    int* romListIds;
     SnowBikeRomListItem* found;
     f32 zero;
 
-    table = (int*)((u8*)gSnowBikeMountRomListTable + (int)(state->bikeType) * 12);
-    found = (SnowBikeRomListItem*)mapRomListFindItem(table[state->bikeVariant], 0, 0, 0, 0);
-    if (found != NULL)
-    {
-        if (state->bikeType != 0)
-        {
+    romListIds = gSnowBikeCheckpointRomListIds[state->bikeType];
+    found = (SnowBikeRomListItem*)mapRomListFindItem(romListIds[state->bikeVariant], 0, 0, 0, 0);
+    if (found != NULL) {
+        if (state->bikeType != 0) {
             obj->anim.localPosX = found->base.posX;
             obj->anim.localPosY = found->base.posY;
             obj->anim.localPosZ = found->base.posZ;
-            obj->anim.rotX = (s16)((found->yawByte) << 8);
+            obj->anim.rotX = found->yawByte << 8;
         }
         (*gCheckpointInterface)->findRouteForObject(obj, &state->routeState, 0);
-        state->posSnapshotX = obj->anim.localPosX;
-        state->posSnapshotY = obj->anim.localPosY;
-        state->posSnapshotZ = obj->anim.localPosZ;
-        state->savedRotX = obj->anim.rotX;
+        state->routeCursor.x = obj->anim.localPosX;
+        state->routeCursor.y = obj->anim.localPosY;
+        state->routeCursor.z = obj->anim.localPosZ;
+        state->routeCursor.rotX = obj->anim.rotX;
         zero = 0.0f;
-        state->localVelX = zero;
-        state->localVelY = zero;
-        state->localVelZ = zero;
-        (*gPathControlInterface)->attachObject((void*)obj, &state->pathState);
-        ((ObjHitsPriorityState*)obj->anim.hitReactState)->localPosX = obj->anim.localPosX;
-        ((ObjHitsPriorityState*)obj->anim.hitReactState)->localPosY = obj->anim.localPosY;
-        ((ObjHitsPriorityState*)obj->anim.hitReactState)->localPosZ = obj->anim.localPosZ;
-        ((ObjHitsPriorityState*)obj->anim.hitReactState)->worldPosX = obj->anim.worldPosX;
-        ((ObjHitsPriorityState*)obj->anim.hitReactState)->worldPosY = obj->anim.worldPosY;
-        ((ObjHitsPriorityState*)obj->anim.hitReactState)->worldPosZ = obj->anim.worldPosZ;
+        state->localVel.x = zero;
+        state->localVel.y = zero;
+        state->localVel.z = zero;
+        (*gObjCollisionInterface)->reset(obj, &state->pathState);
+        SnowBike_SyncHitReactPosition(obj);
         state->pathState.subtype = 1;
     }
 }
 
-s32 SnowBike_getRacePosition(GameObject* obj)
-{
-    return ((SnowBikeState*)obj->extra)->routeRank;
+s32 SnowBike_getRacePosition(GameObject* obj) {
+    return ((SnowBikeState*)obj->extra)->raceRank;
 }
 
-f32 SnowBike_func13(GameObject* obj, f32* out)
-{
+f32 SnowBike_func13(GameObject* obj, f32* out) {
     SnowBikeState* state = obj->extra;
     f32 speed;
+
     *out = 5.0f;
-    speed = sqrtf(state->localVelZ * state->localVelZ +
-                  (state->localVelX * state->localVelX +
-                   state->localVelY * state->localVelY));
+    speed = sqrtf(state->localVel.z * state->localVel.z +
+                  (state->localVel.x * state->localVel.x + state->localVel.y * state->localVel.y));
     speed *= 0.2f;
-    if (speed > 1.0f)
-    {
+    if (speed > 1.0f) {
         speed = 1.0f;
     }
     return speed;
 }
 
-void SnowBike_getPlayerAnim(GameObject* obj, f32* outFloat, s32* outBool)
-{
+void SnowBike_getPlayerAnim(GameObject* obj, f32* outFloat, s32* outBool) {
     SnowBikeState* state = obj->extra;
     f32 value;
-    *outFloat = state->unk414 / 400.0f;
+
+    *outFloat = state->yawVel / 400.0f;
     value = *outFloat;
-    *outFloat = (value < -1.0f) ? -1.0f : ((value > 1.0f) ? 1.0f : value);
-    *outBool = state->unk414 < 0.0f;
+    *outFloat = CLAMP_EXPR(value, -1.0f, 1.0f);
+    *outBool = state->yawVel < 0.0f;
 }
 
-void SnowBike_setMountState(GameObject* obj, int type)
-{
+void SnowBike_setMountState(GameObject* obj, int type) {
     SnowBikeState* state = obj->extra;
-    u32 bit;
-    state->riderMode = type;
-    if (type == 2)
-    {
+
+    state->mountState = type;
+    if (type == SNOWBIKE_MOUNT_STATE_RIDING) {
         mainSetBits(state->completionGameBit, 1);
-        SnowBike_ResetDynamics((uintptr_t)obj, (uintptr_t)state);
-        bit = state->routeFlags.uiPrompt;
-        if (bit != 0)
-        {
-            SnowBike_ResetAirMeter((SnowBikeState*)state);
+        SnowBike_ResetDynamics(obj, state);
+        if (state->flags.airMeterActive) {
+            SnowBike_ResetAirMeter(state);
         }
-        if (obj->anim.romDefNo == SNOWBIKE_IM_BIKE_OBJ)
-        {
+        if (obj->anim.romDefNo == SNOWBIKE_IM_BIKE_OBJ) {
             ((ObjHitsPriorityState*)obj->anim.hitReactState)->lateralResponseWeight = 0x14;
             ((ObjHitsPriorityState*)obj->anim.hitReactState)->axialResponseWeight = 0x14;
         }
     }
 }
 
-s32 SnowBike_getMountState(GameObject* obj)
-{
-    return ((SnowBikeState*)obj->extra)->riderMode;
+s32 SnowBike_getMountState(GameObject* obj) {
+    return ((SnowBikeState*)obj->extra)->mountState;
 }
 
-void SnowBike_getCameraPosition(GameObject* obj, f32* x, f32* y, f32* z)
-{
+void SnowBike_getCameraPosition(GameObject* obj, f32* x, f32* y, f32* z) {
     SnowBikeState* state = obj->extra;
-    state->mountPosX = obj->anim.localPosX;
-    state->mountPosY = obj->anim.localPosY;
-    state->mountPosZ = obj->anim.localPosZ;
-    *x = state->mountPosX;
-    *y = state->mountPosY;
-    *z = state->mountPosZ;
+
+    state->cameraPosX = obj->anim.localPosX;
+    state->cameraPosY = obj->anim.localPosY;
+    state->cameraPosZ = obj->anim.localPosZ;
+    *x = state->cameraPosX;
+    *y = state->cameraPosY;
+    *z = state->cameraPosZ;
 }
 
-int SnowBike_getDismountSide(void)
-{
+int SnowBike_getDismountSide(void) {
     return 0x2;
 }
 
-int SnowBike_canDismount(void)
-{
+int SnowBike_canDismount(void) {
     return 0x0;
 }
 
-void SnowBike_getRiderPosition(GameObject* obj, f32* x, f32* y, f32* z)
-{
+void SnowBike_getRiderPosition(GameObject* obj, f32* x, f32* y, f32* z) {
     SnowBikeState* state = obj->extra;
-    *x = state->modelMtxPosX;
-    *y = state->modelMtxPosY;
-    *z = state->modelMtxPosZ;
+
+    *x = state->attachPosX;
+    *y = state->attachPosY;
+    *z = state->attachPosZ;
 }
 
-u8 SnowBike_getMountSide(GameObject* obj)
-{
+u8 SnowBike_getMountSide(GameObject* obj) {
     return ((SnowBikeState*)obj->extra)->playerInRange;
 }
 
-u32 SnowBike_canMount(GameObject* obj)
-{
+u32 SnowBike_canMount(GameObject* obj) {
     SnowBikeState* state = obj->extra;
-    u32 bit = state->routeFlags.b02;
-    if (bit != 0)
-    {
+
+    if (state->flags.cpuDriven) {
         return 0;
     }
     return state->playerInRange;
 }
 
-int SnowBike_getExtraSize(void)
-{
+int SnowBike_getExtraSize(void) {
     return sizeof(SnowBikeState);
 }
 
-int SnowBike_getObjectTypeId(void)
-{
+int SnowBike_getObjectTypeId(void) {
     return 0x3;
 }
 
-void SnowBike_free(GameObject* obj)
-{
+void SnowBike_free(GameObject* obj) {
     int i;
-    u32 bit;
     SnowBikeState* state;
 
     state = obj->extra;
-    objFreeObjectType(obj, SNOWBIKE_OBJGROUP);
-    i = 0;
-    for (; i < 9; i++)
-    {
+    objFreeObjectType(obj, VEHICLE_OBJECT_GROUP);
+    for (i = 0; i < SNOWBIKE_TRAIL_COUNT; i++) {
         mm_free(state->trails[i].points);
     }
-    bit = state->routeFlags.uiPrompt;
-    if (bit != 0)
-    {
+    if (state->flags.airMeterActive) {
         (*gGameUIInterface)->airMeterShutdown();
     }
 }
 
-void SnowBike_render(GameObject* obj, u32 p2, u32 p3, u32 p4, u32 p5, char visible)
-{
+void SnowBike_render(GameObject* obj, u32 p2, u32 p3, u32 p4, u32 p5, char visible) {
     SnowBikeState* state;
 
     state = obj->extra;
-    SnowBike_DrawTrails(obj, (char*)state);
-    if (visible == -1)
-    {
-        objRenderModelAndHitVolumes(obj, p2, p3, p4, p5, (double)1.0f);
-        ObjPath_GetPointWorldPosition(obj, 0, &state->modelMtxPosX, &state->modelMtxPosY, &state->modelMtxPosZ, 0);
-    }
-    else
-    {
-        objRenderModelAndHitVolumes(obj, p2, p3, p4, p5, (double)1.0f);
-        ObjPath_GetPointWorldPosition(obj, 0, &state->modelMtxPosX, &state->modelMtxPosY, &state->modelMtxPosZ, 0);
+    SnowBike_DrawTrails(obj, state);
+    if (visible == -1) {
+        objRenderModelAndHitVolumes(obj, p2, p3, p4, p5, 1.0f);
+        ObjPath_GetPointWorldPosition(obj, 0, &state->attachPosX, &state->attachPosY, &state->attachPosZ, 0);
+    } else {
+        objRenderModelAndHitVolumes(obj, p2, p3, p4, p5, 1.0f);
+        ObjPath_GetPointWorldPosition(obj, 0, &state->attachPosX, &state->attachPosY, &state->attachPosZ, 0);
     }
 }
 
-void SnowBike_hitDetect(GameObject* obj)
-{
+void SnowBike_hitDetect(GameObject* obj) {
     SnowBikeState* state;
     GameObject* other;
     int vol;
@@ -2018,550 +1517,447 @@ void SnowBike_hitDetect(GameObject* obj)
     f32 dummy;
 
     state = obj->extra;
-    other = (GameObject*)*(u8**)obj->anim.hitReactState;
-    if (obj->pendingParentObj != NULL)
-    {
+    other = ((ObjHitsPriorityState*)obj->anim.hitReactState)->hitObject;
+    if (obj->pendingParentObj != NULL) {
         return;
     }
-    if (state->riderMode == 2)
-    {
-        SnowBike_UpdateSteering((short*)obj, (uintptr_t)state);
+    if (state->mountState == SNOWBIKE_MOUNT_STATE_RIDING) {
+        SnowBike_UpdateSteering(obj, state);
         state->savedRotY = obj->anim.rotY;
         state->savedRotZ = obj->anim.rotZ;
-        obj->anim.rotY = (f32)obj->anim.rotY + state->haloPitchDrift;
-        obj->anim.rotZ = (f32)obj->anim.rotZ + (state->unk410 + state->haloDriftB);
+        obj->anim.rotY += state->wobbleY;
+        obj->anim.rotZ += state->rollOffset + state->wobbleZ;
     }
-    if (state->pathState.surfaceCounter == 4 || state->pathState.localPointHitMask != 0)
-    {
-        obj->anim.velocityY =
-            oneOverTimeDelta * (obj->anim.localPosY - obj->anim.previousLocalPosY);
-        state->localVelY = obj->anim.velocityY;
+    if (state->pathState.surfaceCounter == 4 || state->pathState.localPointHitMask != 0) {
+        obj->anim.velocityY = oneOverTimeDelta * (obj->anim.localPosY - obj->anim.previousLocalPosY);
+        state->localVel.y = obj->anim.velocityY;
     }
     if (state->pathState.localPointHitMask != 0 ||
-        ((((ObjHitsPriorityState*)obj->anim.hitReactState)->flags & 8) != 0 &&
-         arrayIndexOf((int*)gSnowBikeHitObjectIdTable, 10, other->anim.romDefNo) == -1) ||
-        (state->linkedObject != NULL && state->collisionFxDamping <= 1.0f))
-    {
-    mag = PSVECMag((Vec*)&obj->anim.velocityX);
-    if (mag > 1.0f)
-    {
-        if (!state->routeFlags.b02)
-        {
-            doRumble(3.0f * mag);
-        }
-        state->engineFxLevel *= 0.25f;
-        if (obj->anim.romDefNo == SNOWBIKE_IM_BIKE_OBJ || obj->anim.romDefNo == SNOWBIKE_CR_BIKE_OBJ)
-        {
-            vol = (int)(25.0f * mag);
-            if (vol > 80)
-            {
-                vol = 80;
+        ((((ObjHitsPriorityState*)obj->anim.hitReactState)->flags & OBJHITS_PRIORITY_STATE_PAIR_RESPONSE_APPLIED) !=
+             0 &&
+         arrayIndexOf(gSnowBikeRiderObjectIds, 10, other->anim.romDefNo) == -1) ||
+        (state->collidedObject != NULL && state->impactVelScale <= 1.0f)) {
+        mag = PSVECMag(&obj->anim.velocity);
+        if (mag > 1.0f) {
+            if (!state->flags.cpuDriven) {
+                doRumble(3.0f * mag);
             }
-            else if (vol < 30)
-            {
-                vol = 30;
-            }
-            if (Sfx_IsPlayingFromObjectChannel(obj, 32) == 0)
-            {
-                Sfx_PlayFromObject(obj, SFXTRIG_tr_jbike_bombbeep);
-                Sfx_SetObjectSfxVolume(obj, SFXTRIG_tr_jbike_bombbeep, vol, 127.0f);
+            state->throttle *= 0.25f;
+            if (obj->anim.romDefNo == SNOWBIKE_IM_BIKE_OBJ || obj->anim.romDefNo == SNOWBIKE_CR_BIKE_OBJ) {
+                vol = 25.0f * mag;
+                if (vol > 80) {
+                    vol = 80;
+                } else if (vol < 30) {
+                    vol = 30;
+                }
+                if (Sfx_IsPlayingFromObjectChannel(obj, 32) == 0) {
+                    Sfx_PlayFromObject(obj, SFXTRIG_tr_jbike_bombbeep);
+                    Sfx_SetObjectSfxVolume(obj, SFXTRIG_tr_jbike_bombbeep, vol, 127.0f);
+                }
             }
         }
-    }
-    if (!state->routeFlags.b02 && mag > 3.0f)
-    {
-        CameraShake_Enable();
-        shakeScale = 0.5f;
-        CameraShake_SetOffset(mag * shakeScale);
-    }
-    if (state->linkedObject != NULL)
-    {
-        velScale = 0.75f;
-        OSReport(sSnowBikeVelDebugFmt, mag);
-        if (state->linkedObject->anim.romDefNo == SNOWBIKE_CR_CLAWBIKE_V0_OBJ || state->linkedObject->anim.romDefNo == SNOWBIKE_CR_CLAWBIKE_V1_OBJ ||
-            state->linkedObject->anim.romDefNo == SNOWBIKE_CR_CLAWBIKE_V2_OBJ)
-        {
-            velScale = 0.95f;
+        if (!state->flags.cpuDriven && mag > 3.0f) {
+            CameraShake_Enable();
+            shakeScale = 0.5f;
+            CameraShake_SetOffset(mag * shakeScale);
         }
-        obj->anim.velocityX =
-            velScale *
-            (oneOverTimeDelta * (obj->anim.localPosX - obj->anim.previousLocalPosX));
-        obj->anim.velocityZ =
-            velScale *
-            (oneOverTimeDelta * (obj->anim.localPosZ - obj->anim.previousLocalPosZ));
-    }
-    else
-    {
-        velScaleDefault = 0.95f;
-        obj->anim.velocityX =
-            velScaleDefault *
-            (oneOverTimeDelta * (obj->anim.localPosX - obj->anim.previousLocalPosX));
-        obj->anim.velocityZ =
-            velScaleDefault *
-            (oneOverTimeDelta * (obj->anim.localPosZ - obj->anim.previousLocalPosZ));
-    }
-    Matrix_TransformPoint(state->matrix12C, obj->anim.velocityX, 0.0f,
-                          obj->anim.velocityZ, &state->localVelX, &dummy, &state->localVelZ);
-    }
-{
-    f32 limit;
-    f32 value = state->localVelX;
-    f32 clamped;
-    limit = state->localVelXLimit;
-    if (value < -limit)
-    {
-        clamped = -limit;
-    }
-    else if (value > limit)
-    {
-        clamped = limit;
-    }
-    else
-    {
-        clamped = value;
-    }
-    state->localVelX = clamped;
-}
-    if (state->localVelX < 0.01f && state->localVelX > -0.01f)
-    {
-        state->localVelX = 0.0f;
-    }
-    value = state->localVelY;
-    limit = state->localVelYLimit;
-    if (value < -limit)
-    {
-        clamped = -limit;
-    }
-    else if (value > 1.0f)
-    {
-        clamped = 1.0f;
-    }
-    else
-    {
-        clamped = value;
-    }
-    state->localVelY = clamped;
-    if (state->localVelY < 0.01f && state->localVelY > -0.01f)
-    {
-        state->localVelY = 0.0f;
+        if (state->collidedObject != NULL) {
+            velScale = 0.75f;
+            OSReport(sSnowBikeVelDebugFmt, mag);
+            if (state->collidedObject->anim.romDefNo == SNOWBIKE_CR_CLAWBIKE_V0_OBJ ||
+                state->collidedObject->anim.romDefNo == SNOWBIKE_CR_CLAWBIKE_V1_OBJ ||
+                state->collidedObject->anim.romDefNo == SNOWBIKE_CR_CLAWBIKE_V2_OBJ) {
+                velScale = 0.95f;
+            }
+            obj->anim.velocityX = velScale * (oneOverTimeDelta * (obj->anim.localPosX - obj->anim.previousLocalPosX));
+            obj->anim.velocityZ = velScale * (oneOverTimeDelta * (obj->anim.localPosZ - obj->anim.previousLocalPosZ));
+        } else {
+            velScaleDefault = 0.95f;
+            obj->anim.velocityX =
+                velScaleDefault * (oneOverTimeDelta * (obj->anim.localPosX - obj->anim.previousLocalPosX));
+            obj->anim.velocityZ =
+                velScaleDefault * (oneOverTimeDelta * (obj->anim.localPosZ - obj->anim.previousLocalPosZ));
+        }
+        Matrix_TransformPoint(state->invHeadingMatrix, obj->anim.velocityX, 0.0f, obj->anim.velocityZ,
+                              &state->localVel.x, &dummy, &state->localVel.z);
     }
     {
         f32 limit;
-        f32 value = state->localVelZ;
+        f32 value = state->localVel.x;
         f32 clamped;
-        limit = state->localVelZLimit;
-        if (value < -limit)
-        {
+        limit = state->localVelLimit.x;
+        if (value < -limit) {
             clamped = -limit;
-        }
-        else if (value > limit)
-        {
+        } else if (value > limit) {
             clamped = limit;
-        }
-        else
-        {
+        } else {
             clamped = value;
         }
-        state->localVelZ = clamped;
+        state->localVel.x = clamped;
     }
-    if (state->localVelZ < 0.01f && state->localVelZ > -0.01f)
+    if (state->localVel.x < 0.01f && state->localVel.x > -0.01f) {
+        state->localVel.x = 0.0f;
+    }
+    value = state->localVel.y;
+    limit = state->localVelLimit.y;
+    if (value < -limit) {
+        clamped = -limit;
+    } else if (value > 1.0f) {
+        clamped = 1.0f;
+    } else {
+        clamped = value;
+    }
+    state->localVel.y = clamped;
+    if (state->localVel.y < 0.01f && state->localVel.y > -0.01f) {
+        state->localVel.y = 0.0f;
+    }
     {
-        state->localVelZ = 0.0f;
+        f32 limit;
+        f32 value = state->localVel.z;
+        f32 clamped;
+        limit = state->localVelLimit.z;
+        if (value < -limit) {
+            clamped = -limit;
+        } else if (value > limit) {
+            clamped = limit;
+        } else {
+            clamped = value;
+        }
+        state->localVel.z = clamped;
     }
-    state->refPosX = obj->anim.localPosX;
-    state->refPosY = obj->anim.localPosY;
-    state->refPosZ = obj->anim.localPosZ;
-    state->linkedObject = NULL;
+    if (state->localVel.z < 0.01f && state->localVel.z > -0.01f) {
+        state->localVel.z = 0.0f;
+    }
+    state->prevPosX = obj->anim.localPosX;
+    state->prevPosY = obj->anim.localPosY;
+    state->prevPosZ = obj->anim.localPosZ;
+    state->collidedObject = NULL;
 }
 
-
-void SnowBike_update(GameObject* obj)
-{
-    u8* state = obj->extra;
-    f32 mtx1[16];
-    f32 mtx2[16];
-    SBRotQuad rq1;
-    SBRotQuad rq2;
-    f32 vec1[3];
-    f32 vec2[3];
+void SnowBike_update(GameObject* obj) {
+    SnowBikeState* state = obj->extra;
+    f32 cpuMatrix[16];
+    f32 playerMatrix[16];
+    MatrixTransform cpuTransform;
+    MatrixTransform playerTransform;
+    Vec cpuForce;
+    Vec playerForce;
     f32 dummy1;
     f32 dummy2;
-    s8 mode;
-    f32 fz;
+    s8 mountState;
+    f32 zero;
     f32 damp;
     f32 value;
     f32 clamped;
-    SnowBikeState* s = (SnowBikeState*)state;
 
-    if (obj->anim.mapEventSlot == -1)
-    {
-        if (mainGetBit(GAMEBIT_DIM_CrossedBlizzard) != 0)
-        {
-            s->playerInRange = 0;
+    if (obj->anim.mapEventSlot == -1) {
+        if (mainGetBit(GAMEBIT_DIM_CrossedBlizzard) != 0) {
+            state->playerInRange = 0;
         }
-        if (mainGetBit(GAMEBIT_SnowBikeRelated01FB) != 0)
-        {
+        if (mainGetBit(GAMEBIT_SnowBikeRelated01FB) != 0) {
             Obj_SetModelSlotIndex(obj, 0x13);
         }
     }
     obj->anim.resetHitboxFlags |= INTERACT_FLAG_DISABLED;
-    obj->anim.rotY = s->savedRotY;
-    obj->anim.rotZ = s->savedRotZ;
-    if (s->routeFlags.b04 || mainGetBit(s->gameBitId) != 0)
-    {
-        s->routeFlags.b04 = 1;
+    obj->anim.rotY = state->savedRotY;
+    obj->anim.rotZ = state->savedRotZ;
+    if (state->flags.finished || mainGetBit(state->finishedGameBit) != 0) {
+        state->flags.finished = 1;
         return;
     }
-    mode = s->riderMode;
-    switch (mode)
-    {
+    mountState = state->mountState;
+    switch (mountState) {
     case 0:
-    {
-        {
-            obj->anim.resetHitboxFlags &= ~INTERACT_FLAG_DISABLED;
-            if ((obj->anim.resetHitboxFlags & INTERACT_FLAG_IN_RANGE) != 0)
-            {
-                s->playerInRange = 1;
-            }
-            else
-            {
-                s->playerInRange = 0;
-            }
-            Sfx_StopObjectChannel(obj, 0x57);
+        obj->anim.resetHitboxFlags &= ~INTERACT_FLAG_DISABLED;
+        if ((obj->anim.resetHitboxFlags & INTERACT_FLAG_IN_RANGE) != 0) {
+            state->playerInRange = 1;
+        } else {
+            state->playerInRange = 0;
         }
-    }
-    break;
-    case 2:
-    {
-        SnowBike_UpdateRouteFollowing(obj, (SnowBikeState*)state);
-        if (s->routeFlags.b02)
-        {
-            if (SnowBike_UpdateAttachedPosition(obj, (SnowBikeState*)state) != 0)
-            {
-                SnowBike_UpdateExhaustFx(obj, (uintptr_t)state);
-                SnowBike_buildOrientationMatrices(obj, (uintptr_t)state);
-                if (s->collisionFxTimer)
-                {
-                    PSVECScale((Vec*)&s->velLimitX, (Vec*)&s->localVelXLimit, s->collisionFxDamping);
-                    PSVECScale((Vec*)&s->localVelX, (Vec*)&s->localVelX, s->collisionFxDamping);
-                    s->collisionFxTimer -= timeDelta;
-                    if (s->collisionFxTimer <= 0.0f)
-                    {
-                        if (Rcp_GetMotionBlurEnabled() != 0)
-                        {
+        Sfx_StopObjectChannel(obj, 0x57);
+        break;
+    case SNOWBIKE_MOUNT_STATE_RIDING:
+        SnowBike_UpdateRouteFollowing(obj, state);
+        if (state->flags.cpuDriven) {
+            if (SnowBike_UpdateAttachedPosition(obj, state) != 0) {
+                SnowBike_UpdateExhaustFx(obj, state);
+                SnowBike_buildOrientationMatrices(obj, state);
+                if (state->impactTimer) {
+                    PSVECScale(&state->velLimit, &state->localVelLimit, state->impactVelScale);
+                    PSVECScale(&state->localVel, &state->localVel, state->impactVelScale);
+                    state->impactTimer -= timeDelta;
+                    if (state->impactTimer <= 0.0f) {
+                        if (Rcp_GetMotionBlurEnabled() != 0) {
                             setMotionBlur(0, 0.0f);
                         }
-                        s->collisionFxTimer = 0.0f;
+                        state->impactTimer = 0.0f;
                     }
+                } else {
+                    state->localVelLimit.x = state->velLimit.x;
+                    state->localVelLimit.y = state->velLimit.y;
+                    state->localVelLimit.z = state->velLimit.z;
                 }
-                else
-                {
-                    s->localVelXLimit = s->velLimitX;
-                    s->localVelYLimit = s->velLimitY;
-                    s->localVelZLimit = s->velLimitZ;
-                }
-                fz = 0.0f;
-                rq1.quad[1] = fz;
-                rq1.quad[2] = fz;
-                rq1.quad[3] = fz;
-                rq1.quad[0] = 1.0f;
-                rq1.rot[0] = -s->yaw;
-                rq1.rot[1] = -obj->anim.rotY;
-                rq1.rot[2] = -obj->anim.rotZ;
-                mtxRotateByVec3s(mtx1, rq1.rot);
-                Matrix_TransformPoint(mtx1, 0.0f,
-                                      s->liftAccel * s->turnForceGain,
-                                      0.0f, &vec1[0], &dummy1, &vec1[2]);
-                vec1[0] = vec1[0] * s->turnVelScale;
-                vec1[1] = 0.0f;
-                PSVECScale((Vec*)vec1, (Vec*)vec1, timeDelta);
-                PSVECAdd((Vec*)&s->localVelX, (Vec*)vec1, (Vec*)&s->localVelX);
-                s->localVelY =
-                    s->liftAccel * timeDelta + s->localVelY;
-                damp = powfBitEstimate(s->localVelXDamp, timeDelta);
-                s->localVelX *= damp;
-                damp = powfBitEstimate(s->localVelZDamp, timeDelta);
-                s->localVelZ *= damp;
-                SnowBike_UpdateLiftSway((uintptr_t)obj, (uintptr_t)state);
-                Matrix_TransformPoint(s->matrixEC, s->localVelX,
-                                      s->localVelY, s->localVelZ,
-                                      &obj->anim.velocityX, &obj->anim.velocityY,
-                                      &obj->anim.velocityZ);
+                zero = 0.0f;
+                cpuTransform.x = zero;
+                cpuTransform.y = zero;
+                cpuTransform.z = zero;
+                cpuTransform.scale = 1.0f;
+                cpuTransform.rotX = -state->yaw;
+                cpuTransform.rotY = -obj->anim.rotY;
+                cpuTransform.rotZ = -obj->anim.rotZ;
+                mtxRotateByVec3s(cpuMatrix, &cpuTransform);
+                Matrix_TransformPoint(cpuMatrix, 0.0f, state->gravity * state->turnForceGain, 0.0f, &cpuForce.x,
+                                      &dummy1, &cpuForce.z);
+                cpuForce.x *= state->turnVelScale;
+                cpuForce.y = 0.0f;
+                PSVECScale(&cpuForce, &cpuForce, timeDelta);
+                PSVECAdd(&state->localVel, &cpuForce, &state->localVel);
+                state->localVel.y = state->gravity * timeDelta + state->localVel.y;
+                damp = powfBitEstimate(state->localVelXDamp, timeDelta);
+                state->localVel.x *= damp;
+                damp = powfBitEstimate(state->localVelZDamp, timeDelta);
+                state->localVel.z *= damp;
+                SnowBike_UpdateLiftSway(obj, state);
+                Matrix_TransformPoint(state->headingMatrix, state->localVel.x, state->localVel.y, state->localVel.z,
+                                      &obj->anim.velocityX, &obj->anim.velocityY, &obj->anim.velocityZ);
                 objApplyVelocity(obj);
             }
-        }
-        else
-        {
+        } else {
             setAButtonIcon(0x10);
             setBButtonIcon(0x11);
-            s->stickX = padGetStickX(0);
-            s->stickY = (f32)padGetStickY(0);
-            s->buttonsHeld = getButtonsHeld(0);
-            s->buttonsJustPressed = getButtonsJustPressed(0);
-            s->buttonsJustPressedIfNotBusy = getButtonsJustPressedIfNotBusy(0);
-            s->steerAngleDeg = SnowBike_GetStickAngleDeg(s->stickX, (f32) - (int)s->stickY);
-            s->stickX = s->stickX / 56.0f;
-            value = s->stickX;
-            if (value < -1.0f)
-            {
+            state->stickX = padGetStickX(0);
+            state->stickY = (f32)padGetStickY(0);
+            state->buttonsHeld = getButtonsHeld(0);
+            state->buttonsJustPressed = getButtonsJustPressed(0);
+            state->buttonsJustPressedIfNotBusy = getButtonsJustPressedIfNotBusy(0);
+            state->steerAngleDeg = SnowBike_GetStickAngleDeg(state->stickX, -state->stickY);
+            state->stickX /= 56.0f;
+            value = state->stickX;
+            if (value < -1.0f) {
                 clamped = -1.0f;
-            }
-            else if (value > 1.0f)
-            {
+            } else if (value > 1.0f) {
                 clamped = 1.0f;
-            }
-            else
-            {
+            } else {
                 clamped = value;
             }
-            s->stickX = clamped;
-            SnowBike_UpdateExhaustFx(obj, (uintptr_t)state);
-            SnowBike_buildOrientationMatrices(obj, (uintptr_t)state);
-            if (s->collisionFxTimer)
-            {
-                PSVECScale((Vec*)&s->velLimitX, (Vec*)&s->localVelXLimit, s->collisionFxDamping);
-                PSVECScale((Vec*)&s->localVelX, (Vec*)&s->localVelX, s->collisionFxDamping);
-                s->collisionFxTimer -= timeDelta;
-                if (s->collisionFxTimer <= 0.0f)
-                {
-                    if (Rcp_GetMotionBlurEnabled() != 0)
-                    {
+            state->stickX = clamped;
+            SnowBike_UpdateExhaustFx(obj, state);
+            SnowBike_buildOrientationMatrices(obj, state);
+            if (state->impactTimer) {
+                PSVECScale(&state->velLimit, &state->localVelLimit, state->impactVelScale);
+                PSVECScale(&state->localVel, &state->localVel, state->impactVelScale);
+                state->impactTimer -= timeDelta;
+                if (state->impactTimer <= 0.0f) {
+                    if (Rcp_GetMotionBlurEnabled() != 0) {
                         setMotionBlur(0, 0.0f);
                     }
-                    s->collisionFxTimer = 0.0f;
+                    state->impactTimer = 0.0f;
                 }
+            } else {
+                state->localVelLimit.x = state->velLimit.x;
+                state->localVelLimit.y = state->velLimit.y;
+                state->localVelLimit.z = state->velLimit.z;
             }
-            else
-            {
-                s->localVelXLimit = s->velLimitX;
-                s->localVelYLimit = s->velLimitY;
-                s->localVelZLimit = s->velLimitZ;
-            }
-            fz = 0.0f;
-            rq2.quad[1] = fz;
-            rq2.quad[2] = fz;
-            rq2.quad[3] = fz;
-            rq2.quad[0] = 1.0f;
-            rq2.rot[0] = -s->yaw;
-            rq2.rot[1] = -obj->anim.rotY;
-            rq2.rot[2] = -obj->anim.rotZ;
-            mtxRotateByVec3s(mtx2, rq2.rot);
-            Matrix_TransformPoint(mtx2, 0.0f,
-                                  s->liftAccel * s->turnForceGain,
-                                  0.0f, &vec2[0], &dummy2, &vec2[2]);
-            vec2[0] = vec2[0] * s->turnVelScale;
-            vec2[1] = 0.0f;
-            PSVECScale((Vec*)vec2, (Vec*)vec2, timeDelta);
-            PSVECAdd((Vec*)&s->localVelX, (Vec*)vec2, (Vec*)&s->localVelX);
-            s->localVelY =
-                s->liftAccel * timeDelta + s->localVelY;
-            damp = powfBitEstimate(s->localVelXDamp, timeDelta);
-            s->localVelX *= damp;
-            damp = powfBitEstimate(s->localVelZDamp, timeDelta);
-            s->localVelZ *= damp;
-            SnowBike_UpdateLiftSway((uintptr_t)obj, (uintptr_t)state);
-            Matrix_TransformPoint(s->matrixEC, s->localVelX,
-                                  s->localVelY, s->localVelZ,
-                                  &obj->anim.velocityX, &obj->anim.velocityY,
-                                  &obj->anim.velocityZ);
+            zero = 0.0f;
+            playerTransform.x = zero;
+            playerTransform.y = zero;
+            playerTransform.z = zero;
+            playerTransform.scale = 1.0f;
+            playerTransform.rotX = -state->yaw;
+            playerTransform.rotY = -obj->anim.rotY;
+            playerTransform.rotZ = -obj->anim.rotZ;
+            mtxRotateByVec3s(playerMatrix, &playerTransform);
+            Matrix_TransformPoint(playerMatrix, 0.0f, state->gravity * state->turnForceGain, 0.0f, &playerForce.x,
+                                  &dummy2, &playerForce.z);
+            playerForce.x *= state->turnVelScale;
+            playerForce.y = 0.0f;
+            PSVECScale(&playerForce, &playerForce, timeDelta);
+            PSVECAdd(&state->localVel, &playerForce, &state->localVel);
+            state->localVel.y = state->gravity * timeDelta + state->localVel.y;
+            damp = powfBitEstimate(state->localVelXDamp, timeDelta);
+            state->localVel.x *= damp;
+            damp = powfBitEstimate(state->localVelZDamp, timeDelta);
+            state->localVel.z *= damp;
+            SnowBike_UpdateLiftSway(obj, state);
+            Matrix_TransformPoint(state->headingMatrix, state->localVel.x, state->localVel.y, state->localVel.z,
+                                  &obj->anim.velocityX, &obj->anim.velocityY, &obj->anim.velocityZ);
             objApplyVelocity(obj);
         }
         SnowBike_UpdateAirMeter(obj, state);
-        SnowBike_UpdateEngineFx(obj, state, s->localVelZ,
-                                   (int)(850.0f * -s->engineFxLevel), (u8*)&s->stickY + 1, 7);
-        SnowBike_UpdateCollisionResponse(obj, (uintptr_t)state);
-        obj->anim.rotX = s->yaw;
-    }
-    break;
+        SnowBike_UpdateEngineFx(obj, state, state->localVel.z, (int)(850.0f * -state->throttle), &state->unk461,
+                                SNOWBIKE_SOUNDFLAG_ENGINE | SNOWBIKE_SOUNDFLAG_HISS | SNOWBIKE_SOUNDFLAG_JETS);
+        SnowBike_UpdateCollisionResponse(obj, state);
+        obj->anim.rotX = state->yaw;
+        break;
     }
 }
 
-
-void SnowBike_init(GameObject* obj, SnowBikePlacement* params, int flag)
-{
-    f32 fv;
-    f32 fz;
-    s16 rot;
+void SnowBike_init(GameObject* obj, SnowBikePlacement* params, int flag) {
+    f32 limit;
+    f32 zero;
+    s16 yaw;
     int i;
-    u8* alloc;
-    GXColor pathParam;
-    char* base[1];
-    u8* state;
-    SnowBikeState* s;
+    SnowBikePlacement* placement;
+    SnowBikeSegmentTypes segmentTypes;
+    SnowBikePathSetup* pathSetup[1];
+    ObjCollisionState* pathState;
+    SnowBikeState* state;
 
-    base[0] = (char*)gSnowBikePathSetupPoints;
-    pathParam = lbl_803E5AE0;
+    pathSetup[0] = &gSnowBikePathSetup;
+    segmentTypes = sSnowBikeSegmentTypes;
     state = obj->extra;
-    s = (SnowBikeState*)state;
 
-    if (obj->anim.mapEventSlot == 0x13)
-    {
-        alloc = mmAlloc(36, 5, 0);
-        memcpy(alloc, params, 36);
-        obj->anim.placementData = (s16*)alloc;
+    if (obj->anim.mapEventSlot == 0x13) {
+        placement = mmAlloc(sizeof(SnowBikePlacement), 5, 0);
+        memcpy(placement, params, sizeof(SnowBikePlacement));
+        obj->anim.placementData = (s16*)placement;
         obj->anim.flags |= OBJANIM_FLAG_OWNS_PLACEMENT_DATA;
         Obj_ClearModelSlotIndex(obj);
     }
-    rot = params->yawByte << 8;
-    s->yawCurrent = rot;
-    s->yaw = rot;
-    obj->anim.rotX = rot;
-    SnowBike_InitTuning(obj, (uintptr_t)state);
-    if (flag == 0)
-    {
-        if (s->routeFlags.uiPrompt)
-        {
-            SnowBike_ResetAirMeter(s);
+    yaw = params->yawByte << 8;
+    state->velYaw = yaw;
+    state->yaw = yaw;
+    obj->anim.rotX = yaw;
+    SnowBike_InitTuning(obj, state);
+    if (flag == 0) {
+        if (state->flags.airMeterActive) {
+            SnowBike_ResetAirMeter(state);
         }
     }
-    if (params->startFlag != 0)
-    {
-        s->routeFlags.b02 = 1;
+    if (params->cpuDriven != 0) {
+        state->flags.cpuDriven = 1;
     }
-    s->routeState.startCheckpointId = -1;
-    s->routeState.matchedCheckpointId = -1;
-    s->routeState.currentCheckpointId = -1;
-    s->routeFilter = params->param1c;
-    s->routeMode = params->param1d;
-    s->posSnapshotX = obj->anim.localPosX;
-    s->posSnapshotY = obj->anim.localPosY;
-    s->posSnapshotZ = obj->anim.localPosZ;
+    state->routeState.startCheckpointId = -1;
+    state->routeState.matchedCheckpointId = -1;
+    state->routeState.currentCheckpointId = -1;
+    state->routeFilter = params->routeFilter;
+    state->routeMode = params->routeMode;
+    state->routeCursor.x = obj->anim.localPosX;
+    state->routeCursor.y = obj->anim.localPosY;
+    state->routeCursor.z = obj->anim.localPosZ;
     obj->animEventCallback = SnowBike_SeqFn;
-    objAddObjectType(obj, SNOWBIKE_OBJGROUP);
-    if (flag == 0)
-    {
-        i = 0;
-        for (; i < 9; i++)
-        {
-            s->trails[i].points = mmAlloc(1600, 26, 0);
+    objAddObjectType(obj, VEHICLE_OBJECT_GROUP);
+    if (flag == 0) {
+        for (i = 0; i < SNOWBIKE_TRAIL_COUNT; i++) {
+            state->trails[i].points = mmAlloc(SNOWBIKE_TRAIL_POINT_CAPACITY * sizeof(SnowBikeTrailPoint), 26, 0);
         }
     }
-    s->homePosX = obj->anim.worldPosX;
-    s->homePosY = obj->anim.worldPosY;
-    s->homePosZ = obj->anim.worldPosZ;
-    s->pathProgress = 0.0f;
-    s->completionGameBit = ObjAnim_ReadPlacementS16(&obj->anim, &(params->completionGameBit));
-    s->gameBitId = ObjAnim_ReadPlacementS16(&obj->anim, &(params->gameBitId));
-    if (mainGetBit(s->gameBitId) != 0)
-    {
-        s->routeFlags.b04 = 1;
+    state->lastTrailPosX = obj->anim.worldPosX;
+    state->lastTrailPosY = obj->anim.worldPosY;
+    state->lastTrailPosZ = obj->anim.worldPosZ;
+    state->wrongWayTimer = 0.0f;
+    state->completionGameBit = ObjAnim_ReadPlacementS16(&obj->anim, &params->completionGameBit);
+    state->finishedGameBit = ObjAnim_ReadPlacementS16(&obj->anim, &params->finishedGameBit);
+    if (mainGetBit(state->finishedGameBit) != 0) {
+        state->flags.finished = 1;
     }
-    s->unk438 = 30.0f;
-    fz = 0.0f;
-    s->unk3F4 = fz;
-    s->unk3F8 = fz;
-    s->unk018 = 400.0f;
-    s->unk01C = fz;
-    s->unk020 = 3.0f;
-    s->unk024 = 6.0f;
-    s->collisionHitType = -1;
-    fv = 4.0f;
-    s->velLimitX = fv;
-    s->velLimitY = fv;
-    s->modelId = 0x436;
-    switch (obj->anim.romDefNo)
-    {
+    state->unk438 = 30.0f;
+    zero = 0.0f;
+    state->rumbleVolume = zero;
+    state->jetsVolume = zero;
+    state->cpuSpeedFarDist = 400.0f;
+    state->cpuSpeedNearDist = zero;
+    state->cpuSpeedFar = 3.0f;
+    state->cpuSpeedNear = 6.0f;
+    state->collisionHitType = -1;
+    limit = 4.0f;
+    state->velLimit.x = limit;
+    state->velLimit.y = limit;
+    state->engineSfxId = 0x436;
+    switch (obj->anim.romDefNo) {
     case SNOWBIKE_IM_BIKE_OBJ:
     default:
-        s->bikeType = 1;
-        s->velLimitZ = 6.0f;
-        s->modelId = 282;
+        state->bikeType = 1;
+        state->velLimit.z = 6.0f;
+        state->engineSfxId = 282;
         break;
     case SNOWBIKE_IM_CLAWBIKE_V0_OBJ:
-        s->bikeType = 1;
-        s->bikeVariant = 0;
-        s->unk01C = 200.0f;
-        s->unk018 = 600.0f;
-        s->collisionHitType = 1;
-        s->velLimitZ = 8.0f;
+        state->bikeType = 1;
+        state->bikeVariant = 0;
+        state->cpuSpeedNearDist = 200.0f;
+        state->cpuSpeedFarDist = 600.0f;
+        state->collisionHitType = 1;
+        state->velLimit.z = 8.0f;
         break;
     case SNOWBIKE_IM_CLAWBIKE_V1_OBJ:
-        s->bikeType = 1;
-        s->unk058 = 1;
-        s->bikeVariant = 1;
-        s->collisionHitType = 2;
-        s->velLimitZ = 8.0f;
+        state->bikeType = 1;
+        state->routeBranchFlag = 1;
+        state->bikeVariant = 1;
+        state->collisionHitType = 2;
+        state->velLimit.z = 8.0f;
         break;
     case SNOWBIKE_CR_BIKE_OBJ:
-        s->bikeType = 0;
-        s->velLimitZ = gSnowBikeCrBikeVelLimitZ;
-        s->modelId = 282;
+        state->bikeType = 0;
+        state->velLimit.z = gSnowBikeCrBikeVelLimitZ;
+        state->engineSfxId = 282;
         break;
     case SNOWBIKE_CR_CLAWBIKE_V0_OBJ:
-        s->bikeType = 0;
-        s->bikeVariant = 0;
-        s->unk01C = 200.0f;
-        s->unk018 = 600.0f;
-        s->velLimitZ = 1.2f * gSnowBikeClawBikeVelLimitZ;
+        state->bikeType = 0;
+        state->bikeVariant = 0;
+        state->cpuSpeedNearDist = 200.0f;
+        state->cpuSpeedFarDist = 600.0f;
+        state->velLimit.z = 1.2f * gSnowBikeClawBikeVelLimitZ;
         break;
     case SNOWBIKE_CR_CLAWBIKE_V1_OBJ:
-        s->bikeType = 0;
-        s->bikeVariant = 1;
-        s->unk01C = 100.0f;
-        s->unk018 = 500.0f;
-        s->velLimitZ = 1.1f * gSnowBikeClawBikeVelLimitZ;
+        state->bikeType = 0;
+        state->bikeVariant = 1;
+        state->cpuSpeedNearDist = 100.0f;
+        state->cpuSpeedFarDist = 500.0f;
+        state->velLimit.z = 1.1f * gSnowBikeClawBikeVelLimitZ;
         break;
     case SNOWBIKE_CR_CLAWBIKE_V2_OBJ:
-        s->bikeType = 0;
-        s->bikeVariant = 2;
-        s->unk01C = 100.0f;
-        s->unk018 = 500.0f;
-        s->velLimitZ = gSnowBikeClawBikeVelLimitZ;
+        state->bikeType = 0;
+        state->bikeVariant = 2;
+        state->cpuSpeedNearDist = 100.0f;
+        state->cpuSpeedFarDist = 500.0f;
+        state->velLimit.z = gSnowBikeClawBikeVelLimitZ;
         break;
     }
-    fv = s->velLimitX;
-    s->localVelXLimit = fv;
-    s->baseVelLimitX = fv;
-    fv = s->velLimitY;
-    s->localVelYLimit = fv;
-    s->baseVelLimitY = fv;
-    fv = s->velLimitZ;
-    s->localVelZLimit = fv;
-    s->baseVelLimitZ = fv;
-    s->gameBitPtr = &gSnowBikeHitObjectIdTable[SNOWBIKE_ROUTE_GAMEBIT_FIRST + s->bikeType * 3];
-    if (s->bikeType == 0)
-    {
-        if (!s->routeFlags.b02)
-        {
-            s->routeFlags.uiPrompt = 1;
-            s->airMeterRefillTimer = 0.0f;
+    limit = state->velLimit.x;
+    state->localVelLimit.x = limit;
+    state->baseVelLimit.x = limit;
+    limit = state->velLimit.y;
+    state->localVelLimit.y = limit;
+    state->baseVelLimit.y = limit;
+    limit = state->velLimit.z;
+    state->localVelLimit.z = limit;
+    state->baseVelLimit.z = limit;
+    state->raceGameBits = gSnowBikeRaceGameBits[state->bikeType];
+    if (state->bikeType == 0) {
+        if (!state->flags.cpuDriven) {
+            state->flags.airMeterActive = 1;
+            state->airMeterRefillTimer = 0.0f;
         }
-        s->unk538 = -0.1f;
+        state->throttleTarget = -0.1f;
+    } else {
+        state->throttleTarget = -0.05f;
     }
-    else
-    {
-        s->unk538 = -0.05f;
+    pathState = &state->pathState;
+    pathState->subtype = 1;
+    (*gObjCollisionInterface)->init(pathState, 0, 0x48607, 1);
+    (*gObjCollisionInterface)
+        ->setSegments(pathState, 4, &pathSetup[0]->terrainPoints[0].x, pathSetup[0]->terrainRadii, segmentTypes.types);
+    if (state->flags.cpuDriven && state->collisionHitType != -1) {
+        ObjCollision_SetLocalPointsEx(pathState, 1, &pathSetup[0]->collisionPoint.x, &gSnowBikeCollisionRadius, 8,
+                                      state->collisionHitType);
+    } else {
+        (*gObjCollisionInterface)
+            ->setLocalPoints(pathState, 1, &pathSetup[0]->collisionPoint.x, &gSnowBikeCollisionRadius, 8);
     }
-    s->pathState.subtype = 1;
-    (*gPathControlInterface)->init(&s->pathState, 0, 0x48607, 1);
-    (*gPathControlInterface)->setup(&s->pathState, 4, base[0], base[0] + 0x30, &pathParam);
-    if (s->routeFlags.b02 && s->collisionHitType != -1)
-    {
-        curves_setLocalPointCollisionEx(&s->pathState, 1, (f32*)(base[0] + 0x40), &gSnowBikeCollisionRadius, 8,
-                                        s->collisionHitType);
-    }
-    else
-    {
-        (*gPathControlInterface)->setLocalPointCollision(&s->pathState, 1, base[0] + 0x40, &gSnowBikeCollisionRadius, 8);
-    }
-    s->pathState.activeTimer = 10.0f + gSnowBikeCollisionRadius;
-    (*gPathControlInterface)->attachObject((void*)obj, &s->pathState);
+    pathState->activeTimer = 10.0f + gSnowBikeCollisionRadius;
+    (*gObjCollisionInterface)->reset(obj, pathState);
 }
 
-void SnowBike_release(void)
-{
-    if (sSnowBikeTrailTexture != 0)
-    {
-        textureFree((Texture*)((u8*)sSnowBikeTrailTexture));
-        sSnowBikeTrailTexture = 0;
+void SnowBike_release(void) {
+    if (sSnowBikeTrailTexture != NULL) {
+        textureFree(sSnowBikeTrailTexture);
+        sSnowBikeTrailTexture = NULL;
     }
 }
 
-void SnowBike_initialise(void)
-{
-    if (sSnowBikeTrailTexture == 0)
-    {
-        sSnowBikeTrailTexture = textureLoadAsset(SNOWBIKE_TEXTURE_ID);
+void SnowBike_initialise(void) {
+    if (sSnowBikeTrailTexture == NULL) {
+        sSnowBikeTrailTexture = textureLoadAsset(SNOWBIKE_TRAIL_TEXTURE);
     }
 }
 

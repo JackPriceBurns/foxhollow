@@ -1,6 +1,17 @@
+/*
+ * DR_CloudPer (DLL 640) - a cloud-perimeter trigger plane.
+ *
+ * init derives a vertical clip plane (normal + distance) from the
+ * placement yaw byte and the object's position, joins the trigger and
+ * surface object groups, and enables this cloud's map anim event if it
+ * is the currently selected active cloud. DR_CloudPer_activate arms the cloud (when
+ * its placement game bit is set) by recording it as the active cloud and
+ * running the enable sequence; selectActiveCloud switches the active
+ * cloud and runs the select sequence.
+ */
 #include "main/dll/DR/dll_0280_drcloudper.h"
 
-#include "dolphin/math.h"
+#include "MSL_C/PPCEABI/bare/H/math_api.h"
 #include "game/objects/object.h"
 #include "game/objects/object_setup.h"
 #include "main/gamebits.h"
@@ -54,7 +65,7 @@ static int drCloudPer_activate(GameObject* obj) {
     if (mainGetBit(ObjAnim_ReadPlacementS16(&obj->anim, &placement->activationGameBit)) == 0) {
         return 0;
     }
-    mainSetBits(GAMEBIT_DR_ActiveCloud, placement->cloudIndex);
+    mainSetBits(GAMEBIT_DR_CloudRunnerCurveSlot, placement->cloudIndex);
     drCloudPer_enableMapAnimation(obj);
     (*gObjectTriggerInterface)->runSequence(DR_CLOUD_PER_SEQUENCE_ACTIVATE, obj, -1);
     return 1;
@@ -63,7 +74,7 @@ static int drCloudPer_activate(GameObject* obj) {
 static int drCloudPer_selectActiveCloud(GameObject* obj) {
     const DrCloudPerPlacement* placement = (const DrCloudPerPlacement*)obj->anim.placementData;
 
-    mainSetBits(GAMEBIT_DR_ActiveCloud, placement->cloudIndex);
+    mainSetBits(GAMEBIT_DR_CloudRunnerCurveSlot, placement->cloudIndex);
     (*gObjectTriggerInterface)->runSequence(DR_CLOUD_PER_SEQUENCE_SELECT, obj, -1);
     return 0;
 }
@@ -104,7 +115,7 @@ static void drCloudPer_init(GameObject* obj, const DrCloudPerPlacement* placemen
         -(state->normal.z * obj->anim.localPosZ +
           (state->normal.x * obj->anim.localPosX + state->normal.y * obj->anim.localPosY));
     obj->objectFlags |= OBJECT_OBJFLAG_HITDETECT_DISABLED | OBJECT_OBJFLAG_HIDDEN | OBJECT_OBJFLAG_UPDATE_DISABLED;
-    if (placement->cloudIndex == mainGetBit(GAMEBIT_DR_ActiveCloud)) {
+    if (placement->cloudIndex == mainGetBit(GAMEBIT_DR_CloudRunnerCurveSlot)) {
         drCloudPer_enableMapAnimation(obj);
     }
 }

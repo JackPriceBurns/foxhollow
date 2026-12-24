@@ -1,3 +1,5 @@
+/* DLL 606: SpellStone-family object callbacks. */
+
 #include "main/mapEvent.h"
 #include "main/spellstone.h"
 #include "game/objects/object_setup.h"
@@ -40,6 +42,9 @@ const s16 gSpellStoneEventGameBits[2] = {
     GAMEBIT_SpellStoneRelated049A
 };
 
+/* object group this object joins while active */
+#define SPELLSTONE_OBJGROUP 0x1e
+
 int spellstone_getState(GameObject* obj)
 {
     return ((SpellStoneState*)obj->extra)->state != SPELLSTONE_STATE_ACTIVE;
@@ -70,7 +75,7 @@ int spellstone_getObjectTypeId(void)
 
 void spellstone_free(GameObject* obj)
 {
-    objFreeObjectType(obj, 0x1E);
+    objFreeObjectType(obj, SPELLSTONE_OBJGROUP);
 }
 
 void spellstone_render(GameObject* obj, u32 p2, u32 p3, u32 p4, u32 p5, s8 visible)
@@ -147,7 +152,7 @@ void spellstone_init(GameObject* obj)
 {
     SpellStoneState* state = obj->extra;
 
-    objAddObjectType(obj, 0x1E);
+    objAddObjectType(obj, SPELLSTONE_OBJGROUP);
     state->state = SPELLSTONE_STATE_IDLE;
     obj->animEventCallback = spellstone_idleCallback;
 }

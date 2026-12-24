@@ -64,7 +64,7 @@ void SwarmBaddie_updateMovement(GameObject* obj, SwarmBaddieState* state) {
         obj->anim.velocityZ = step * (curve->curve.sample[2] - obj->anim.localPosZ) + obj->anim.velocityZ;
     }
 
-    obj->anim.velocityX = obj->anim.velocityX * (step = 0.9f);
+    obj->anim.velocityX *= (step = 0.9f);
     obj->anim.velocityY *= step;
     obj->anim.velocityZ *= step;
 
@@ -163,7 +163,7 @@ void SwarmBaddie_update(GameObject* obj) {
                                0.05f * mathSinf((SWARMBADDIE_PI * (f32)(state->yawWavePhase + state->rollWavePhase)) /
                                                 SWARMBADDIE_S16_ANGLE_SCALE) +
                                    volume);
-    (*gPartfxInterface)->spawnObject((void*)obj, SWARMBADDIE_PARTFX, NULL, 2, -1, &state->hitVolumeEnvelope);
+    (*gPartfxInterface)->spawnEffect(obj, SWARMBADDIE_PARTFX, NULL, 2, -1, &state->hitVolumeEnvelope);
     state->player = Obj_GetPlayerObject();
     if (state->player != NULL) {
         delta.x = state->player->anim.worldPosX - obj->anim.worldPosX;

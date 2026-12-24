@@ -12,7 +12,7 @@
  * MoonSeedPlantingSpot_cutOrHarvest is the trigger-volume callback that cuts/harvests.
  */
 #include "main/audio/sfx.h"
-#include "main/dll/dll_00C4_tricky.h"
+#include "dlls/objects/196_Tricky.h"
 #include "main/dll/partfx_interface.h"
 #include "dolphin/math.h"
 #include "main/object_render.h"
@@ -24,12 +24,12 @@
 #include "main/game_ui_interface.h"
 #include "sys/objects.h"
 #include "main/objseq.h"
+#include "main/gamebit_ids.h"
 #include "main/gamebits.h"
 #include "main/objfx.h"
 #include "main/audio/sfx_trigger_ids.h"
 #include "main/dll/dll_025B_msplantings.h"
 #include "main/frame_timing.h"
-#include "dlls/object_descriptor.h"
 
 /* shared "moon seeds carried" counter game bit */
 #define GAMEBIT_MOONSEED_COUNT 0x86A
@@ -51,9 +51,6 @@
 
 /* ObjHits priority-hit result that cuts the plant */
 #define MSPLANTING_HIT_CUT 0x1A
-
-#define MSPLANTING_TRICKY_COMMAND_KIND 1
-#define MSPLANTING_TRICKY_COMMAND_TYPE 4
 
 int MoonSeedPlantingSpot_SeqFn(GameObject* obj)
 {
@@ -175,7 +172,7 @@ void MoonSeedPlantingSpot_update(GameObject* obj)
     {
         ex->phase = MSPLANTING_PHASE_GROWN;
         mainSetBits(ex->plantedGameBit, 1);
-        ex->flags = ex->flags & ~MSPLANTING_FLAG_PLANTED;
+        ex->flags &= ~MSPLANTING_FLAG_PLANTED;
         obj->anim.alpha = 0xff;
     }
     if ((obj->anim.resetHitboxFlags & INTERACT_FLAG_IN_RANGE) &&
@@ -226,7 +223,7 @@ void MoonSeedPlantingSpot_update(GameObject* obj)
             {
                 obj->anim.localPosY = setup->posY;
                 obj->anim.alpha = 0;
-                (*gObjectTriggerInterface)->runSequence(0, (void*)obj, -1);
+                (*gObjectTriggerInterface)->runSequence(0, obj, -1);
                 mainSetBits(GAMEBIT_MOONSEED_COUNT, cnt - 1);
                 obj->anim.resetHitboxFlags |= INTERACT_FLAG_DISABLED;
             }
@@ -241,10 +238,10 @@ void MoonSeedPlantingSpot_update(GameObject* obj)
             GameObject* player;
             if (ex->flags & MSPLANTING_FLAG_BURST)
             {
-                obj->anim.localPosY = setup->posY + (f32)randomGetRange(-1, 1);
-                (*gPartfxInterface)->spawnObject((void*)obj, MSPLANTING_PARTFX, NULL, 2, -1, NULL);
+                obj->anim.localPosY = setup->posY + randomGetRange(-1, 1);
+                (*gPartfxInterface)->spawnEffect(obj, MSPLANTING_PARTFX, NULL, 2, -1, NULL);
             }
-            ex->burstTimer = ex->burstTimer - timeDelta;
+            ex->burstTimer -= timeDelta;
             if (ex->burstTimer <= 0.0f)
             {
                 if (randomGetRange(0, 1) != 0)
@@ -255,7 +252,7 @@ void MoonSeedPlantingSpot_update(GameObject* obj)
                 }
                 else
                 {
-                    ex->burstTimer = (f32)randomGetRange(0x32, 200);
+                    ex->burstTimer = randomGetRange(0x32, 200);
                     ex->flags &= ~MSPLANTING_FLAG_BURST;
                 }
             }
@@ -263,13 +260,13 @@ void MoonSeedPlantingSpot_update(GameObject* obj)
             if (player != NULL &&
                 getXZDistanceSquared(&player->anim.worldPosX, &obj->anim.worldPosX) <= 10000.0f)
             {
-                objfx_spawnDirectionalBurst((void*)obj, 5, 1.0f, 5, 1, 0x28, 7.0f, NULL, 0);
-                TRICKY_INTERFACE(tricky)->sideCommandEnable((GameObject*)tricky, obj, MSPLANTING_TRICKY_COMMAND_KIND,
-                                                           MSPLANTING_TRICKY_COMMAND_TYPE);
+                objfx_spawnDirectionalBurst(obj, 5, 1.0f, 5, 1, 0x28, 7.0f, NULL, 0);
+                TRICKY_INTERFACE(tricky)->sideCommandEnable((GameObject*)tricky, obj, TRICKY_COMMAND_KIND_PRIORITY,
+                                                           TRICKY_COMMAND_TYPE_FLAME);
             }
             else
             {
-                objfx_spawnDirectionalBurst((void*)obj, 5, 1.0f, 6, 1, 0x28, 5.0f, NULL, 0);
+                objfx_spawnDirectionalBurst(obj, 5, 1.0f, 6, 1, 0x28, 5.0f, NULL, 0);
             }
             if (ObjHits_GetPriorityHit(obj, 0, 0, 0) == MSPLANTING_HIT_CUT)
             {
@@ -287,11 +284,11 @@ void MoonSeedPlantingSpot_update(GameObject* obj)
         obj->anim.localPosY = setup->posY;
         if (getXZDistanceSquared(&tricky->anim.worldPosX, &obj->anim.worldPosX) <= 10000.0f)
         {
-            objfx_spawnDirectionalBurst((void*)obj, 5, 1.0f, 5, 1, 0x28, 7.0f, NULL, 0);
+            objfx_spawnDirectionalBurst(obj, 5, 1.0f, 5, 1, 0x28, 7.0f, NULL, 0);
         }
         else
         {
-            objfx_spawnDirectionalBurst((void*)obj, 5, 1.0f, 6, 1, 0x28, 5.0f, NULL, 0);
+            objfx_spawnDirectionalBurst(obj, 5, 1.0f, 6, 1, 0x28, 5.0f, NULL, 0);
         }
         if (ex->growthTimer <= 0.0f &&
             mainGetBit(ex->plantedGameBit) != 0 &&
@@ -309,7 +306,7 @@ void MoonSeedPlantingSpot_update(GameObject* obj)
                 obj->anim.localPosY = setup2->posY;
             }
         }
-        ex->growthTimer = ex->growthTimer - timeDelta;
+        ex->growthTimer -= timeDelta;
         if (ex->growthTimer < 0.0f)
         {
             ex->growthTimer = 0.0f;
@@ -333,48 +330,48 @@ void MoonSeedPlantingSpot_init(GameObject* obj, MoonSeedPlantingSpotPlacement* i
     switch (ident)
     {
     case 0x41a5b:
-        inner->plantedGameBit = 0x866;
-        inner->harvestedGameBit = 0x856;
+        inner->plantedGameBit = GAMEBIT_MoonSeedSpot1Planted;
+        inner->harvestedGameBit = GAMEBIT_MoonSeedSpot1Harvested;
         break;
     case 0x41a59:
-        inner->plantedGameBit = 0x867;
-        inner->harvestedGameBit = 0x858;
+        inner->plantedGameBit = GAMEBIT_MoonSeedSpot2Planted;
+        inner->harvestedGameBit = GAMEBIT_MoonSeedSpot2Harvested;
         break;
     case 0x41a5c:
-        inner->plantedGameBit = 0x868;
-        inner->harvestedGameBit = 0x85a;
+        inner->plantedGameBit = GAMEBIT_MoonSeedSpot3Planted;
+        inner->harvestedGameBit = GAMEBIT_MoonSeedSpot3Harvested;
         break;
     case 0x41a5d:
-        inner->plantedGameBit = 0x869;
-        inner->harvestedGameBit = 0x864;
+        inner->plantedGameBit = GAMEBIT_MoonSeedSpot4Planted;
+        inner->harvestedGameBit = GAMEBIT_MoonSeedSpot4Harvested;
         break;
     case 0x43e04:
-        inner->plantedGameBit = 0x9a2;
-        inner->harvestedGameBit = 0x99a;
+        inner->plantedGameBit = GAMEBIT_MoonSeedSpot5Planted;
+        inner->harvestedGameBit = GAMEBIT_MoonSeedSpot5Harvested;
         break;
     case 0x43e1f:
-        inner->plantedGameBit = 0x9a3;
-        inner->harvestedGameBit = 0x99c;
+        inner->plantedGameBit = GAMEBIT_MoonSeedSpot6Planted;
+        inner->harvestedGameBit = GAMEBIT_MoonSeedSpot6Harvested;
         break;
     case 0x43e20:
-        inner->plantedGameBit = 0x9a4;
-        inner->harvestedGameBit = 0x99e;
+        inner->plantedGameBit = GAMEBIT_MoonSeedSpot7Planted;
+        inner->harvestedGameBit = GAMEBIT_MoonSeedSpot7Harvested;
         break;
     case 0x43e21:
-        inner->plantedGameBit = 0x9a5;
-        inner->harvestedGameBit = 0x9a0;
+        inner->plantedGameBit = GAMEBIT_MoonSeedSpot8Planted;
+        inner->harvestedGameBit = GAMEBIT_MoonSeedSpot8Harvested;
         break;
     case 0x476ae:
-        inner->plantedGameBit = 0x3d5;
-        inner->harvestedGameBit = 0x3d2;
+        inner->plantedGameBit = GAMEBIT_MoonSeedSpot9Planted;
+        inner->harvestedGameBit = GAMEBIT_MoonSeedSpot9Harvested;
         break;
     case 0x4b26e:
-        inner->plantedGameBit = 0xd4d;
-        inner->harvestedGameBit = 0xd4b;
+        inner->plantedGameBit = GAMEBIT_MoonSeedSpot10Planted;
+        inner->harvestedGameBit = GAMEBIT_MoonSeedSpot10Harvested;
         break;
     case 0x4bea3:
-        inner->plantedGameBit = 0xe21;
-        inner->harvestedGameBit = 0xe10;
+        inner->plantedGameBit = GAMEBIT_MoonSeedSpot11Planted;
+        inner->harvestedGameBit = GAMEBIT_MoonSeedSpot11Harvested;
         break;
     }
     inner->flags = 0;

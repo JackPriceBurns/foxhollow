@@ -35,8 +35,8 @@ void screens_remove(void);
 void screens_run(int unused);
 void screens_show(int id);
 
-#include "types.h"
+#include "main/gametext_lookup.h"
 
-void* saveGameGetCurHint(void);
+GameTextDef* saveGameGetCurHint(void);
 
 #endif

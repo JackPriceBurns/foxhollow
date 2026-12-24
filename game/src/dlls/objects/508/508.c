@@ -3,7 +3,7 @@
  */
 #include "dlls/objects/508.h"
 
-#include "dolphin/math.h"
+#include "MSL_C/PPCEABI/bare/H/math_trig_api.h"
 #include "game/objects/object.h"
 #include "main/audio/sfx.h"
 #include "main/audio/sfx_trigger_ids.h"
@@ -164,7 +164,7 @@ void LaserBeam_update(GameObject* obj) {
     beamDirectionZ = mathSinf((gLaserBeamObjPi * (f32)(int)obj->anim.rotX) / gLaserBeamObjAngleToRadScale);
     beamPlane = -(obj->anim.localPosX * beamDirectionX + obj->anim.localPosZ * beamDirectionZ);
     player = Obj_GetPlayerObject();
-    state->damageCooldown = state->damageCooldown - framesThisStep;
+    state->damageCooldown -= framesThisStep;
     if (state->damageCooldown <= 0) {
         state->damageCooldown = 0;
     } else if (state->beamKind == 0 && state->effectHandle != -1) {
@@ -240,7 +240,7 @@ void LaserBeam_update(GameObject* obj) {
                         Sfx_PlayFromObject(player, hitSfxId);
                         for (particleIndex = 0; particleIndex < LASERBEAM_HIT_PARTICLE_COUNT; particleIndex++) {
                             (*gPartfxInterface)
-                                ->spawnObject(Obj_GetPlayerObject(), LASERBEAM_PARTFX_HIT, NULL,
+                                ->spawnEffect(Obj_GetPlayerObject(), LASERBEAM_PARTFX_HIT, NULL,
                                               LASERBEAM_HIT_PARTICLE_MODE, -1, NULL);
                         }
                         state->knockbackTargetX = beamDirectionX * pushDistance + player->anim.localPosX;
@@ -278,7 +278,7 @@ void LaserBeam_update(GameObject* obj) {
     state->heightOffset = 8;
     obj->anim.currentMoveProgress = 0.04f * timeDelta + obj->anim.currentMoveProgress;
     if (obj->anim.currentMoveProgress > 1.0f) {
-        obj->anim.currentMoveProgress = obj->anim.currentMoveProgress - 1.0f;
+        obj->anim.currentMoveProgress -= 1.0f;
     }
 }
 

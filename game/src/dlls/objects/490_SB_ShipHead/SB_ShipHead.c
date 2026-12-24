@@ -12,7 +12,7 @@
 
 #include "dlls/objects/488_SB_Galleon.h"
 #include "dlls/objects/493_SB_FireBall.h"
-#include "dolphin/math.h"
+#include "MSL_C/PPCEABI/bare/H/math_api.h"
 #include "main/audio/sfx.h"
 #include "main/audio/sfx_trigger_ids.h"
 #include "main/dll/partfx_interface.h"
@@ -77,22 +77,22 @@ void SB_ShipHead_render(GameObject* obj, int renderArg2, int renderArg3, int ren
         if ((((void*)parentObj != NULL && (parentObj->anim.romDefNo == SB_GALLEON_FIRING_SEQUENCE_ID)) &&
              (damagePhase = SB_GALLEON_VTBL(parentObj)->getDamagePhase(parentObj), damagePhase != 0)) &&
             (damagePhase != 2)) {
-            state->swayA = state->swayA - timeDelta;
+            state->swayA -= timeDelta;
             if (state->swayA <= 0.0f) {
                 state->swayA += 10.0f;
             }
-            state->swayB = state->swayB - timeDelta;
+            state->swayB -= timeDelta;
             if (state->swayB <= 0.0f) {
                 state->swayB += 1.0f;
             }
             effectParams.scale = 3.0f;
             effectParams.arg3 = 0xC0A;
             ObjPath_GetPointWorldPosition(obj, 0xD, &effectParams.posX, &effectParams.posY, &effectParams.posZ, 0);
-            effectParams.posX = effectParams.posX - object->anim.worldPosX;
-            effectParams.posY = effectParams.posY - object->anim.worldPosY;
-            effectParams.posZ = effectParams.posZ - object->anim.worldPosZ;
+            effectParams.posX -= object->anim.worldPosX;
+            effectParams.posY -= object->anim.worldPosY;
+            effectParams.posZ -= object->anim.worldPosZ;
             for (particleIndex = 0; particleIndex < framesThisStep; particleIndex++) {
-                (*gPartfxInterface)->spawnObject((void*)obj, SB_SHIP_HEAD_PARTICLE_EFFECT, &effectParams, 2, -1, NULL);
+                (*gPartfxInterface)->spawnEffect(obj, SB_SHIP_HEAD_PARTICLE_EFFECT, &effectParams, 2, -1, NULL);
             }
         }
     }
@@ -114,14 +114,14 @@ void SB_ShipHead_update(GameObject* obj) {
     int result;
     ObjPlacement* placementBytes;
     GameObject* hit;
-    int messageParam;
+    void* messageParam;
     f32 spawnX;
     f32 spawnY;
     f32 spawnZ;
     int objectStart;
     int objectEnd;
     int message;
-    uintptr_t messageSender;
+    GameObject* messageSender[2];
     GameObject* object;
     GameObject* spawnedObject;
 
@@ -151,7 +151,7 @@ void SB_ShipHead_update(GameObject* obj) {
             }
         }
     }
-    if ((int)ObjMsg_Pop(obj, (u32*)&message, &messageSender, (u32*)&messageParam) != 0) {
+    if ((int)ObjMsg_Pop(obj, (u32*)&message, messageSender, &messageParam) != 0) {
         switch (message) {
         case 0x130001:
             break;
@@ -164,8 +164,8 @@ void SB_ShipHead_update(GameObject* obj) {
         }
     }
     if ((SB_GALLEON_VTBL(galleon)->getPhase(galleon) >= 2) && (object->userData2 <= 0) &&
-        (((u32)(galleonPhase - 3) <= 1 || (galleonPhase == 5))) && (ObjHits_GetPriorityHit(obj, &hit, 0, 0) != 0) &&
-        (hit->anim.romDefNo != SB_FIREBALL_OBJECT_ID)) {
+        (((u32)(galleonPhase - 3) <= 1 || (galleonPhase == 5))) &&
+        (ObjHits_GetPriorityHit(obj, &hit, 0, 0) != 0) && (hit->anim.romDefNo != SB_FIREBALL_OBJECT_ID)) {
         Obj_SetModelColorFadeRecursive(obj, 0xf, 200, 0, 0, 1);
         Sfx_PlayFromObject(obj, SFXTRIG_wp_gcfir1_c_37);
         state->health -= 1;
@@ -176,10 +176,10 @@ void SB_ShipHead_update(GameObject* obj) {
         }
     }
     if (object->userData2 > 0) {
-        object->userData2 = object->userData2 - framesThisStep;
+        object->userData2 -= framesThisStep;
     }
     if (galleonPhase == 8) {
-        object->userData1 = object->userData1 + 1;
+        object->userData1 += 1;
         if (object->userData1 > 10) {
             object->userData1 = 0;
         }
@@ -190,14 +190,14 @@ void SB_ShipHead_update(GameObject* obj) {
     }
     if ((((object->anim.currentMove == 1) && (object->anim.currentMoveProgress >= 0.5f)) &&
          (gSbShipHeadHasFiredFireball == 0)) &&
-        (Obj_IsLoadingLocked() != 0)) {
+        ((u8)Obj_CanSetupObject() != 0)) {
         gSbShipHeadHasFiredFireball = 1;
-        object->userData1 = object->userData1 + framesThisStep;
+        object->userData1 += framesThisStep;
         Sfx_PlayFromObject(obj, SFXTRIG_gcexp1_c);
         object->anim.localPosY += 50.0f;
-        object->anim.localPosZ = object->anim.localPosZ - 300.0f;
+        object->anim.localPosZ -= 300.0f;
         Obj_GetWorldPosition(obj, &spawnX, &spawnY, &spawnZ);
-        object->anim.localPosY = object->anim.localPosY - 50.0f;
+        object->anim.localPosY -= 50.0f;
         object->anim.localPosZ += 300.0f;
         placementBytes = (ObjPlacement*)Obj_AllocObjectSetup(0x18, SB_FIREBALL_OBJECT_ID);
         placementBytes->color[2] = 0xff;
@@ -218,13 +218,13 @@ void SB_ShipHead_update(GameObject* obj) {
         spawnedObject->userData1 = 0x78;
         ((SBFireBallState*)spawnedObject->extra)->target = state->target;
     }
-    if ((firingCue == 1) && (Obj_IsLoadingLocked() != 0)) {
+    if ((firingCue == 1) && ((u8)Obj_CanSetupObject() != 0)) {
         Sfx_PlayFromObject(obj, SFXTRIG_gcexp1_c);
         player = Obj_GetPlayerObject();
         placementBytes = (ObjPlacement*)Obj_AllocObjectSetup(0x18, SB_PROJECTILE_OBJECT_ID);
         placementBytes->posX = 100.0f + player->anim.worldPosX;
-        placementBytes->posY = 50.0f + (player->anim.worldPosY + (f32)randomGetRange(-6, 6));
-        placementBytes->posZ = 45.0f + (player->anim.worldPosZ + (f32)randomGetRange(-6, 6));
+        placementBytes->posY = 50.0f + (player->anim.worldPosY + randomGetRange(-6, 6));
+        placementBytes->posZ = 45.0f + (player->anim.worldPosZ + randomGetRange(-6, 6));
         placementBytes->color[0] = 2;
         placementBytes->color[1] = 1;
         placementBytes->color[2] = 0xff;

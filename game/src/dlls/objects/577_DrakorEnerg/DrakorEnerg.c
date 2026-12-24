@@ -71,7 +71,7 @@ void drakorenergy_free(void)
 
 void drakorenergy_render(GameObject* obj, int p1, int p2, int p3, int p4, s8 visible)
 {
-    DrakorEnergyState* state = (obj)->extra;
+    DrakorEnergyState* state = obj->extra;
     u32 mode = state->mode;
     if (mode != DRAKORENERGY_MODE_IDLE && mode != DRAKORENERGY_MODE_COLLECTED)
     {
@@ -85,7 +85,7 @@ void drakorenergy_hitDetect(void)
 
 void drakorenergy_update(GameObject* o)
 {
-    DrakorEnergyState* state = (DrakorEnergyState*)(o)->extra;
+    DrakorEnergyState* state = (DrakorEnergyState*)o->extra;
     DrakorenergyPlacement* placement;
     GameObject* player;
     f32 zeroF;
@@ -127,7 +127,7 @@ void drakorenergy_update(GameObject* o)
         colorRGB.arg2 = 0xff;
         colorRGB.arg1 = 0xff - s->phase % 0x500;
         colorRGB.arg0 = 0xff;
-        (*gPartfxInterface)->spawnObject((void*)o, DRAKORENERGY_PARTFX, &colorRGB, 0, -1, NULL);
+        (*gPartfxInterface)->spawnEffect(o, DRAKORENERGY_PARTFX, &colorRGB, 0, -1, NULL);
         break;
     case DRAKORENERGY_MODE_BOBBING:
         o->anim.velocityY =
@@ -140,7 +140,7 @@ void drakorenergy_update(GameObject* o)
         {
             s->mode = DRAKORENERGY_MODE_CHASING;
         }
-        objfx_spawnFlaggedTrailBurst((void*)o, gDrakorEnergyTrailScale, 1, 0xc22, 0x14, (void*)&o->anim.velocityX);
+        objfx_spawnFlaggedTrailBurst(o, gDrakorEnergyTrailScale, 1, 0xc22, 0x14, &o->anim.velocityX);
         break;
     case DRAKORENERGY_MODE_CHASING:
         dist = Vec_xzDistance(&o->anim.worldPosX, &player->anim.worldPosX);
@@ -167,7 +167,7 @@ void drakorenergy_update(GameObject* o)
             colorRGB.arg2 = 0xff;
             colorRGB.arg1 = 0;
             colorRGB.arg0 = 0xff;
-            objfx_spawnFlaggedTrailBurst((void*)o, gDrakorEnergyTrailScale, 1, 0xc22, 0x14, (void*)&o->anim.velocityX);
+            objfx_spawnFlaggedTrailBurst(o, gDrakorEnergyTrailScale, 1, 0xc22, 0x14, &o->anim.velocityX);
         }
         break;
     case DRAKORENERGY_MODE_RESET:

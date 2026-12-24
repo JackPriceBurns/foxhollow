@@ -28,27 +28,26 @@ enum DimLavaSmashPhase {
 #define DIM_LAVA_SMASH_ANIM_COMMAND_COMPLETE 1
 
 void dimlavasmash_setBlockSurfaceFlags(MapBlockData* map, int disable, int surfaceType) {
-    u32 clearMask;
     int i;
     int j;
 
     for (j = 0; j < (int)map->polyGroupCount; j++) {
-        MapTriGroup* polygonGroup = mapBlockGetPolygonGroup(map, j);
+        CollisionPolygonGroup* polygonGroup = mapBlockGetPolygonGroup(map, j);
         if (surfaceType == mapBlockGetPolygonGroupType(polygonGroup)) {
             if (disable != 0) {
-                polygonGroup->flags &= ~2LL;
-                polygonGroup->flags &= ~1LL;
+                polygonGroup->flags &= ~2;
+                polygonGroup->flags &= ~1;
             } else {
                 polygonGroup->flags |= 2;
                 polygonGroup->flags |= 1;
             }
         }
     }
-    for (i = 0, clearMask = ~2; i < (int)map->shaderCount; i++) {
+    for (i = 0; i < (int)map->shaderCount; i++) {
         Shader* shader = mapBlockGetShader(map, i);
         if (surfaceType == ((ShaderLayer*)Shader_getLayer(shader, 0))->materialId) {
             if (disable != 0) {
-                shader->flags &= clearMask;
+                shader->flags &= ~2;
             } else {
                 shader->flags |= 2;
             }
@@ -65,11 +64,11 @@ int dimlavasmash_SeqFn(GameObject* obj, int unused, ObjSeqState* animUpdate) {
 
     (void)unused;
 
-    state = (obj)->extra;
-    def = (DimLavaSmashPlacement*)(obj)->anim.placementData;
+    state = obj->extra;
+    def = (DimLavaSmashPlacement*)obj->anim.placementData;
     if (state->phase == DIM_LAVA_SMASH_PHASE_WAITING) {
         if (mainGetBit(ObjAnim_ReadPlacementS16(&obj->anim, &def->gateGameBit)) != 0) {
-            hitState = (ObjHitsPriorityState*)(obj)->anim.hitReactState;
+            hitState = (ObjHitsPriorityState*)obj->anim.hitReactState;
             hitState->flags |= OBJHITS_PRIORITY_STATE_ENABLED;
             if (ObjHits_GetPriorityHit(obj, &hit, 0, 0) != 0) {
                 if (hit->anim.romDefNo == DIM_LAVA_PROJECTILE_SEQUENCE_ID) {

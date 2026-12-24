@@ -27,7 +27,7 @@ int Pollen_getObjectTypeId(void) {
 }
 
 void Pollen_free(GameObject* obj) {
-    (*gExpgfxInterface)->freeSource2((uintptr_t)obj);
+    (*gExpgfxInterface)->freeSource2(obj);
 }
 
 void Pollen_render(GameObject* obj, int fwdArg2, int fwdArg3, int fwdArg4, int fwdArg5, s8 visible) {
@@ -81,7 +81,7 @@ void Pollen_update(GameObject* obj) {
         }
         if (obj->anim.alpha == 0xff) {
             for (int i = 0; i < 3; i++) {
-                (*gPartfxInterface)->spawnObject(obj, 0x4ba, NULL, 1, -1, NULL);
+                (*gPartfxInterface)->spawnEffect(obj, 0x4ba, NULL, 1, -1, NULL);
             }
         }
     }
@@ -93,7 +93,7 @@ void Pollen_update(GameObject* obj) {
 void Pollen_burst(GameObject* obj) {
     PollenState* state = obj->extra;
 
-    if (Obj_IsLoadingLocked() == 0) {
+    if (Obj_CanSetupObject() == 0) {
         return;
     }
     for (int i = 0; i < 6; i++) {

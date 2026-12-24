@@ -1,603 +1,436 @@
 /*
- * DLL 650 - the large EarthWalker dinosaur NPC as it
- * appears in the Walled City (WC). Its per-instance record lives at
- * obj->extra (obj+0xB8; getExtraSize 0x660) and is viewed through
- * EarthWalkerState (dll_028A_wcearthwalker.h). render/update/hitDetect
- * forward into the shared dll_2E_* character helpers.
- *
- * Behavior is keyed on ewState->encounterType (read from the placement
- * setup byte at +0x19). update() runs a hit-reaction pass, picks an idle
- * vs. interaction animation move (0x203 / 2), runs eye anims, then a
- * two-step interactionState handshake: on player contact it disables the
- * A-button, sets game bit 0x7fb and, from interactionState 2, selects a
- * trigger-sequence number from a large encounterType-by-game-bit table
- * (gMapEventInterface map-act 2 plus quest bits 0xc90/0xc36/0xc55/0x7fc/
- * 0x235/0x9ad/0xc92) and runs it via gObjectTriggerInterface (ObjSeq_start),
- * remembering it in lastTriggeredState. Confirmed live (Dolphin): contact
- * on an encounterType-6 instance sets game bit 0x7fb and runs sequence 2;
- * the encounterType-8 instance (the Krazoa Shrine door dino) runs sequence 4,
- * disables the A-button and latches GAMEBIT_K1_SHRINE_DOOR_DIALOGUE_DONE
- * (0x9ad) - that sequence is the dialogue that unlocks the Krazoa Shrine door
- * (lastTriggeredState observed -1 -> 4).
- *
- * The dll_28B_stateHandlerN / dll_28B_substateHandlerN functions below are
- * compiled into this TU but belong to DLL 651's state machine (a separate
- * player-following NPC): dll_028B.c installs them into gDll28BStateHandlers /
- * gDll28BSubstateHandlers and drives them via gPlayerInterface->update().
- * The gWcEarthWalker{Far,Near,Approach}PlayerDistance / {Chase,Walk}MoveSpeed
- * and gWcEarthWalker{IdleTimerThreshold,CurveAdvanceStep} constants are read
- * only by those 0x28B handlers (the follower AI), not by earthwalker_update.
- * Exact game-bit meanings and several encounter sub-states are inferred
- * from use, not confirmed.
+ * DLL 650 controls the King and four soldiers in Walled City, plus the
+ * five wounded EarthWalkers Krystal meets in Krazoa Palace (WM_deaddino).
+ * The King's first conversation starts a separate WCSeqObject cutscene.
+ * On the return visit, the two soldiers by the temple bridges each
+ * cycle through four hints for their side of the city.
  */
-#include "dolphin/math.h"
-#include "main/curve.h"
-#include "main/frame_timing.h"
-#include "main/gamebits.h"
-#include "main/object_render.h"
-#include "main/mapEventTypes.h"
-#include "main/dll/rom_curve_interface.h"
-#include "main/objprint_character.h"
-#include "main/dll/WC/dll_028A_wcearthwalker.h"
-#include "main/dll/dll_028B.h"
-#include "main/render_envfx.h"
-#include "game/objects/object.h"
-#include "main/dll/baddie_state.h"
-#include "main/audio/sfx_trigger_ids.h"
-#include "main/player_control_interface.h"
-#include "dlls/object_descriptor.h"
+#include "dlls/objects/650.h"
+
 #include "dolphin/pad.h"
-#include "main/vecmath.h"
 #include "main/audio/sfx.h"
+#include "main/audio/sfx_trigger_ids.h"
+#include "main/frame_timing.h"
+#include "main/gamebit_ids.h"
+#include "main/gamebits.h"
+#include "main/mapEventTypes.h"
+#include "main/objanim.h"
+#include "main/object_render.h"
 #include "main/objprint.h"
 #include "main/pad.h"
-#include "sys/objects.h"
-#include "main/objHitReact.h"
-#include "main/objseq.h"
-#include "main/dll/dll_002E_moveLib.h"
+#include "main/render_envfx.h"
 
-static const f32 gWcEarthWalkerCurveAdvanceStep = 0.5f;
-static const f32 gWcEarthWalkerApproachPlayerDistance = 200.0f;
-static const f32 gWcEarthWalkerChaseMoveSpeed = 0.012f;
-static const f32 gWcEarthWalkerWalkMoveSpeed = 0.005f;
+enum EarthWalkerEncounter {
+    EW_CITY_SOLDIER = 0,
+    EW_KING = 1,
+    EW_UNPLACED_2 = 2,
+    EW_UNPLACED_3 = 3,
+    EW_GUARD_ROLL = 4,
+    EW_GUARD_HEAD_VIEW = 5,
+    EW_GUARD_SIDESTEP = 6,
+    EW_GUARD_SPIRITS = 7,
+    EW_GUARD_SHRINE = 8,
+    EW_BEACON_SOLDIER = 9,
+    EW_MOON_GUIDE = 10,
+    EW_SUN_GUIDE = 11,
+};
 
-int earthwalker_SeqFn(GameObject* ewObj, int unused, ObjSeqState* animUpdate, int shouldAdvanceMove)
-{
-    EarthWalkerState* ewState = ewObj->extra;
+#define EW_NO_SEQUENCE (-1)
+
+/* Each object definition has its own local sequence map. */
+enum EarthWalkerSoldierSequence {
+    EW_LINE_KING_CAPTIVE = 0,
+    EW_LINE_SCALES_ARMY = 1,
+    EW_LINE_TRIBE_FLED = 2,
+    EW_LINE_BANISH_REDEYE = 3,
+    EW_LINE_GREAT_WARRIOR = 4,
+    EW_LINE_PEACE_RESTORED = 5,
+    EW_LINE_LIGHT_BEACONS = 6,
+    EW_LINE_ENTER_TEMPLE = 7,
+    EW_LINE_LIFE_FORCE_DOOR = 8,
+    EW_LINE_TEMPLE_TASK = 9,
+    EW_LINE_RETURN_CITY = 10,
+    EW_LINE_ASK_SOLDIERS = 11,
+    EW_LINE_STAFF_TOO_WEAK = 12,
+    EW_LINE_DEFEAT_REDEYE = 13,
+    EW_LINE_POWERFUL_STAFF = 14,
+    EW_LINE_FIGHT_SCALES = 15,
+    EW_LINE_RIVER_SECRET = 16,
+    EW_LINE_SPELLSTONE = 17,
+    EW_LINE_RETURN_TEETH = 18,
+    EW_LINE_NO_MORE_FEAR = 19,
+    EW_LINE_SAVED_FRIEND = 20,
+    EW_LINE_RECLAIM_PLANET = 21,
+    EW_LINE_TRIBE_RETURNS = 22,
+    EW_LINE_PROUD_OF_TRICKY = 23,
+    EW_LINE_MOON_FADING_WALLS = 24,
+    EW_LINE_MOON_BLOCKS = 25,
+    EW_LINE_MOON_ENTRANCE = 26,
+    EW_LINE_MOON_TIME_OF_DAY = 27,
+    EW_LINE_SUN_GOAL = 28,
+    EW_LINE_SUN_BLOCKS = 29,
+    EW_LINE_SUN_ENTRANCE = 30,
+    EW_LINE_SUN_TIME_OF_DAY = 31,
+};
+
+enum EarthWalkerKingSequence {
+    EW_KING_MAGIC_CAVE = 0,
+    EW_KING_DEFEAT_REDEYE = 5,
+    EW_KING_RETURN_TEETH = 6,
+    EW_KING_RETURN_SPELLSTONE = 7,
+    EW_KING_SUN_MOON_STONES = 8,
+    EW_KING_FINAL_TEST = 9,
+};
+
+enum EarthWalkerPalaceSequence {
+    EW_HINT_ROLL = 0,
+    EW_HINT_HEAD_VIEW = 1,
+    EW_HINT_SIDESTEP = 2,
+    EW_HINT_SPIRITS = 3,
+    EW_HINT_SHRINE = 4,
+};
+
+enum EarthWalkerInteraction {
+    EW_WAIT_FOR_KING_INTRO = 0,
+    EW_TALK = 2,
+};
+
+enum EarthWalkerFlags {
+    EW_WAIT_FOR_SEQUENCE = 1,
+};
+
+enum EarthWalkerMove {
+    EW_MOVE_IDLE = 2,
+    EW_MOVE_WOUNDED = 0x203,
+};
+
+enum EarthWalkerEvent {
+    EW_EVENT_RESTORE_SKY = 1,
+    EW_EVENT_CHANGE_SKY = 2,
+};
+
+enum EarthWalkerSky {
+    EW_SKY_WALLED_CITY = 509,
+    EW_SKY_ALTERNATE = 512,
+};
+
+static const EarthWalkerPitchLimits sEarthWalkerPitchLimits = {{0, 8}};
+
+int earthwalker_seqFn(GameObject* obj, GameObject* sourceObj, ObjSeqState* animUpdate, int shouldAdvanceMove) {
+    EarthWalkerState* state = obj->extra;
     int i;
 
-    ewState->flags &= ~1;
-    characterDoEyeAnims(ewObj, &ewState->eyeAnimState);
-    if (dll_2E_updateSequenceTurn(ewObj, animUpdate, &ewState->moveLib, 0, 0) != 0)
-    {
+    state->flags &= ~EW_WAIT_FOR_SEQUENCE;
+    characterDoEyeAnims(obj, &state->eyeAnimState);
+    if (dll_2E_updateSequenceTurn(obj, animUpdate, &state->moveLib, 0, 0) != 0) {
         return 0;
     }
-    if ((s8)shouldAdvanceMove != 0)
-    {
-        ObjAnim_AdvanceCurrentMove(ewObj, gEarthWalkerAnimAdvanceRate, timeDelta, 0);
+    if ((s8)shouldAdvanceMove != 0) {
+        ObjAnim_AdvanceCurrentMove(obj, 0.005f, timeDelta, NULL);
     }
-    for (i = 0; i < animUpdate->eventCount; i++)
-    {
-        switch (animUpdate->eventIds[i])
-        {
-        case 1:
-            getEnvfxActImmediately((void*)ewObj, (void*)ewObj, 509, 0);
+    for (i = 0; i < animUpdate->eventCount; i++) {
+        switch (animUpdate->eventIds[i]) {
+        case EW_EVENT_RESTORE_SKY:
+            getEnvfxActImmediately(obj, obj, EW_SKY_WALLED_CITY, 0);
             break;
-        case 2:
-            getEnvfxActImmediately((void*)ewObj, (void*)ewObj, 512, 0);
+        case EW_EVENT_CHANGE_SKY:
+            getEnvfxActImmediately(obj, obj, EW_SKY_ALTERNATE, 0);
             break;
         }
     }
     return 0;
 }
 
-int earthwalker_getExtraSize(void)
-{
+int earthwalker_getExtraSize(void) {
     return sizeof(EarthWalkerState);
 }
 
-int earthwalker_getObjectTypeId(void)
-{
+int earthwalker_getObjectTypeId(void) {
     return 0;
 }
 
-void earthwalker_free(void)
-{
+void earthwalker_free(void) {
 }
 
-void earthwalker_render(GameObject* obj, int p2, int p3, int p4, int p5, s8 visible)
-{
+void earthwalker_render(GameObject* obj, int p2, int p3, int p4, int p5, s8 visible) {
     EarthWalkerState* state = obj->extra;
 
-    if (visible != 0)
-    {
-        objRenderModelAndHitVolumes(obj, p2, p3, p4, p5, lbl_803E6CE0);
+    if (visible != 0) {
+        objRenderModelAndHitVolumes(obj, p2, p3, p4, p5, 1.0f);
         dll_2E_setTargetFromPathPoint(obj, &state->moveLib, 0);
     }
 }
 
-void earthwalker_hitDetect(GameObject* obj)
-{
-    EarthWalkerState* ewState = obj->extra;
+void earthwalker_hitDetect(GameObject* obj) {
+    EarthWalkerState* state = obj->extra;
 
-    if (obj->anim.currentMove == 0x203)
-    {
-        characterClampJointVecs(obj, objGetLookAtJointKeys(), ewState->moveLib.pointCount, 0, 0x186a0);
+    if (obj->anim.currentMove == EW_MOVE_WOUNDED) {
+        characterClampJointVecs(obj, objGetLookAtJointKeys(), state->moveLib.pointCount, 0, 100000);
     }
 }
-ObjHitReactEntry gEarthWalkerHitReactEntries[1] = {{575, 706, -1, -1, 0, {0, 0, 0}, 0.01f, {0, 0, 0, 0}}};
 
+ObjHitReactEntry gEarthWalkerHitReactEntries[1] = {
+    {SFXTRIG_stftest_var, SFXTRIG_foot_splash_bump, OBJHITREACT_NO_REACTION_ANIM, -1, 0, {0}, 0.01f, {0}},
+};
 
+static inline BOOL earthwalker_isReturnVisit(const GameObject* obj) {
+    return (*gMapEventInterface)->getMapAct(obj->anim.mapEventSlot) == 2;
+}
 
+/* These Walled City milestones each occupy one bit in BITTABLE. */
+static inline BOOL earthwalker_hasPostBossSceneStarted(void) {
+    return mainGetBit(GAMEBIT_WC_PostBossSequenceStarted);
+}
 
-void earthwalker_update(GameObject* obj)
-{
-    GameObject* ewObj = obj;
-    EarthWalkerState* ewState = ewObj->extra;
-    int prevAnim;
+static inline BOOL earthwalker_isSpiritDoorUnlocked(void) {
+    return mainGetBit(GAMEBIT_WC_RedEyeSpiritDoorUnlocked);
+}
 
-    if ((ewState->hitReactState = ObjHitReact_Update(obj, gEarthWalkerHitReactEntries, 1, ewState->hitReactState,
-                                                     &ewState->hitReactStepScale)) != 0)
-    {
+static inline BOOL earthwalker_hasSuperQuake(void) {
+    return mainGetBit(GAMEBIT_ITEM_SuperQuake_Got);
+}
+
+static inline BOOL earthwalker_hasFoundKing(void) {
+    return mainGetBit(GAMEBIT_WC_FoundKing);
+}
+
+static inline BOOL earthwalker_hasTrickySaidGoodbye(void) {
+    return mainGetBit(GAMEBIT_Tricky_SaidGoodBye);
+}
+
+static inline BOOL earthwalker_hasPlacedSunMoonStones(void) {
+    return mainGetBit(GAMEBIT_WC_PlacedSunMoonStones);
+}
+
+static inline void earthwalker_chooseCitySoldierSequence(GameObject* obj, const EarthWalkerState* state,
+                                                         int* sequence) {
+    if (earthwalker_isReturnVisit(obj)) {
+        *sequence = state->lastSequence == EW_LINE_SAVED_FRIEND ? EW_LINE_RECLAIM_PLANET : EW_LINE_SAVED_FRIEND;
+    } else if (earthwalker_hasPostBossSceneStarted()) {
+        *sequence = EW_LINE_PEACE_RESTORED;
+    } else if (earthwalker_isSpiritDoorUnlocked()) {
+        *sequence = EW_LINE_GREAT_WARRIOR;
+    } else if (earthwalker_hasSuperQuake()) {
+        *sequence = EW_LINE_BANISH_REDEYE;
+    } else if (earthwalker_hasFoundKing()) {
+        *sequence = EW_LINE_BANISH_REDEYE;
+    } else if (state->lastSequence == EW_LINE_KING_CAPTIVE) {
+        *sequence = EW_LINE_SCALES_ARMY;
+    } else if (state->lastSequence == EW_LINE_SCALES_ARMY) {
+        *sequence = EW_LINE_TRIBE_FLED;
+    } else {
+        *sequence = EW_LINE_KING_CAPTIVE;
+    }
+}
+
+static inline void earthwalker_chooseBeaconSoldierSequence(GameObject* obj, const EarthWalkerState* state,
+                                                           int* sequence) {
+    if (earthwalker_isReturnVisit(obj)) {
+        *sequence = state->lastSequence == EW_LINE_TRIBE_RETURNS ? EW_LINE_PROUD_OF_TRICKY : EW_LINE_TRIBE_RETURNS;
+    } else if (earthwalker_hasPostBossSceneStarted()) {
+        *sequence = EW_LINE_RETURN_CITY;
+    } else if (earthwalker_isSpiritDoorUnlocked()) {
+        *sequence = EW_LINE_TEMPLE_TASK;
+    } else if (earthwalker_hasSuperQuake()) {
+        *sequence = EW_LINE_LIFE_FORCE_DOOR;
+    } else if (earthwalker_hasFoundKing()) {
+        *sequence = EW_LINE_LIFE_FORCE_DOOR;
+    } else {
+        *sequence = state->lastSequence == EW_LINE_LIGHT_BEACONS ? EW_LINE_ENTER_TEMPLE : EW_LINE_LIGHT_BEACONS;
+    }
+}
+
+/* Both temple guides assume Fox has found the King on the first visit.
+ * If he hasn't, retail leaves the sequence unset. */
+static inline void earthwalker_chooseMoonGuideSequence(GameObject* obj, const EarthWalkerState* state, int* sequence) {
+    if (earthwalker_isReturnVisit(obj)) {
+        if (state->lastSequence == EW_LINE_MOON_FADING_WALLS) {
+            *sequence = EW_LINE_MOON_BLOCKS;
+        } else if (state->lastSequence == EW_LINE_MOON_BLOCKS) {
+            *sequence = EW_LINE_MOON_ENTRANCE;
+        } else if (state->lastSequence == EW_LINE_MOON_ENTRANCE) {
+            *sequence = EW_LINE_MOON_TIME_OF_DAY;
+        } else {
+            *sequence = EW_LINE_MOON_FADING_WALLS;
+        }
+    } else if (earthwalker_hasPostBossSceneStarted()) {
+        *sequence = EW_LINE_FIGHT_SCALES;
+    } else if (earthwalker_isSpiritDoorUnlocked()) {
+        *sequence = EW_LINE_POWERFUL_STAFF;
+    } else if (earthwalker_hasSuperQuake()) {
+        *sequence = EW_LINE_DEFEAT_REDEYE;
+    } else if (earthwalker_hasFoundKing()) {
+        *sequence = state->lastSequence == EW_LINE_ASK_SOLDIERS ? EW_LINE_STAFF_TOO_WEAK : EW_LINE_ASK_SOLDIERS;
+    }
+}
+
+static inline void earthwalker_chooseSunGuideSequence(GameObject* obj, const EarthWalkerState* state, int* sequence) {
+    if (earthwalker_isReturnVisit(obj)) {
+        if (state->lastSequence == EW_LINE_SUN_GOAL) {
+            *sequence = EW_LINE_SUN_BLOCKS;
+        } else if (state->lastSequence == EW_LINE_SUN_BLOCKS) {
+            *sequence = EW_LINE_SUN_ENTRANCE;
+        } else if (state->lastSequence == EW_LINE_SUN_ENTRANCE) {
+            *sequence = EW_LINE_SUN_TIME_OF_DAY;
+        } else {
+            *sequence = EW_LINE_SUN_GOAL;
+        }
+    } else if (earthwalker_hasPostBossSceneStarted()) {
+        *sequence = EW_LINE_NO_MORE_FEAR;
+    } else if (earthwalker_isSpiritDoorUnlocked()) {
+        *sequence = state->lastSequence == EW_LINE_SPELLSTONE ? EW_LINE_RETURN_TEETH : EW_LINE_SPELLSTONE;
+    } else if (earthwalker_hasSuperQuake()) {
+        *sequence = EW_LINE_RIVER_SECRET;
+    } else if (earthwalker_hasFoundKing()) {
+        *sequence = EW_LINE_RIVER_SECRET;
+    }
+}
+
+static inline void earthwalker_chooseKingSequence(GameObject* obj, int* sequence) {
+    if (earthwalker_isReturnVisit(obj)) {
+        if (earthwalker_hasTrickySaidGoodbye()) {
+            obj->anim.resetHitboxFlags |= INTERACT_FLAG_DISABLED;
+            *sequence = EW_NO_SEQUENCE;
+            return;
+        }
+        *sequence = earthwalker_hasPlacedSunMoonStones() ? EW_KING_FINAL_TEST : EW_KING_SUN_MOON_STONES;
+    } else if (earthwalker_hasPostBossSceneStarted()) {
+        *sequence = EW_KING_RETURN_SPELLSTONE;
+    } else if (earthwalker_isSpiritDoorUnlocked()) {
+        *sequence = EW_KING_RETURN_TEETH;
+    } else {
+        *sequence = earthwalker_hasSuperQuake() ? EW_KING_DEFEAT_REDEYE : EW_KING_MAGIC_CAVE;
+    }
+}
+
+void earthwalker_update(GameObject* obj) {
+    EarthWalkerState* state = obj->extra;
+    int previousPhase;
+
+    if ((state->hitReactState = ObjHitReact_Update(obj, gEarthWalkerHitReactEntries,
+                                                   ARRAY_SIZE(gEarthWalkerHitReactEntries), state->hitReactState,
+                                                   &state->hitReactStepScale)) != OBJHITREACT_REACTION_STATE_INACTIVE) {
         return;
     }
 
-    if (ewState->encounterType >= 4 && ewState->encounterType <= 8)
-    {
-        if (ewObj->anim.currentMove != 0x203)
-        {
-            ObjAnim_SetCurrentMove(obj, 0x203, gEarthWalkerMoveStartProgress, 0);
+    if (state->encounterType >= EW_GUARD_ROLL && state->encounterType <= EW_GUARD_SHRINE) {
+        if (obj->anim.currentMove != EW_MOVE_WOUNDED) {
+            ObjAnim_SetCurrentMove(obj, EW_MOVE_WOUNDED, 0.0f, 0);
         }
-    }
-    else
-    {
-        if (ewObj->anim.currentMove != 2)
-        {
-            ObjAnim_SetCurrentMove(obj, 2, gEarthWalkerMoveStartProgress, 0);
-        }
+    } else if (obj->anim.currentMove != EW_MOVE_IDLE) {
+        ObjAnim_SetCurrentMove(obj, EW_MOVE_IDLE, 0.0f, 0);
     }
 
-    prevAnim = ewState->moveLib.phase;
-    dll_2E_updateLookAt(obj, &ewState->moveLib);
-    if (ewState->encounterType >= 4 && ewState->encounterType <= 7 && prevAnim != 1 && ewState->moveLib.phase == 1)
-    {
+    previousPhase = state->moveLib.phase;
+    dll_2E_updateLookAt(obj, &state->moveLib);
+    if (state->encounterType >= EW_GUARD_ROLL && state->encounterType <= EW_GUARD_SPIRITS &&
+        previousPhase != MOVELIB_PHASE_TURN && state->moveLib.phase == MOVELIB_PHASE_TURN) {
         Sfx_PlayFromObject(obj, SFXTRIG_mammoth);
     }
 
-    characterDoEyeAnims(obj, &ewState->eyeAnimState);
-    if (ewState->flags & 1)
-    {
+    characterDoEyeAnims(obj, &state->eyeAnimState);
+    if (state->flags & EW_WAIT_FOR_SEQUENCE) {
         return;
     }
 
-    switch (ewState->interactionState)
-    {
-    case 0:
-        if (ewObj->anim.resetHitboxFlags & INTERACT_FLAG_ACTIVATED)
-        {
+    switch (state->interactionState) {
+    case EW_WAIT_FOR_KING_INTRO:
+        if (obj->anim.resetHitboxFlags & INTERACT_FLAG_ACTIVATED) {
             buttonDisable(0, PAD_BUTTON_A);
-            mainSetBits(0x7fb, 1);
-            ewState->interactionState = 2;
-            ewState->flags |= 1;
+            mainSetBits(GAMEBIT_WC_KingIntroTriggered, 1);
+            state->interactionState = EW_TALK;
+            state->flags |= EW_WAIT_FOR_SEQUENCE;
         }
         break;
-    case 1:
-        break;
-    case 2:
-        if (ewObj->anim.resetHitboxFlags & INTERACT_FLAG_ACTIVATED)
-        {
-            int newState = 0x38;
-            switch (ewState->encounterType)
-            {
-            case 0:
-                if ((*gMapEventInterface)->getMapAct(ewObj->anim.mapEventSlot) == 2)
-                {
-                    if (ewState->lastTriggeredState == 0x14)
-                    {
-                        newState = 0x15;
-                    }
-                    else
-                    {
-                        newState = 0x14;
-                    }
-                }
-                else if ((s32)mainGetBit(0xc90) != 0)
-                {
-                    newState = 5;
-                }
-                else if ((s32)mainGetBit(0xc36) != 0)
-                {
-                    newState = 4;
-                }
-                else if ((s32)mainGetBit(GAMEBIT_ITEM_SuperQuake_Got) != 0)
-                {
-                    newState = 3;
-                }
-                else if ((s32)mainGetBit(GAMEBIT_WC_FoundKing) != 0)
-                {
-                    newState = 3;
-                }
-                else if (ewState->lastTriggeredState == 0)
-                {
-                    newState = 1;
-                }
-                else if (ewState->lastTriggeredState == 1)
-                {
-                    newState = 2;
-                }
-                else
-                {
-                    newState = 0;
-                }
+    case EW_TALK:
+        if (obj->anim.resetHitboxFlags & INTERACT_FLAG_ACTIVATED) {
+            int sequence = 0x38;
+
+            switch (state->encounterType) {
+            case EW_CITY_SOLDIER:
+                earthwalker_chooseCitySoldierSequence(obj, state, &sequence);
                 break;
-            case 9:
-                if ((*gMapEventInterface)->getMapAct(ewObj->anim.mapEventSlot) == 2)
-                {
-                    if (ewState->lastTriggeredState == 0x16)
-                    {
-                        newState = 0x17;
-                    }
-                    else
-                    {
-                        newState = 0x16;
-                    }
-                }
-                else if ((s32)mainGetBit(0xc90) != 0)
-                {
-                    newState = 0xa;
-                }
-                else if ((s32)mainGetBit(0xc36) != 0)
-                {
-                    newState = 9;
-                }
-                else if ((s32)mainGetBit(GAMEBIT_ITEM_SuperQuake_Got) != 0)
-                {
-                    newState = 8;
-                }
-                else if ((s32)mainGetBit(GAMEBIT_WC_FoundKing) != 0)
-                {
-                    newState = 8;
-                }
-                else if (ewState->lastTriggeredState == 6)
-                {
-                    newState = 7;
-                }
-                else
-                {
-                    newState = 6;
-                }
+            case EW_BEACON_SOLDIER:
+                earthwalker_chooseBeaconSoldierSequence(obj, state, &sequence);
                 break;
-            case 10:
-                if ((*gMapEventInterface)->getMapAct(ewObj->anim.mapEventSlot) == 2)
-                {
-                    if (ewState->lastTriggeredState == 0x18)
-                    {
-                        newState = 0x19;
-                    }
-                    else if (ewState->lastTriggeredState == 0x19)
-                    {
-                        newState = 0x1a;
-                    }
-                    else if (ewState->lastTriggeredState == 0x1a)
-                    {
-                        newState = 0x1b;
-                    }
-                    else
-                    {
-                        newState = 0x18;
-                    }
-                }
-                else if ((s32)mainGetBit(0xc90) != 0)
-                {
-                    newState = 0xf;
-                }
-                else if ((s32)mainGetBit(0xc36) != 0)
-                {
-                    newState = 0xe;
-                }
-                else if ((s32)mainGetBit(GAMEBIT_ITEM_SuperQuake_Got) != 0)
-                {
-                    newState = 0xd;
-                }
-                else if ((s32)mainGetBit(GAMEBIT_WC_FoundKing) != 0)
-                {
-                    if (ewState->lastTriggeredState == 0xb)
-                    {
-                        newState = 0xc;
-                    }
-                    else
-                    {
-                        newState = 0xb;
-                    }
-                }
+            case EW_MOON_GUIDE:
+                earthwalker_chooseMoonGuideSequence(obj, state, &sequence);
                 break;
-            case 11:
-                if ((*gMapEventInterface)->getMapAct(ewObj->anim.mapEventSlot) == 2)
-                {
-                    if (ewState->lastTriggeredState == 0x1c)
-                    {
-                        newState = 0x1d;
-                    }
-                    else if (ewState->lastTriggeredState == 0x1d)
-                    {
-                        newState = 0x1e;
-                    }
-                    else if (ewState->lastTriggeredState == 0x1e)
-                    {
-                        newState = 0x1f;
-                    }
-                    else
-                    {
-                        newState = 0x1c;
-                    }
-                }
-                else if ((s32)mainGetBit(0xc90) != 0)
-                {
-                    newState = 0x13;
-                }
-                else if ((s32)mainGetBit(0xc36) != 0)
-                {
-                    if (ewState->lastTriggeredState == 0x11)
-                    {
-                        newState = 0x12;
-                    }
-                    else
-                    {
-                        newState = 0x11;
-                    }
-                }
-                else if ((s32)mainGetBit(GAMEBIT_ITEM_SuperQuake_Got) != 0)
-                {
-                    newState = 0x10;
-                }
-                else if ((s32)mainGetBit(GAMEBIT_WC_FoundKing) != 0)
-                {
-                    newState = 0x10;
-                }
+            case EW_SUN_GUIDE:
+                earthwalker_chooseSunGuideSequence(obj, state, &sequence);
                 break;
-            case 1:
-                if ((*gMapEventInterface)->getMapAct(ewObj->anim.mapEventSlot) == 2)
-                {
-                    if ((s32)mainGetBit(GAMEBIT_Tricky_SaidGoodBye) != 0)
-                    {
-                        ewObj->anim.resetHitboxFlags |= INTERACT_FLAG_DISABLED;
-                        newState = -1;
-                    }
-                    else if ((s32)mainGetBit(GAMEBIT_WC_PlacedSunMoonStones) != 0)
-                    {
-                        newState = 9;
-                    }
-                    else
-                    {
-                        newState = 8;
-                    }
-                }
-                else if ((s32)mainGetBit(0xc90) != 0)
-                {
-                    newState = 7;
-                }
-                else if ((s32)mainGetBit(0xc36) != 0)
-                {
-                    newState = 6;
-                }
-                else if ((s32)mainGetBit(GAMEBIT_ITEM_SuperQuake_Got) != 0)
-                {
-                    newState = 5;
-                }
-                else
-                {
-                    newState = 0;
-                }
+            case EW_KING:
+                earthwalker_chooseKingSequence(obj, &sequence);
                 break;
-            case 3:
-                newState = 0;
+            case EW_UNPLACED_3:
+                sequence = 0;
                 break;
-            case 2:
-                newState = 0;
+            case EW_UNPLACED_2:
+                sequence = 0;
                 break;
-            case 4:
-                newState = 0;
+            case EW_GUARD_ROLL:
+                sequence = EW_HINT_ROLL;
                 break;
-            case 5:
-                newState = 1;
+            case EW_GUARD_HEAD_VIEW:
+                sequence = EW_HINT_HEAD_VIEW;
                 break;
-            case 6:
-                newState = 2;
+            case EW_GUARD_SIDESTEP:
+                sequence = EW_HINT_SIDESTEP;
                 break;
-            case 7:
-                newState = 3;
+            case EW_GUARD_SPIRITS:
+                sequence = EW_HINT_SPIRITS;
                 break;
-            case 8:
-                if (mainGetBit(GAMEBIT_K1_SHRINE_DOOR_DIALOGUE_DONE) == 0)
-                {
-                    newState = 4;
+            case EW_GUARD_SHRINE:
+                if (mainGetBit(GAMEBIT_K1_SHRINE_DOOR_DIALOGUE_DONE) == 0) {
+                    sequence = EW_HINT_SHRINE;
                     buttonDisable(0, PAD_BUTTON_A);
                     mainSetBits(GAMEBIT_K1_SHRINE_DOOR_DIALOGUE_DONE, 1);
-                }
-                else
-                {
-                    newState = 0;
+                } else {
+                    sequence = EW_HINT_ROLL;
                 }
                 break;
             }
-            if (newState != -1)
-            {
+
+            if (sequence != EW_NO_SEQUENCE) {
                 buttonDisable(0, PAD_BUTTON_A);
-                (*gObjectTriggerInterface)->runSequence(newState, (void*)obj, -1);
-                ewState->lastTriggeredState = newState;
+                (*gObjectTriggerInterface)->runSequence(sequence, obj, -1);
+                state->lastSequence = sequence;
             }
         }
         break;
     }
 
-    ObjAnim_AdvanceCurrentMove(obj, gEarthWalkerAnimAdvanceRate, timeDelta, 0);
+    ObjAnim_AdvanceCurrentMove(obj, 0.005f, timeDelta, NULL);
 }
-void earthwalker_init(GameObject* obj, EarthWalkerPlacement* setup)
-{
-    EarthWalkerState* ewState = obj->extra;
-    int local;
 
-    local = gEarthWalkerMoveBlendData;
-    obj->animEventCallback = earthwalker_SeqFn;
-    dll_2E_initState(obj, &ewState->moveLib, -8192, 12743, 2);
-    dll_2E_setMoveTables(&ewState->moveLib, 0, &local, 2);
-    /* moveLib state+0x614: head look-at only engages while the target is
-     * within this distance (live-verified in Dolphin - drop it below the
-     * player distance and the head snaps back to neutral). */
-    dll_2E_setLookAtMaxDistance(&ewState->moveLib, gEarthWalkerLookAtMaxDistance);
-    ewState->moveLib.modeBits |= 2;
-    obj->anim.rotX = (s16)(setup->spawnRot << 8);
-    ewState->encounterType = setup->encounterType;
-    if (ewState->encounterType == 1)
-    {
-        if ((int)mainGetBit(GAMEBIT_WC_FoundKing) != 0 || (*gMapEventInterface)->getMapAct(obj->anim.mapEventSlot) == 2)
-        {
-            ewState->interactionState = 2;
+void earthwalker_init(GameObject* obj, EarthWalkerPlacement* setup) {
+    EarthWalkerState* state = obj->extra;
+    EarthWalkerPitchLimits pitchLimits = sEarthWalkerPitchLimits;
+
+    obj->animEventCallback = earthwalker_seqFn;
+    dll_2E_initState(obj, &state->moveLib, -8192, 12743, ARRAY_SIZE(pitchLimits.degrees));
+    dll_2E_setMoveTables(&state->moveLib, NULL, pitchLimits.degrees, ARRAY_SIZE(pitchLimits.degrees));
+    dll_2E_setLookAtMaxDistance(&state->moveLib, 150.0f);
+    state->moveLib.modeBits |= MOVELIB_STOP_WHEN_ALIGNED;
+    obj->anim.rotX = (s16)(setup->yaw << 8);
+    state->encounterType = setup->encounterType;
+
+    if (state->encounterType == EW_KING) {
+        if (earthwalker_hasFoundKing() || earthwalker_isReturnVisit(obj)) {
+            state->interactionState = EW_TALK;
+        } else {
+            state->interactionState = EW_WAIT_FOR_KING_INTRO;
         }
-        else
-        {
-            ewState->interactionState = 0;
-        }
+    } else {
+        state->interactionState = EW_TALK;
     }
-    else
-    {
-        ewState->interactionState = 2;
-    }
-    ewState->lastTriggeredState = -1;
+    state->lastSequence = EW_NO_SEQUENCE;
 }
 
-void earthwalker_release(void)
-{
+void earthwalker_release(void) {
 }
 
-void earthwalker_initialise(void)
-{
-}
-
-int dll_28B_substateHandler3(GameObject* obj, BaddieState* ai)
-{
-    Dll28BState* state = obj->extra;
-
-    if (ai->moveJustStartedB != 0)
-    {
-        state->flagsAC0 &= ~1;
-        (*gPlayerInterface)->setState((void*)obj, (void*)ai, 3);
-    }
-    else if (ai->moveDone != 0)
-    {
-        return 3;
-    }
-    return 0;
-}
-
-int dll_28B_substateHandler2(GameObject* obj, BaddieState* ai)
-{
-    Dll28BState* state = obj->extra;
-    f32 dist;
-
-    if (ai->moveJustStartedB != 0)
-    {
-        state->flagsAC0 |= 1;
-        (*gPlayerInterface)->setState((void*)obj, (void*)ai, 1);
-    }
-    state->randomTimer -= timeDelta;
-    dist = state->playerDistance;
-    if (dist > gWcEarthWalkerFarPlayerDistance)
-    {
-        return 2;
-    }
-    if (dist < gWcEarthWalkerNearPlayerDistance)
-    {
-        if (state->randomTimer <= gWcEarthWalkerIdleTimerThreshold)
-        {
-            state->randomTimer = randomGetRange(0x78, 0xfa);
-            return 4;
-        }
-    }
-    return 0;
-}
-
-int dll_28B_substateHandler1(GameObject* obj, BaddieState* ai)
-{
-    Dll28BState* state = obj->extra;
-    RomCurveWalker* route = &state->route;
-
-    if (ai->moveJustStartedB != 0)
-    {
-        state->flagsAC0 &= ~1;
-        (*gPlayerInterface)->setState((void*)obj, (void*)ai, 2);
-    }
-    if (Curve_AdvanceAlongPath(&route->curve, gWcEarthWalkerCurveAdvanceStep) != 0 || route->curve.idx != 0)
-    {
-        (*gRomCurveInterface)->goNextPoint(route);
-    }
-    if (state->playerDistance < gWcEarthWalkerApproachPlayerDistance)
-    {
-        return 3;
-    }
-    return 0;
-}
-
-/*
- * DLL 0x28B state-machine handlers (installed by dll_028B_initialise into
- * gDll28BStateHandlers / gDll28BSubstateHandlers; driven each frame by
- * gPlayerInterface->update). Each returns the next state index (0 = stay).
- * `ai` is the BaddieState at obj->extra (== the local `state` pointer); the
- * The slot at 0x14 is setState().
- *
- *   stateHandler:    0 -> next state 2; 1/3 set moveSpeed on (re)entry,
- *                    3 also faces the player; 2 = locomotion: drives the
- *                    object along the ROM-curve route and samples root motion.
- *   substateHandler: 0 -> next state 2; 1 = follow curve, advancing points,
- *                    -> 3 when the player is within range; 2 = idle/watch,
- *                    -> 2 when player far, -> 4 (after a random 120..250
- *                    frame timer) when near; 3 requests setState 3 and
- *                    -> 3 when the move finishes.
- */
-int dll_28B_substateHandler0(void)
-{
-    return 0x2;
-}
-
-int dll_28B_stateHandler3(GameObject* obj, BaddieState* ai)
-{
-    GameObject* player = (GameObject*)Obj_GetPlayerObject();
-
-    if (ai->moveJustStartedA != 0)
-    {
-        ai->moveSpeed = gWcEarthWalkerChaseMoveSpeed;
-        getAngle(obj->anim.localPosX - player->anim.localPosX, obj->anim.localPosZ - player->anim.localPosZ);
-    }
-    return 0;
-}
-
-int dll_28B_stateHandler2(GameObject* obj, BaddieState* ai)
-{
-    Dll28BState* state = obj->extra;
-
-    obj->anim.velocityX = oneOverTimeDelta * (state->route.curve.sample[0] - obj->anim.localPosX);
-    obj->anim.velocityZ = oneOverTimeDelta * (state->route.curve.sample[2] - obj->anim.localPosZ);
-    obj->anim.localPosX = state->route.curve.sample[0];
-    obj->anim.localPosZ = state->route.curve.sample[2];
-    obj->anim.rotX = getAngle(-state->route.curve.tangent[0], -state->route.curve.tangent[2]);
-    ObjAnim_SampleRootCurvePhase(
-        &obj->anim, sqrtf(obj->anim.velocityX * obj->anim.velocityX + obj->anim.velocityZ * obj->anim.velocityZ),
-        &ai->moveSpeed);
-    return 0;
-}
-
-int dll_28B_stateHandler1(GameObject* obj, BaddieState* ai)
-{
-    if (ai->moveJustStartedA != 0)
-    {
-        ai->moveSpeed = gWcEarthWalkerWalkMoveSpeed;
-    }
-    return 0;
-}
-
-int dll_28B_stateHandler0(void)
-{
-    return 0x2;
+void earthwalker_initialise(void) {
 }
 
 OBJECT_INIT_ADAPTER(gEarthWalkerObjDescriptorInitAdapter, earthwalker_init, obj, placement)

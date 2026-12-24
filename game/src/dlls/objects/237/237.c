@@ -5,13 +5,16 @@
  * either apply their pickup immediately or ask the player object to confirm
  * it. Idle items spin or emit particles; launched items use path-controlled
  * bounce motion until they settle.
+ *
+ * In CloudRunner Fortress each CFPowerCrys pickup shares its hide bit with
+ * the chest's opened bit. A nearby TrigBits grants the inventory item.
  */
 #include "dlls/objects/237.h"
 #include "dolphin/math.h"
 #include "main/audio/sfx_trigger_ids.h"
 #include "main/dll/ppcwgpipe_struct.h"
 #include "main/dll/partfx_interface.h"
-#include "main/dll/path_control_interface.h"
+#include "main/dll/obj_collision.h"
 #include "main/dll/player.h"
 #include "main/dll_000A_expgfx.h"
 #include "main/frame_timing.h"
@@ -41,7 +44,7 @@
 #define COLLECTIBLE_PICKUP_CATEGORY_ITEM   1
 #define COLLECTIBLE_PICKUP_CATEGORY_HEALTH 4
 
-#define COLLECTIBLE_OBJECT_TYPE_ID   0x13
+#define COLLECTIBLE_OBJECT_TYPE_ID 0x13
 
 #define COLLECTIBLE_NO_GAME_BIT              -1
 #define COLLECTIBLE_HIT_REGION_UNRESOLVED    -2
@@ -60,9 +63,14 @@
 #define COLLECTIBLE_DEFAULT_PICKUP_RADIUS 15.0f
 #define COLLECTIBLE_PATH_CONFIG           0x40006
 
-static u8 sCollectiblePathData[12] = {0};
-static const f32 sCollectiblePathRadius = 3.0f;
-static const u8 sCollectiblePathByte[1] = {5};
+static f32 sCollectibleTerrainPoint[3] = {0.0f, 0.0f, 0.0f};
+
+typedef struct CollectibleCollisionSetup {
+    f32 radius;
+} CollectibleCollisionSetup;
+
+static const CollectibleCollisionSetup sCollectibleCollisionSetup = {3.0f};
+static const u8 sCollectibleTerrainQueryType[1] = {5};
 
 /*
  * The collectible notifies the player when it is in range; the player replies
@@ -181,7 +189,7 @@ void collectible_applyPickup(GameObject* obj) {
         case COLLECTIBLE_SEQ_ID_MOON_SEED: {
             s8 count = mainGetBit(GAMEBIT_ITEM_MoonSeed_Count);
             if (count < 7) {
-                count = count + 1;
+                count += 1;
             }
             mainSetBits(GAMEBIT_ITEM_MoonSeed_Count, count);
             itemPickupDoParticleFx(obj, 1.0f, 6, 40);
@@ -242,9 +250,9 @@ void collectible_updateLooseMotion(GameObject* obj) {
         objMove(obj, obj->anim.velocityX * frameCount, obj->anim.velocityY * frameCount,
                 obj->anim.velocityZ * frameCount);
     }
-    (*gPathControlInterface)->update(obj, &state->pathState, timeDelta);
-    (*gPathControlInterface)->apply(obj, &state->pathState);
-    (*gPathControlInterface)->advance(obj, &state->pathState, timeDelta);
+    (*gObjCollisionInterface)->updateQueryBounds(obj, &state->pathState, timeDelta);
+    (*gObjCollisionInterface)->gatherTrackTriangles(obj, &state->pathState);
+    (*gObjCollisionInterface)->resolve(obj, &state->pathState, timeDelta);
     if (state->pathState.surfaceCounter != 0) {
         f32 inverseVelocityX = -obj->anim.velocityX;
         f32 inverseVelocityY = -obj->anim.velocityY;
@@ -253,9 +261,9 @@ void collectible_updateLooseMotion(GameObject* obj) {
                           inverseVelocityZ * inverseVelocityZ);
         if (speed != 0.0f) {
             f32 inverseSpeed = 1.0f / speed;
-            inverseVelocityX = inverseVelocityX * inverseSpeed;
-            inverseVelocityY = inverseVelocityY * inverseSpeed;
-            inverseVelocityZ = inverseVelocityZ * inverseSpeed;
+            inverseVelocityX *= inverseSpeed;
+            inverseVelocityY *= inverseSpeed;
+            inverseVelocityZ *= inverseSpeed;
         }
         {
             f32 normalX = state->pathState.segmentHits.planes[0][0];
@@ -285,7 +293,7 @@ void collectible_updateLooseMotion(GameObject* obj) {
         }
     } else {
         f32 airFriction = 0.99f;
-        obj->anim.velocityY = obj->anim.velocityY * airFriction;
+        obj->anim.velocityY *= airFriction;
         obj->anim.velocityY = -(0.07f * timeDelta - obj->anim.velocityY);
     }
 }
@@ -320,7 +328,7 @@ void collectible_updateIdleMotion(GameObject* obj) {
     case 0x27f:
         if (state->playerDistance < 200.0f) {
             if ((int)randomGetRange(0, 10) == 0) {
-                (*gPartfxInterface)->spawnObject((void*)obj, COLLECTIBLE_PARTFX_IDLE, NULL, 2, -1, NULL);
+                (*gPartfxInterface)->spawnEffect(obj, COLLECTIBLE_PARTFX_IDLE, NULL, 2, -1, NULL);
             }
             obj->anim.rotX += (s16)(182.0f * timeDelta);
         }
@@ -374,7 +382,7 @@ int collectible_SeqFn(GameObject* obj, int unused, ObjSeqState* animUpdate) {
                 spawn.posX = z;
                 spawn.posY = z;
                 spawn.posZ = z;
-                (*gPartfxInterface)->spawnObject((void*)obj, COLLECTIBLE_PARTFX_SCATTER, &spawn, 1, -1, NULL);
+                (*gPartfxInterface)->spawnEffect(obj, COLLECTIBLE_PARTFX_SCATTER, &spawn, 1, -1, NULL);
             }
         }
     }
@@ -410,8 +418,7 @@ void collectible_checkProximityPickup(GameObject* obj, CollectibleState* state) 
         switch (obj->anim.romDefNo) {
         case COLLECTIBLE_ITEM_ENERGY_EGG:
             if (mainGetBit(GAMEBIT_SawBigHealth) == 0) {
-                ObjMsg_SendToObject(player, COLLECTIBLE_MSG_IN_RANGE, (void*)obj,
-                                    (uintptr_t)&state->pickupMsgValue);
+                ObjMsg_SendToObject(player, COLLECTIBLE_MSG_IN_RANGE, (void*)obj, &state->pickupMsgValue);
                 mainSetBits(GAMEBIT_SawBigHealth, 1);
             } else {
                 collectible_applyPickup(obj);
@@ -426,8 +433,7 @@ void collectible_checkProximityPickup(GameObject* obj, CollectibleState* state) 
         case 0x2da:
         case COLLECTIBLE_ITEM_APPLE:
             if (mainGetBit(GAMEBIT_SawApple) == 0) {
-                ObjMsg_SendToObject(player, COLLECTIBLE_MSG_IN_RANGE, (void*)obj,
-                                    (uintptr_t)&state->pickupMsgValue);
+                ObjMsg_SendToObject(player, COLLECTIBLE_MSG_IN_RANGE, (void*)obj, &state->pickupMsgValue);
                 mainSetBits(GAMEBIT_SawApple, 1);
             } else {
                 collectible_applyPickup(obj);
@@ -436,8 +442,7 @@ void collectible_checkProximityPickup(GameObject* obj, CollectibleState* state) 
             break;
         case COLLECTIBLE_SEQ_ID_MOON_SEED:
             if (mainGetBit(GAMEBIT_CollectedFlag09A8) == 0) {
-                ObjMsg_SendToObject(player, COLLECTIBLE_MSG_IN_RANGE, (void*)obj,
-                                    (uintptr_t)&state->pickupMsgValue);
+                ObjMsg_SendToObject(player, COLLECTIBLE_MSG_IN_RANGE, (void*)obj, &state->pickupMsgValue);
                 mainSetBits(GAMEBIT_CollectedFlag09A8, 1);
             } else {
                 collectible_applyPickup(obj);
@@ -447,10 +452,8 @@ void collectible_checkProximityPickup(GameObject* obj, CollectibleState* state) 
         default:
             if (ObjTrigger_IsSet(obj) != 0) {
                 mainSetBits(GAMEBIT_EnableCMenu, 1);
-                state->pickupMsgValue =
-                    ObjAnim_ReadPlacementS16(&obj->anim, &placement->collectGameBit);
-                ObjMsg_SendToObject(player, COLLECTIBLE_MSG_IN_RANGE, (void*)obj,
-                                    (uintptr_t)&state->pickupMsgValue);
+                state->pickupMsgValue = ObjAnim_ReadPlacementS16(&obj->anim, &placement->collectGameBit);
+                ObjMsg_SendToObject(player, COLLECTIBLE_MSG_IN_RANGE, (void*)obj, &state->pickupMsgValue);
                 state->pickupLatch |= COLLECTIBLE_PICKUP_LATCHED;
                 if (obj->anim.modelState != NULL) {
                     obj->anim.modelState->flags = OBJ_MODEL_STATE_SHADOW_FADE_OUT;
@@ -471,7 +474,7 @@ int collectible_getObjectTypeId(void) {
 }
 
 void collectible_free(GameObject* obj) {
-    (*gExpgfxInterface)->freeSource2((uintptr_t)obj);
+    (*gExpgfxInterface)->freeSource2(obj);
     objFreeObjectType(obj, COLLECTIBLE_OBJECT_GROUP);
 }
 
@@ -482,8 +485,7 @@ void collectible_render(GameObject* obj, int fwdArg2, int fwdArg3, int fwdArg4, 
     if (visible != 0 && state->despawnTimer == zero && obj->userData1 == 0 &&
         (obj->anim.romDefNo == COLLECTIBLE_SEQ_ID_TRUTH_HORN || state->visibilityBitClear == 0)) {
         if ((obj->anim.modelInstance->flags & OBJDEF_FLAG_COLLECTIBLE_TINTED) != 0 && state->useColor != 0) {
-            objSetColorFilter(state->colorR, state->colorG,
-                        state->colorB);
+            objSetColorFilter(state->colorR, state->colorG, state->colorB);
         }
         objRenderModelAndHitVolumes(obj, fwdArg2, fwdArg3, fwdArg4, fwdArg5, 1.0f);
         if (obj->anim.romDefNo == COLLECTIBLE_SEQ_ID_FIRE_CRYSTAL) {
@@ -499,6 +501,7 @@ void collectible_hitDetect(GameObject* obj) {
 void collectible_update(GameObject* obj) {
     CollectibleState* state = obj->extra;
     ObjHitsPriorityState* hitState;
+    GameObject* messageParam;
     int messageId;
     int hideFrames;
     f32 timer;
@@ -541,7 +544,7 @@ void collectible_update(GameObject* obj) {
             return;
         }
     }
-    while (ObjMsg_Pop(obj, (u32*)&messageId, NULL, NULL) != 0) {
+    while (ObjMsg_Pop(obj, (u32*)&messageId, &messageParam, NULL) != 0) {
         switch (messageId) {
         case COLLECTIBLE_MSG_PICKUP:
             collectible_applyPickup(obj);
@@ -581,8 +584,7 @@ void collectible_update(GameObject* obj) {
             state->delayedMsgTimer--;
             if (state->delayedMsgTimer == 0) {
                 state->pickupMsgValue = -1;
-                ObjMsg_SendToObject(Obj_GetPlayerObject(), COLLECTIBLE_MSG_IN_RANGE, (void*)obj,
-                                    (uintptr_t)&state->pickupMsgValue);
+                ObjMsg_SendToObject(Obj_GetPlayerObject(), COLLECTIBLE_MSG_IN_RANGE, (void*)obj, &state->pickupMsgValue);
             }
         } else {
             collectible_checkProximityPickup(obj, state);
@@ -595,11 +597,11 @@ void collectible_init(GameObject* obj, CollectibleSetup* setup) {
     CollectibleState* state = obj->extra;
     int modelIndex;
     u8* modelData;
-    f32 pathRadius = sCollectiblePathRadius;
+    CollectibleCollisionSetup pathSetup = sCollectibleCollisionSetup;
     u8 pathControlByte;
 
     objAnim = &obj->anim;
-    pathControlByte = sCollectiblePathByte[0];
+    pathControlByte = sCollectibleTerrainQueryType[0];
     objAddObjectType(obj, COLLECTIBLE_OBJECT_GROUP);
     ObjMsg_AllocQueue(obj, COLLECTIBLE_MESSAGE_QUEUE_LENGTH);
     obj->anim.rotX = (s16)(setup->rotXByte << 8);
@@ -663,9 +665,10 @@ void collectible_init(GameObject* obj, CollectibleSetup* setup) {
             state->unk40 = 10.0f;
             break;
         }
-        (*gPathControlInterface)->init(&state->pathState, 0, COLLECTIBLE_PATH_CONFIG, 1);
-        (*gPathControlInterface)->setup(&state->pathState, 1, sCollectiblePathData, &pathRadius, &pathControlByte);
-        (*gPathControlInterface)->attachObject((void*)obj, &state->pathState);
+        (*gObjCollisionInterface)->init(&state->pathState, 0, COLLECTIBLE_PATH_CONFIG, 1);
+        (*gObjCollisionInterface)
+            ->setSegments(&state->pathState, 1, sCollectibleTerrainPoint, &pathSetup.radius, (s8*)&pathControlByte);
+        (*gObjCollisionInterface)->reset(obj, &state->pathState);
     }
 }
 

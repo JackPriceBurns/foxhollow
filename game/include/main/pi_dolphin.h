@@ -7,17 +7,20 @@
 #include "dolphin/os/OSThread.h"
 #include "dolphin/os/OSStopwatch.h"
 #include "main/model_engine.h"
+#include "main/video_flip.h"
 
-void piRomLoadSection(int romOffset, int mapIndex, void* destBuf);
+/* Preload a missing romlist when destBuf is NULL, otherwise unpack it using MAPS.bin metadata. */
+void piRomLoadSection(int mapsOffset, int mapIndex, void* destBuf);
 void mapsLoadTabOffsets(int firstWord, s32* offsets, int count);
 
 /* extern-cleanup: defining-file public prototypes */
 void setDisplayCopyFilter(void);
-void gxDisableGpuHangRecovery(void);
 void allocSomething32bytes(void);
 void initViewport(void);
 void tvInit(void);
-void loadModelsBin(int fileOffset, int* animCount, int* headerSize, int* amapFlag, int* dataLen, int id);
+/* Read model metadata from the selected resident archive; modelId is unused. */
+void loadModelsBin(int offsetFlags, int* animationCount, int* maxAnimationBytes, int* useCachedAnimations,
+                   int* modelBytes, int modelId);
 void* fileLoad(int id, int heap);
 void videoInit(void* rmode, int arg);
 int fileLoadToBuffer(int id, void* buffer);
@@ -37,7 +40,7 @@ extern int gPendingDvdReadCount;
 extern u8 gVideoRetracePending;
 extern int gModelsArchiveLoadCount;
 extern void* lbl_803DCD10;
-extern char* lbl_803DCD08;
+extern char* gPathSearchLastNonTrickyPoint;
 extern s16 gForceNextLoadSync;
 extern u8 gLoadFilesInitDone;
 
@@ -53,11 +56,9 @@ extern char* lbl_803DCCE0;
 extern void* gGxFifoBase;
 extern void* renderFrameBuffer;
 extern void* displayFrameBuffer;
-extern char gVideoFlipWaitQueue;
 extern int gDispCopyYScaleLines;
 extern GXColor gEfbCopyClearColor;
 extern u8 gDispCopyFilterWeights[8];
-extern char gVideoFlipQueueBuffer[10 * 3 * sizeof(void*)];
 extern f32 gFrameElapsedMs;
 extern f32 gFrameStepRemainder;
 extern u8 gGpuHangRecoveryEnabled;
@@ -71,14 +72,20 @@ extern int sMapFileNameIndexRemapTable[];
 extern GXFifoObj* gGxFifoObj;
 extern OSThread* gVideoWaitThread;
 extern OSStopwatch gFrameStopwatch;
-extern RingBufferQueue gVideoFlipQueue;
 extern u8 gLoadingScreenTextures[];
 extern char lbl_8030C6A0[0x1B8];
 
+#include "main/texture.h"
 #include "main/pi_frame.h"
 #include "main/pi_dolphin_path.h"
 
 double SeekTwiceBeforeRead(void);
+/* Select a resident archive bank and copy/unpack its entry, with DVD fallback.
+ * flagBits bit 0 skips payload transfer. ANIM/PREANIM size probes also inspect
+ * the resident packed entry and require sizeOut.
+ * Sparse MODELS/TEX tables find the next greater offset; ANIM uses adjacent entries.
+ * Resident TEX1/TEXPRE DIR records return a borrowed payload pointer. Other paths
+ * return NULL, including successful copies, so the result is not a success flag. */
 void* loadAndDecompressDataFile(int fileId, void* destBuf, int offsetFlags, u32 length, int* sizeOut, int entryIndex,
                                 u32 flagBits);
 int mapGetDirIdx(int idx);
@@ -108,23 +115,24 @@ void addSignedOverlayTexStage(u8* texture, void* texMtx, u8* color);
 void addSphereMapLitStages(void* texture, f32* texMtx, void* color, int unused);
 void addTexLayerStagesLit(void* texture, void* texMtx);
 void addLitColorStage(u8 mode);
-int addEnvMapBumpStages(void* texture, int stageCount, u8 mode, void* indirectTexture);
+int addEnvMapBumpStages(void* texture, int stageCount, u8 mode, TextureReference indirectTextureReference);
 void addSphereMapTexStage(void* textureRef, u8 intensity);
 void addLightTexReg2Stage(void* textureRef, u8 hasBaseTexture, u8 mode);
 void addAlphaLitColorReg2Stage(u8 mode);
 void addCastShadowTevStages(u8* objectInstance);
-void addProjectedLightTevStage(u8* texture, void* texMtx, int stageMode, int componentMode, int variant);
+void addProjectedLightTevStage(Texture* texture, void* texMtx, int stageMode, int componentMode, int variant);
 void addEnvMapTexCoord(int scale);
 void addWarpedNoiseTevStages(void* texture, void* texMtx);
 void addRenderOpFadeStage(void* renderOp);
 
-void mapsBinGetRomlistSize(int idx, int* out1, int* out2, int* out3, int p5);
+void mapsBinGetRomlistSize(int headerOffset, int* objectCount, int* unknown1E, int* objectBytes, int tableWordIndex);
 
 extern s16 gObjMapBlockInfo[];
 extern s16 sMapFileNameAdjacencyTable[];
 extern char sAssetIndexOverflowError[];
 
-extern uintptr_t gResourceFileBuffers[];
+/* Resident resource allocations, indexed by MldfFileId. */
+extern void* gResourceFileBuffers[];
 extern u32 gResourceFileSizes[];
 
 #endif /* MAIN_PI_DOLPHIN_H_ */

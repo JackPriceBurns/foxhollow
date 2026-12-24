@@ -3,7 +3,7 @@
  */
 #include "main/dll/dll_0046_cameramodedebug.h"
 
-#include "dolphin/math.h"
+#include "MSL_C/PPCEABI/bare/H/math_api.h"
 #include "dolphin/pad.h"
 #include "game/objects/object.h"
 #include "main/camera_interface.h"
@@ -32,7 +32,7 @@ void CameraModeDebug_update(CameraObject* camera) {
     f32 radius;
 
     move = 0.0f;
-    target = (GameObject*)camera->anim.targetObj;
+    target = (GameObject*)camera->focusObject;
     held = getButtonsHeld(0);
     if (((u16)getButtonsJustPressed(0) & PAD_BUTTON_RIGHT) != 0) {
         (*gCameraInterface)->setMode(CAMCONTROL_ACTION_DEFAULT, 0, 1, 0, NULL, 0, 0xff);
@@ -52,7 +52,7 @@ void CameraModeDebug_update(CameraObject* camera) {
         factor = (absVel > absMove) ? 0.3f : 0.08f;
         state->radiusVelocity = factor * (move - vel) + state->radiusVelocity;
     }
-    gCameraModeDebugState->orbitRadius = gCameraModeDebugState->orbitRadius + gCameraModeDebugState->radiusVelocity;
+    gCameraModeDebugState->orbitRadius += gCameraModeDebugState->radiusVelocity;
     if (gCameraModeDebugState->orbitRadius < 20.0f) {
         gCameraModeDebugState->orbitRadius = 20.0f;
     }
@@ -75,7 +75,7 @@ void CameraModeDebug_update(CameraObject* camera) {
         vy = radius * sinPitch;
         h = radius * cosPitch;
         px = h * sinYaw;
-        h = h * cosYaw;
+        h *= cosYaw;
         camera->anim.worldPosX = target->anim.worldPosX + px;
         {
             f32 base28 = 20.0f + target->anim.worldPosY;

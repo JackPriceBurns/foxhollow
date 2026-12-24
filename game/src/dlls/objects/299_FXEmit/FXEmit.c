@@ -8,6 +8,7 @@
 #include "main/debug.h"
 #include "main/dll/modgfx_interface.h"
 #include "main/dll/partfx_interface.h"
+#include "main/dll/projgfx_interface.h"
 #include "main/dll_000A_expgfx.h"
 #include "main/frame_timing.h"
 #include "main/gamebits.h"
@@ -35,32 +36,6 @@
 #define FXEMIT_INITIAL_ROTATION_SHIFT       8
 #define FXEMIT_INITIAL_SCALE                0.1f
 #define FXEMIT_RANDOM_DELAY_MAX             10
-
-typedef void (*FXEmitModelResourceSpawnFn)(GameObject* obj, int unused1, PartFxSpawnParams* unused2, u32 spawnFlags,
-                                           int modelId, void* unused3);
-typedef void (*FXEmitProjectileResourceSpawnFn)(GameObject* obj, int unused1, PartFxSpawnParams* unused2,
-                                                u32 spawnFlags, int modelId, int effectId, void* unused3);
-
-typedef struct FXEmitModelResourceVTable {
-    void* pad00;
-    FXEmitModelResourceSpawnFn spawnEffect;
-} FXEmitModelResourceVTable;
-
-typedef struct FXEmitProjectileResourceVTable {
-    void* pad00;
-    FXEmitProjectileResourceSpawnFn spawnEffect;
-} FXEmitProjectileResourceVTable;
-
-typedef struct FXEmitModelResource {
-    FXEmitModelResourceVTable* vtable;
-} FXEmitModelResource;
-
-typedef struct FXEmitProjectileResource {
-    FXEmitProjectileResourceVTable* vtable;
-} FXEmitProjectileResource;
-
-STATIC_ASSERT(offsetof(FXEmitModelResourceVTable, spawnEffect) == 0x04);
-STATIC_ASSERT(offsetof(FXEmitProjectileResourceVTable, spawnEffect) == 0x04);
 
 extern char sFXEmitDebugFormat[];
 
@@ -137,22 +112,22 @@ void FXEmit_emitEffect(GameObject* obj) {
         args.scale = 1.0f;
         if (state->emitRate > 0) {
             for (i = 0; i < state->emitRate; i++) {
-                (*gPartfxInterface)->spawnObject(obj, state->effectId, &args, spawnFlags, -1, NULL);
+                (*gPartfxInterface)->spawnEffect(obj, state->effectId, &args, spawnFlags, -1, NULL);
             }
         } else {
-            (*gPartfxInterface)->spawnObject(obj, state->alternateEffectId, &args, spawnFlags, -1, NULL);
+            (*gPartfxInterface)->spawnEffect(obj, state->alternateEffectId, &args, spawnFlags, -1, NULL);
         }
     } else {
-        FXEmitModelResource* resource;
+        ModgfxResource* resource;
         s16 effectBank = state->effectBank;
 
         if (effectBank == FXEMIT_EFFECT_BANK_PARTICLE) {
             if (state->emitRate > 0) {
                 for (i = 0; i < state->emitRate; i++) {
-                    (*gPartfxInterface)->spawnObject(obj, state->effectId, NULL, spawnFlags, -1, NULL);
+                    (*gPartfxInterface)->spawnEffect(obj, state->effectId, NULL, spawnFlags, -1, NULL);
                 }
             } else {
-                (*gPartfxInterface)->spawnObject(obj, state->effectId, NULL, spawnFlags, -1, NULL);
+                (*gPartfxInterface)->spawnEffect(obj, state->effectId, NULL, spawnFlags, -1, NULL);
             }
         } else if (effectBank == FXEMIT_EFFECT_BANK_MODEL) {
             resource = Resource_Acquire((state->effectId + FXEMIT_MODEL_RESOURCE_ID_BASE), 1);
@@ -168,14 +143,14 @@ void FXEmit_emitEffect(GameObject* obj) {
             resource = Resource_Acquire((state->effectId + FXEMIT_PROJECTILE_RESOURCE_ID_BASE), 1);
             if (state->emitRate > 0) {
                 for (i = 0; i < state->emitRate; i++) {
-                    ((FXEmitProjectileResource*)resource)
-                        ->vtable->spawnEffect(obj, 0, NULL, spawnFlags, -1,
-                                              state->effectId & FXEMIT_PROJECTILE_EFFECT_ID_MASK, NULL);
+                    ((ProjgfxResource*)resource)
+                        ->vtable->spawnEffect(obj, 0, 0, spawnFlags, -1,
+                                              state->effectId & FXEMIT_PROJECTILE_EFFECT_ID_MASK, 0);
                 }
             } else {
-                ((FXEmitProjectileResource*)resource)
-                    ->vtable->spawnEffect(obj, 0, NULL, spawnFlags, -1,
-                                          state->effectId & FXEMIT_PROJECTILE_EFFECT_ID_MASK, NULL);
+                ((ProjgfxResource*)resource)
+                    ->vtable->spawnEffect(obj, 0, 0, spawnFlags, -1, state->effectId & FXEMIT_PROJECTILE_EFFECT_ID_MASK,
+                                          0);
             }
             Resource_Release(resource);
         }
@@ -236,7 +211,7 @@ int FXEmit_getObjectTypeId(void) {
 }
 
 void FXEmit_free(GameObject* obj) {
-    (*gExpgfxInterface)->freeSource2((uintptr_t)obj);
+    (*gExpgfxInterface)->freeSource2(obj);
     (*gModgfxInterface)->freeSourceEffects(obj);
 }
 
@@ -386,8 +361,6 @@ void FXEmit_release(void) {
 
 void FXEmit_initialise(void) {
 }
-
-
 
 char sFXEmitDebugFormat[12] = "%x   %f %f\n";
 

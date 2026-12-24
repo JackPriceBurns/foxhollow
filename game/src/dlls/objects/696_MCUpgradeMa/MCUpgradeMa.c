@@ -13,7 +13,7 @@
  * sequence event it forces the staff glow to a fixed level, restores it to
  * the object's configured level, or clears it.
  */
-#include "main/dll/dll_00E2_staff.h"
+#include "dlls/objects/226.h"
 #include "main/dll/dll_02B8_mcupgradema.h"
 #include "main/dll/player_objects.h"
 #include "main/gamebits.h"
@@ -23,20 +23,17 @@
 #include "main/objseq.h"
 
 void mcupgradema_update(GameObject* obj) {
-    McUpgradeMaSetup* setup = (McUpgradeMaSetup*)obj->anim.placementData;
+    GameObject* gameObj = obj;
+    McUpgradeMaSetup* setup = (McUpgradeMaSetup*)gameObj->anim.placementData;
 
     if (mainGetBit(ObjAnim_ReadPlacementS16(&obj->anim, &setup->collectedGameBit)) != 0) {
-        obj->anim.resetHitboxFlags |= INTERACT_FLAG_DISABLED;
-        return;
-    }
-
-    if (ObjTrigger_IsSet(obj) == 0) {
+        gameObj->anim.resetHitboxFlags |= INTERACT_FLAG_DISABLED;
+    } else if (ObjTrigger_IsSet(obj) != 0) {
+        mainSetBits(ObjAnim_ReadPlacementS16(&obj->anim, &setup->collectedGameBit), 1);
+        (*gObjectTriggerInterface)->runSequence(0, obj, -1);
+    } else {
         objUpdateHitVolumeTransforms(obj);
-        return;
     }
-
-    mainSetBits(ObjAnim_ReadPlacementS16(&obj->anim, &setup->collectedGameBit), 1);
-    (*gObjectTriggerInterface)->runSequence(0, obj, -1);
 }
 
 void mcupgradema_init(GameObject* obj) {

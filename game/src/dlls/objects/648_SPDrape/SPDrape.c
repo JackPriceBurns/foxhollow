@@ -12,7 +12,7 @@
  */
 #include "sys/objects.h"
 #include "main/camera.h"
-#include "dolphin/math.h"
+#include "MSL_C/PPCEABI/bare/H/math_api.h"
 #include "main/audio/sfx_trigger_ids.h"
 #include "main/frame_timing.h"
 #include "main/dll/SP/dll_0288_spdrape.h"
@@ -59,25 +59,23 @@ void spdrape_hitDetect(void)
 {
 }
 
-const f32 gSpDrapeZero[1] = {0.0f};
+const f32 gSpDrapeZero[] = {0.0f};
 
 void spdrape_update(GameObject* obj)
 {
     SpdrapeState* state;
     GameObject* player;
 
-    state = (obj)->extra;
+    state = obj->extra;
     player = Obj_GetPlayerObject();
-    switch ((obj)->anim.currentMove)
-    {
+    switch (obj->anim.currentMove) {
     case 0: /* idle: rustle, and swing open when the player is near */
         if ((s16)(state->sfxTimer -= framesThisStep) <= 0)
         {
             Sfx_PlayFromObject(obj, SFXTRIG_propsp_6);
             state->sfxTimer = randomGetRange(0xb4, 0x12c);
         }
-        if (getXZDistanceSquared(&(obj)->anim.worldPosX, &player->anim.worldPosX) < SP_DRAPE_NEAR_RADIUS_SQ)
-        {
+        if (getXZDistanceSquared(&obj->anim.worldPosX, &player->anim.worldPosX) < SP_DRAPE_NEAR_RADIUS_SQ) {
             if (player != 0)
             {
                 if (state->planeD + (state->planeNormalX * player->anim.localPosX +
@@ -101,15 +99,12 @@ void spdrape_update(GameObject* obj)
     case 4:
         if (state->moveActive != 0)
         {
-            if (getXZDistanceSquared(&(obj)->anim.worldPosX, &player->anim.worldPosX) > SP_DRAPE_LEAVE_RADIUS)
-            {
+            if (getXZDistanceSquared(&obj->anim.worldPosX, &player->anim.worldPosX) > SP_DRAPE_LEAVE_RADIUS) {
                 ObjAnim_SetCurrentMove(obj, state->moveTable[SPDRAPE_MOVE_CLOSE],
                                        gSpDrapeZero[0], 0);
                 Sfx_PlayFromObject(obj, SFXTRIG_cagesqk11);
                 state->animSpeed = 0.0165f;
-            }
-            else
-            {
+            } else {
                 ObjAnim_SetCurrentMove(obj, state->moveTable[SPDRAPE_MOVE_HOLD],
                                        gSpDrapeZero[0], 0);
                 state->animSpeed = 0.0144f;
@@ -119,8 +114,7 @@ void spdrape_update(GameObject* obj)
     case 2: /* held open: flutter, close when the player leaves */
     case 5:
         Sfx_PlayFromObject(obj, SFXTRIG_wickhit16);
-        if (getXZDistanceSquared(&(obj)->anim.worldPosX, &player->anim.worldPosX) > SP_DRAPE_LEAVE_RADIUS)
-        {
+        if (getXZDistanceSquared(&obj->anim.worldPosX, &player->anim.worldPosX) > SP_DRAPE_LEAVE_RADIUS) {
             ObjAnim_SetCurrentMove(obj, state->moveTable[SPDRAPE_MOVE_CLOSE],
                                    gSpDrapeZero[0], 0);
             Sfx_StopObjectChannel(obj, 0x40);
@@ -130,9 +124,8 @@ void spdrape_update(GameObject* obj)
         break;
     case 3: /* closing: re-open if the player returns, else settle to idle */
     case 6:
-        if (((obj)->anim.currentMoveProgress > SP_DRAPE_REOPEN_PROGRESS) &&
-            (getXZDistanceSquared(&(obj)->anim.worldPosX, &player->anim.worldPosX) < SP_DRAPE_NEAR_RADIUS_SQ))
-        {
+        if ((obj->anim.currentMoveProgress > SP_DRAPE_REOPEN_PROGRESS) &&
+            (getXZDistanceSquared(&obj->anim.worldPosX, &player->anim.worldPosX) < SP_DRAPE_NEAR_RADIUS_SQ)) {
             if (player != 0)
             {
                 if (state->planeD + (state->planeNormalX * player->anim.localPosX +
@@ -149,9 +142,7 @@ void spdrape_update(GameObject* obj)
             ObjAnim_SetCurrentMove(obj, state->moveTable[SPDRAPE_MOVE_OPEN], gSpDrapeZero[0], 0);
             Sfx_PlayFromObject(obj, SFXTRIG_cagesqk11);
             state->animSpeed = 0.0175f;
-        }
-        else if (state->moveActive != 0)
-        {
+        } else if (state->moveActive != 0) {
             ObjAnim_SetCurrentMove(obj, 0, gSpDrapeZero[0], 0);
             state->animSpeed = 0.0072f;
             Camera_GetCurrent();

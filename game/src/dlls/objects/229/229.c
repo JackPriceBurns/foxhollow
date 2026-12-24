@@ -22,11 +22,11 @@
 #include "main/model.h"
 #include "main/model_light.h"
 #include "main/object_render.h"
-#include "main/trig.h"
+#include "MSL_C/PPCEABI/bare/H/trig16.h"
 #include "main/vecmath.h"
 #include "sys/objects.h"
 #include "sys/objects/lifecycle.h"
-#include "main/dll/dll_00E2_staff.h"
+#include "dlls/objects/226.h"
 #include "main/hud_visibility.h"
 
 #define SHIELD_NORMAL_WAVE_SCALE 0.5f
@@ -61,6 +61,11 @@
 #define SHIELD_OMNI_SCALE_TABLE_OFFSET 8
 #define SHIELD_OMNI_ALPHA_TABLE_OFFSET 12
 
+#define SHIELD_SEGMENT_ALPHA_F32_INDEX (offsetof(ShieldState, segmentAlpha) / sizeof(f32))
+#define SHIELD_SEGMENT_SCALE_F32_INDEX (offsetof(ShieldState, segmentScale) / sizeof(f32))
+#define SHIELD_SEGMENT_PHASE_S16_INDEX (offsetof(ShieldState, segmentPhase) / sizeof(s16))
+#define SHIELD_SEGMENT_RATE_S16_INDEX  (offsetof(ShieldState, segmentRate) / sizeof(s16))
+
 s16 gShieldRotXRates[SHIELD_SEGMENT_COUNT] = {-1024, -512, 512, 1024};
 s16 gOmniShieldRotXRates[SHIELD_SEGMENT_COUNT] = {-500, 50, 50, 200};
 s16 gOmniShieldRotYRates[SHIELD_SEGMENT_COUNT] = {50, -512, 50, 100};
@@ -73,8 +78,10 @@ f32 gShieldSegmentTable[SHIELD_SEGMENT_TABLE_COUNT] = {
 GameObject* Shield_spawnOmniShield(GameObject* obj, f32 rootMotionScale) {
     ObjPlacement* setup;
     GameObject* shield;
+    u8 canSetupObject;
 
-    if (Obj_IsLoadingLocked() == 0) {
+    canSetupObject = Obj_CanSetupObject();
+    if (canSetupObject == 0) {
         return NULL;
     }
     setup = Obj_AllocObjectSetup(SHIELD_SPAWN_SETUP_SIZE, SHIELD_SEQID_OMNI_SHIELD);
@@ -92,9 +99,12 @@ GameObject* Shield_spawnOmniShield(GameObject* obj, f32 rootMotionScale) {
 }
 
 void Shield_setMode(GameObject* obj, u8 mode) {
+    f32* tableCursor[1];
     ShieldState* state;
+    int i;
     GameObject* player;
     GameObject* staff;
+    tableCursor[0] = gShieldSegmentTable + SHIELD_SCALE_TABLE_OFFSET;
     state = obj->extra;
     player = Obj_GetPlayerObject();
     staff = NULL;
@@ -169,22 +179,25 @@ void Shield_setMode(GameObject* obj, u8 mode) {
             {
                 f32 amp;
                 f32 k;
-                int i;
+                f32* segmentAlphas;
                 amp = 1.0f;
                 state->fadeRate = amp;
                 i = 0;
+                segmentAlphas = tableCursor[0] + SHIELD_ALPHA_TABLE_OFFSET;
                 k = 0.5f;
                 for (; i < SHIELD_SEGMENT_COUNT; i++) {
                     f32 wave;
                     f32 sum;
+                    f32 baseScale;
                     state->segmentPhase[i] = -0x4000;
                     wave = fsin16((u16)state->segmentPhase[i]);
                     sum = amp + wave;
                     wave = sum * k;
-                    state->segmentScale[i] = gShieldSegmentTable[SHIELD_SCALE_TABLE_OFFSET + i] * wave;
-                    state->segmentAlpha[i] = gShieldSegmentTable[SHIELD_ALPHA_TABLE_OFFSET + i];
-                    state->segmentRate[i] = (s16)((f32)(int)(i * randomGetRange(SHIELD_SEGMENT_RATE_RANDOM_MIN,
-                                                                                SHIELD_SEGMENT_RATE_RANDOM_MAX)) +
+                    baseScale = tableCursor[0][i];
+                    state->segmentScale[i] = baseScale * wave;
+                    state->segmentAlpha[i] = segmentAlphas[i];
+                    state->segmentRate[i] = (s16)((f32)(i * randomGetRange(SHIELD_SEGMENT_RATE_RANDOM_MIN,
+                                                                           SHIELD_SEGMENT_RATE_RANDOM_MAX)) +
                                                   SHIELD_SEGMENT_RATE_BASE);
                 }
             }
@@ -231,22 +244,25 @@ void Shield_setMode(GameObject* obj, u8 mode) {
         }
         state->fadeTarget = 60.0f;
         {
-            int i;
+            f32* segmentAlphas;
             f32 k;
             f32 amp;
             amp = 1.0f;
             state->fadeRate = amp;
             i = 0;
+            segmentAlphas = tableCursor[0] + SHIELD_ALPHA_TABLE_OFFSET;
             k = 0.5f;
             for (; i < SHIELD_SEGMENT_COUNT; i++) {
                 f32 wave;
                 f32 sum;
+                f32 baseScale;
                 state->segmentPhase[i] = 0;
                 wave = fsin16((u16)state->segmentPhase[i]);
                 sum = amp + wave;
                 wave = sum * k;
-                state->segmentScale[i] = gShieldSegmentTable[SHIELD_SCALE_TABLE_OFFSET + i] * wave;
-                state->segmentAlpha[i] = gShieldSegmentTable[SHIELD_ALPHA_TABLE_OFFSET + i];
+                baseScale = tableCursor[0][i];
+                state->segmentScale[i] = baseScale * wave;
+                state->segmentAlpha[i] = segmentAlphas[i];
             }
         }
         Sfx_PlayFromObject(obj, SFXTRIG_lockon3_on);
@@ -267,22 +283,27 @@ void Shield_setMode(GameObject* obj, u8 mode) {
         state->fadeRate = amp;
         state->fadeMax = fade;
         {
-            int i;
+            f32* segmentScales;
+            f32* segmentAlphas;
             f32 k;
             i = 0;
+            segmentScales = tableCursor[0] + SHIELD_OMNI_SCALE_TABLE_OFFSET;
+            segmentAlphas = tableCursor[0] + SHIELD_OMNI_ALPHA_TABLE_OFFSET;
             k = 0.5f;
             for (; i < SHIELD_SEGMENT_COUNT; i++) {
                 f32 wave;
                 f32 sum;
+                f32 baseScale;
                 state->segmentPhase[i] = -0x4000;
                 wave = fsin16((u16)state->segmentPhase[i]);
                 sum = amp + wave;
                 wave = sum * k;
-                state->segmentScale[i] = gShieldSegmentTable[SHIELD_OMNI_SCALE_TABLE_OFFSET + i] * wave;
-                state->segmentAlpha[i] = gShieldSegmentTable[SHIELD_OMNI_ALPHA_TABLE_OFFSET + i];
-                state->segmentRate[i] = (s16)((f32)(int)(i * randomGetRange(SHIELD_SEGMENT_RATE_RANDOM_MIN,
-                                                                            SHIELD_SEGMENT_RATE_RANDOM_MAX)) +
-                                              SHIELD_SEGMENT_RATE_BASE);
+                baseScale = segmentScales[i];
+                state->segmentScale[i] = baseScale * wave;
+                state->segmentAlpha[i] = segmentAlphas[i];
+                state->segmentRate[i] =
+                    (s16)((f32)(i * randomGetRange(SHIELD_SEGMENT_RATE_RANDOM_MIN, SHIELD_SEGMENT_RATE_RANDOM_MAX)) +
+                          SHIELD_SEGMENT_RATE_BASE);
             }
         }
         Sfx_PlayFromObject(obj, SFXTRIG_lockon3_on);
@@ -290,21 +311,26 @@ void Shield_setMode(GameObject* obj, u8 mode) {
         break;
     }
     case SHIELD_MODE_OMNI_HIT: {
-        int i;
+        f32* segmentScales;
+        f32* segmentAlphas;
         f32 amp;
         f32 k;
         i = 0;
+        segmentScales = tableCursor[0] + SHIELD_OMNI_SCALE_TABLE_OFFSET;
+        segmentAlphas = tableCursor[0] + SHIELD_OMNI_ALPHA_TABLE_OFFSET;
         amp = 1.0f;
         k = 0.5f;
         for (; i < SHIELD_SEGMENT_COUNT; i++) {
             f32 wave;
             f32 sum;
+            f32 baseScale;
             state->segmentPhase[i] = 0x4000;
             wave = fsin16((u16)state->segmentPhase[i]);
             sum = amp + wave;
             wave = sum * k;
-            state->segmentScale[i] = gShieldSegmentTable[SHIELD_OMNI_SCALE_TABLE_OFFSET + i] * wave;
-            state->segmentAlpha[i] = gShieldSegmentTable[SHIELD_OMNI_ALPHA_TABLE_OFFSET + i];
+            baseScale = segmentScales[i];
+            state->segmentScale[i] = baseScale * wave;
+            state->segmentAlpha[i] = segmentAlphas[i];
         }
         break;
     }
@@ -329,16 +355,6 @@ void Shield_free(GameObject* obj) {
     Sfx_StopFromObject(obj, SFXTRIG_lockon3_on);
 }
 
-typedef struct ShieldParticleParams {
-    u8 pad0[8]; /* 0x00 */
-    f32 alpha;  /* 0x08 */
-    f32 pos[3]; /* 0x0C */
-} ShieldParticleParams;
-
-STATIC_ASSERT(offsetof(ShieldParticleParams, pad0) == 0x0);
-STATIC_ASSERT(offsetof(ShieldParticleParams, alpha) == 0x8);
-STATIC_ASSERT(offsetof(ShieldParticleParams, pos) == 0xC);
-STATIC_ASSERT(sizeof(ShieldParticleParams) == 0x18);
 
 void Shield_render(GameObject* obj, int fwdArg2, int fwdArg3, int fwdArg4, int fwdArg5, s8 visible) {
     ShieldState* state = obj->extra;
@@ -353,7 +369,7 @@ void Shield_render(GameObject* obj, int fwdArg2, int fwdArg3, int fwdArg4, int f
         u8 hudHiddenFrames;
         ObjModel* model;
         f32 frameDelta;
-        ShieldParticleParams particle;
+        PartFxSpawnParams particle;
         u8 savedAlpha;
         model = Obj_GetActiveModel(obj);
         savedScale = obj->anim.rootMotionScale;
@@ -411,17 +427,17 @@ void Shield_render(GameObject* obj, int fwdArg2, int fwdArg3, int fwdArg4, int f
                         particleAlpha = 1.0f;
                         for (; j < SHIELD_PARTICLE_COUNT_PER_SEGMENT; j++) {
                             f32 segmentScale = obj->anim.rootMotionScale;
-                            particle.pos[0] = particleOffsetX * segmentScale;
-                            particle.pos[1] = particleOffsetY * segmentScale;
-                            particle.pos[2] = particleOffsetZ;
+                            particle.position[0] = particleOffsetX * segmentScale;
+                            particle.position[1] = particleOffsetY * segmentScale;
+                            particle.position[2] = particleOffsetZ;
                             obj->anim.rotX += SHIELD_SEGMENT_HALF_TURN;
-                            vecRotateZXY(&obj->anim.rotX, particle.pos);
-                            particle.pos[0] += obj->anim.localPosX;
-                            particle.pos[1] += obj->anim.localPosY;
-                            particle.pos[2] += obj->anim.localPosZ;
-                            particle.alpha = particleAlpha;
+                            vecRotateZXY(&obj->anim.rotX, particle.position);
+                            particle.position[0] += obj->anim.localPosX;
+                            particle.position[1] += obj->anim.localPosY;
+                            particle.position[2] += obj->anim.localPosZ;
+                            particle.scale = particleAlpha;
                             (*gPartfxInterface)
-                                ->spawnObject(obj, SHIELD_PARTICLE_ID, &particle, SHIELD_PARTICLE_FLAGS, -1, NULL);
+                                ->spawnEffect(obj, SHIELD_PARTICLE_ID, &particle, SHIELD_PARTICLE_FLAGS, -1, NULL);
                         }
                     }
                 }
@@ -440,12 +456,14 @@ void Shield_hitDetect(GameObject* obj) {
 }
 
 void Shield_update(GameObject* obj) {
+    f32* tableCursor[1];
     ShieldState* state;
 
+    tableCursor[0] = gShieldSegmentTable + SHIELD_SCALE_TABLE_OFFSET;
     state = obj->extra;
 
     if (state->fadeValue != state->fadeTarget) {
-        state->fadeValue = state->fadeRate * timeDelta + state->fadeValue;
+        state->fadeValue += state->fadeRate * timeDelta;
         if (state->fadeRate > SHIELD_ZERO) {
             if (state->fadeValue >= state->fadeTarget) {
                 state->fadeValue = state->fadeTarget;
@@ -465,9 +483,9 @@ void Shield_update(GameObject* obj) {
         }
     }
     if (obj->anim.romDefNo == SHIELD_SEQID_OMNI_SHIELD) {
-        obj->anim.alpha = (u8)(state->fadeValue / state->fadeMax * (f32)(s32)randomGetRange(96, 127));
+        obj->anim.alpha = (u8)(state->fadeValue / state->fadeMax * randomGetRange(96, 127));
     } else {
-        obj->anim.alpha = (u8)(state->fadeValue / state->fadeMax * (f32)(s32)randomGetRange(192, 255));
+        obj->anim.alpha = (u8)(state->fadeValue / state->fadeMax * randomGetRange(192, 255));
     }
     Sfx_SetObjectSfxVolume(obj, SFXTRIG_lockon3_on, (SHIELD_SFX_VOLUME_MAX * (state->fadeValue / state->fadeMax)),
                            SHIELD_SFX_VOLUME_SCALE);
@@ -477,22 +495,39 @@ void Shield_update(GameObject* obj) {
         obj->anim.flags |= OBJANIM_FLAG_HIDDEN;
     }
     {
+        s16* stateS16;
+        f32* omniScaleCursor;
+        f32* stateF32;
+        f32* omniAlphaCursor;
+        f32* alphaCursor;
         int i;
         i = 0;
+        stateS16 = (s16*)state;
+        omniScaleCursor = tableCursor[0] + SHIELD_OMNI_SCALE_TABLE_OFFSET;
+        stateF32 = (f32*)state;
+        omniAlphaCursor = tableCursor[0] + SHIELD_OMNI_ALPHA_TABLE_OFFSET;
+        alphaCursor = tableCursor[0] + SHIELD_ALPHA_TABLE_OFFSET;
         for (; i < SHIELD_SEGMENT_COUNT; i++) {
-            state->segmentPhase[i] = (s16)((f32)state->segmentRate[i] * timeDelta + state->segmentPhase[i]);
+            stateS16[SHIELD_SEGMENT_PHASE_S16_INDEX] = (s16)((f32)stateS16[SHIELD_SEGMENT_RATE_S16_INDEX] * timeDelta +
+                                                             stateS16[SHIELD_SEGMENT_PHASE_S16_INDEX]);
             if (obj->anim.romDefNo == SHIELD_SEQID_OMNI_SHIELD) {
-                f32 wave = fsin16((u16)state->segmentPhase[i]);
+                f32 wave = fsin16(stateS16[SHIELD_SEGMENT_PHASE_S16_INDEX] & 0xffff);
                 wave = wave / 4.0f + 1.0f;
-                state->segmentScale[i] = gShieldSegmentTable[SHIELD_OMNI_SCALE_TABLE_OFFSET + i] * wave;
-                state->segmentAlpha[i] = gShieldSegmentTable[SHIELD_OMNI_ALPHA_TABLE_OFFSET + i];
+                stateF32[SHIELD_SEGMENT_SCALE_F32_INDEX] = *omniScaleCursor * wave;
+                stateF32[SHIELD_SEGMENT_ALPHA_F32_INDEX] = *omniAlphaCursor;
             } else {
-                f32 wave = fsin16((u16)state->segmentPhase[i]);
+                f32 wave = fsin16(stateS16[SHIELD_SEGMENT_PHASE_S16_INDEX] & 0xffff);
                 f32 sum = 1.0f + wave;
                 wave = sum / 2.0f;
-                state->segmentScale[i] = gShieldSegmentTable[SHIELD_SCALE_TABLE_OFFSET + i] * wave;
-                state->segmentAlpha[i] = gShieldSegmentTable[SHIELD_ALPHA_TABLE_OFFSET + i];
+                stateF32[SHIELD_SEGMENT_SCALE_F32_INDEX] = *tableCursor[0] * wave;
+                stateF32[SHIELD_SEGMENT_ALPHA_F32_INDEX] = *alphaCursor;
             }
+            stateS16++;
+            omniScaleCursor++;
+            stateF32++;
+            omniAlphaCursor++;
+            tableCursor[0]++;
+            alphaCursor++;
         }
     }
 }

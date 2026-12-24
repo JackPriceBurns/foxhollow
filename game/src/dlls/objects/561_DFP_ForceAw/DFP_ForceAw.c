@@ -133,7 +133,7 @@ void TrickyCurve_updateCooldownHit(GameObject* obj)
         if (objGetAnimState80A(player) == TRICKY_CURVE_PLAYER_ANIM_SLIDE)
         {
             mainSetBits(TRICKY_CURVE_GAMEBIT_HIT, 1);
-            (*gPartfxInterface)->spawnObject(player, TRICKY_CURVE_PARTFX_COOLDOWN, NULL, 2, -1, NULL);
+            (*gPartfxInterface)->spawnEffect(player, TRICKY_CURVE_PARTFX_COOLDOWN, NULL, 2, -1, NULL);
         }
         else
         {
@@ -244,13 +244,13 @@ void TrickyCurve_updateBurstHit(GameObject* obj)
                 mainSetBits(TRICKY_CURVE_GAMEBIT_HIT, 1);
                 Sfx_PlayFromObject(obj, TRICKY_CURVE_SFX_BURST);
             }
-            (*gPartfxInterface)->spawnObject(player, TRICKY_CURVE_PARTFX_COOLDOWN, NULL, 2, -1, NULL);
+            (*gPartfxInterface)->spawnEffect(player, TRICKY_CURVE_PARTFX_COOLDOWN, NULL, 2, -1, NULL);
         }
         else
         {
             mainSetBits(TRICKY_CURVE_GAMEBIT_HIT, 1);
-            ObjMsg_SendToObject(player, TRICKY_CURVE_MESSAGE_BURST, obj, 2);
-            (*gPartfxInterface)->spawnObject(obj, TRICKY_CURVE_PARTFX_BURST, &partfxArgs, 2, -1, NULL);
+            ObjMsg_SendToObject(player, TRICKY_CURVE_MESSAGE_BURST, obj, (void*)2);
+            (*gPartfxInterface)->spawnEffect(obj, TRICKY_CURVE_PARTFX_BURST, &partfxArgs, 2, -1, NULL);
             Sfx_PlayFromObject(obj, TRICKY_CURVE_SFX_BURST);
         }
     }
@@ -302,7 +302,7 @@ void TrickyCurve_updateCooldownTrigger(GameObject* obj)
         bound = state->rangeX;
         if (deltaX < bound)
         {
-            axisCount = axisCount + 1;
+            axisCount += 1;
         }
     }
 
@@ -311,7 +311,7 @@ void TrickyCurve_updateCooldownTrigger(GameObject* obj)
         bound = state->rangeZ;
         if (deltaZ > -bound)
         {
-            axisCount = axisCount + 1;
+            axisCount += 1;
         }
     }
     if (deltaZ > 0.0f)
@@ -319,7 +319,7 @@ void TrickyCurve_updateCooldownTrigger(GameObject* obj)
         bound = state->rangeZ;
         if (deltaZ < bound)
         {
-            axisCount = axisCount + 1;
+            axisCount += 1;
         }
     }
 
@@ -328,7 +328,7 @@ void TrickyCurve_updateCooldownTrigger(GameObject* obj)
         bound = state->rangeY;
         if (deltaY > -bound)
         {
-            axisCount = axisCount + 1;
+            axisCount += 1;
         }
     }
     if (deltaY > 0.0f)
@@ -336,7 +336,7 @@ void TrickyCurve_updateCooldownTrigger(GameObject* obj)
         bound = state->rangeY;
         if (deltaY < bound)
         {
-            axisCount = axisCount + 1;
+            axisCount += 1;
         }
     }
 
@@ -370,7 +370,7 @@ typedef struct TrickyCurveObjectDef
 #define DFPFORCEAW_MSG_PLAYER_BURST           0x60004 /* knock the player back with a burst hit */
 
 /* partfx ids spawned on the player-burst trigger: single burst flash plus a
- * 10-count spray of burst particles (same shape in both mainGetBit(0x1d9) arms) */
+ * 10-count spray of burst particles (same shape in both mainGetBit(GAMEBIT_CC_BridgeNeedBit) arms) */
 #define DFPFORCEAW_PARTFX_BURST          0x5ed /* spawned once */
 #define DFPFORCEAW_PARTFX_BURST_PARTICLE 0x5fd /* spawned 10x */
 
@@ -388,15 +388,15 @@ void TrickyCurve_updateBurstTrigger(GameObject* obj)
     PartFxSpawnParams fxParams;
     int burstParticles;
 
-    state = (obj)->extra;
+    state = obj->extra;
     player = Obj_GetPlayerObject();
     insideCount = 0;
     xSide = 0;
     ySide = 0;
     zSide = 0;
-    dx = player->anim.localPosX - (obj)->anim.localPosX;
-    dy = player->anim.localPosY - (obj)->anim.localPosY;
-    dz = player->anim.localPosZ - (obj)->anim.localPosZ;
+    dx = player->anim.localPosX - obj->anim.localPosX;
+    dy = player->anim.localPosY - obj->anim.localPosY;
+    dz = player->anim.localPosZ - obj->anim.localPosZ;
 
     if ((state->gateGameBit != -1) &&
         (mainGetBit(state->gateGameBit) != 0))
@@ -472,25 +472,25 @@ void TrickyCurve_updateBurstTrigger(GameObject* obj)
             fxParams.rotX = 0x3fff;
         }
 
-        if (mainGetBit(0x1d9) != 0)
+        if (mainGetBit(GAMEBIT_CC_BridgeNeedBit) != 0)
         {
             mainSetBits(GAMEBIT_TRICKYCURVE_PLAYER_HIT, 1);
             ObjMsg_SendToObject((void*)player, DFPFORCEAW_MSG_PLAYER_BURST, obj, 0);
-            (*gPartfxInterface)->spawnObject((void*)obj, DFPFORCEAW_PARTFX_BURST, &fxParams, 2, -1, NULL);
+            (*gPartfxInterface)->spawnEffect(obj, DFPFORCEAW_PARTFX_BURST, &fxParams, 2, -1, NULL);
             burstParticles = 9;
             do
             {
-                (*gPartfxInterface)->spawnObject((void*)obj, DFPFORCEAW_PARTFX_BURST_PARTICLE, &fxParams, 2, -1, NULL);
+                (*gPartfxInterface)->spawnEffect(obj, DFPFORCEAW_PARTFX_BURST_PARTICLE, &fxParams, 2, -1, NULL);
             } while (burstParticles-- != 0);
         }
         else
         {
-            ObjMsg_SendToObject((void*)player, DFPFORCEAW_MSG_PLAYER_BURST, obj, 1);
-            (*gPartfxInterface)->spawnObject((void*)obj, DFPFORCEAW_PARTFX_BURST, &fxParams, 2, -1, NULL);
+            ObjMsg_SendToObject((void*)player, DFPFORCEAW_MSG_PLAYER_BURST, obj, (void*)1);
+            (*gPartfxInterface)->spawnEffect(obj, DFPFORCEAW_PARTFX_BURST, &fxParams, 2, -1, NULL);
             burstParticles = 9;
             do
             {
-                (*gPartfxInterface)->spawnObject((void*)obj, DFPFORCEAW_PARTFX_BURST_PARTICLE, &fxParams, 2, -1, NULL);
+                (*gPartfxInterface)->spawnEffect(obj, DFPFORCEAW_PARTFX_BURST_PARTICLE, &fxParams, 2, -1, NULL);
             } while (burstParticles-- != 0);
         }
         mainSetBits(state->triggerGameBit, 1);
@@ -513,7 +513,7 @@ int TrickyCurve_getObjectTypeId(void)
 
 void TrickyCurve_free(GameObject* obj)
 {
-    (*gExpgfxInterface)->freeSource2((uintptr_t)obj);
+    (*gExpgfxInterface)->freeSource2(obj);
 }
 
 void TrickyCurve_render(void)
@@ -558,10 +558,8 @@ void TrickyCurve_init(GameObject* obj, u8* def)
     state->xSide = 0;
     state->ySide = 0;
     state->zSide = 0;
-    state->gateGameBit = ObjAnim_ReadPlacementS16(
-        &obj->anim, &placement->gateGameBit);
-    state->triggerGameBit = ObjAnim_ReadPlacementS16(
-        &obj->anim, &placement->triggerGameBit);
+    state->gateGameBit = ObjAnim_ReadPlacementS16(&obj->anim, &placement->gateGameBit);
+    state->triggerGameBit = ObjAnim_ReadPlacementS16(&obj->anim, &placement->triggerGameBit);
     state->cooldown = 0;
     obj->objectFlags = (u16)(obj->objectFlags | DFPFORCEAW_OBJFLAG_HITDETECT_DISABLED);
 }

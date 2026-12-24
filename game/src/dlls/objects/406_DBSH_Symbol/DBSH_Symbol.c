@@ -6,6 +6,7 @@
  */
 #include "dlls/objects/406_DBSH_Symbol.h"
 
+#include "dlls/objects/405_DBSH_Shrine.h"
 #include "dolphin/pad.h"
 #include "game/objects/object.h"
 #include "main/audio/sfx.h"
@@ -21,6 +22,36 @@
 #include "main/vecmath.h"
 #include "sys/objects.h"
 
+#define DBSH_SYMBOL_PARTNER_SEQUENCE_ID 0x20F
+#define DBSH_SYMBOL_SPIN_COMPLETE       0x7EF4
+
+#define DBSH_SYMBOL_TIMER_DURATION 0x3C
+#define DBSH_SYMBOL_YIELD_REASON   0xBD
+
+#define DBSH_SYMBOL_INPUT_PORT 0
+
+#define DBSH_SYMBOL_SPIN_IMPULSE         14.8f
+#define DBSH_SYMBOL_MAX_FORWARD_SPEED    80.0f
+#define DBSH_SYMBOL_MAX_REVERSE_SPEED    -300.0f
+#define DBSH_SYMBOL_FORWARD_DECELERATION 1.6f
+#define DBSH_SYMBOL_REVERSE_DECELERATION 10.1f
+#define DBSH_SYMBOL_ANIMATION_STEP_SCALE 7500.0f
+#define DBSH_SYMBOL_VOLUME_SPEED_SCALE   4.0f
+#define DBSH_SYMBOL_MAX_SFX_VOLUME       100
+#define DBSH_SYMBOL_INITIAL_Y_OFFSET     50.0f
+#define DBSH_SYMBOL_SFX_TIMER_SHORT_MIN  0x28
+#define DBSH_SYMBOL_SFX_TIMER_SHORT_MAX  0x64
+#define DBSH_SYMBOL_SFX_TIMER_LONG_MIN   0x78
+#define DBSH_SYMBOL_SFX_TIMER_LONG_MAX   0xF0
+#define DBSH_SYMBOL_SFX_VOLUME_SCALE     127.0f
+#define DBSH_SYMBOL_SFX_CHANNEL          0x7F
+
+typedef struct DBSHSymbolFlags {
+    u8 spinCompleted : 1;
+    u8 sequenceInactive : 1;
+    u8 unknown3F : 6;
+} DBSHSymbolFlags;
+
 typedef struct DBSHSymbolState {
     GameObject* partnerSymbol;
     f32 spinSpeed;
@@ -29,11 +60,25 @@ typedef struct DBSHSymbolState {
     s32 spinProgress;
     s32 previousSpinProgress;
     s32 sequenceHandle;
-    u8 unk20[2];
+    u8 unknown1C[2];
     s16 phase;
-    u8 flags;
-    u8 unk25[3];
+    DBSHSymbolFlags flags;
+    u8 unknown21[3];
 } DBSHSymbolState;
+
+STATIC_ASSERT(sizeof(DBSHSymbolFlags) == 0x01);
+STATIC_ASSERT(sizeof(DBSHSymbolState) == 0x24);
+STATIC_ASSERT(offsetof(DBSHSymbolState, partnerSymbol) == 0x00);
+STATIC_ASSERT(offsetof(DBSHSymbolState, spinSpeed) == 0x04);
+STATIC_ASSERT(offsetof(DBSHSymbolState, objectSfxTimer) == 0x08);
+STATIC_ASSERT(offsetof(DBSHSymbolState, playerSfxTimer) == 0x0C);
+STATIC_ASSERT(offsetof(DBSHSymbolState, spinProgress) == 0x10);
+STATIC_ASSERT(offsetof(DBSHSymbolState, previousSpinProgress) == 0x14);
+STATIC_ASSERT(offsetof(DBSHSymbolState, sequenceHandle) == 0x18);
+STATIC_ASSERT(offsetof(DBSHSymbolState, unknown1C) == 0x1C);
+STATIC_ASSERT(offsetof(DBSHSymbolState, phase) == 0x1E);
+STATIC_ASSERT(offsetof(DBSHSymbolState, flags) == 0x20);
+STATIC_ASSERT(offsetof(DBSHSymbolState, unknown21) == 0x21);
 
 typedef enum DBSHSymbolPhase {
     DBSH_SYMBOL_PHASE_HIDE = 0,
@@ -42,26 +87,13 @@ typedef enum DBSHSymbolPhase {
     DBSH_SYMBOL_PHASE_RESOLVE = 3,
 } DBSHSymbolPhase;
 
-typedef enum DBSHSymbolFlags {
-    DBSH_SYMBOL_SPIN_COMPLETED = 1 << 0,
-    DBSH_SYMBOL_SEQUENCE_INACTIVE = 1 << 1,
-} DBSHSymbolFlags;
-
-typedef enum DBSHSymbolAnimEvent {
+enum {
     DBSH_SYMBOL_ANIM_EVENT_START = 1,
-} DBSHSymbolAnimEvent;
+};
 
-STATIC_ASSERT(sizeof(DBSHSymbolState) == 0x28);
-STATIC_ASSERT(offsetof(DBSHSymbolState, partnerSymbol) == 0x00);
-STATIC_ASSERT(offsetof(DBSHSymbolState, spinSpeed) == 0x08);
-STATIC_ASSERT(offsetof(DBSHSymbolState, spinProgress) == 0x14);
-STATIC_ASSERT(offsetof(DBSHSymbolState, sequenceHandle) == 0x1C);
-STATIC_ASSERT(offsetof(DBSHSymbolState, phase) == 0x22);
-STATIC_ASSERT(offsetof(DBSHSymbolState, flags) == 0x24);
+u8 gDBSHSymbolScuffSfxEnabled = 1;
 
-static u8 gDBSHSymbolScuffSfxEnabled = 1;
-
-static int dbshSymbol_processAnimEvents(GameObject* obj, int unused, ObjSeqState* animUpdate) {
+int dbshSymbol_processAnimEvents(GameObject* obj, int unused, ObjSeqState* animUpdate) {
     int volume;
     GameObject** objectList;
     int objectIndex;
@@ -74,25 +106,27 @@ static int dbshSymbol_processAnimEvents(GameObject* obj, int unused, ObjSeqState
     (void)unused;
     state = obj->extra;
     player = Obj_GetPlayerObject();
-    Sfx_SetObjectSfxVolume(obj, SFXTRIG_blockscrape_lp, 10, 127.0f);
+    Sfx_SetObjectSfxVolume(obj, SFXTRIG_blockscrape_lp, 10, DBSH_SYMBOL_SFX_VOLUME_SCALE);
     Sfx_KeepAliveLoopedObjectSound(obj, SFXTRIG_blockscrape_lp);
     animUpdate->movementState = 0;
     for (i = 0; i < animUpdate->eventCount; i++) {
         if (animUpdate->eventIds[i] == DBSH_SYMBOL_ANIM_EVENT_START) {
-            gameTimerInit(0x1D, 0x3C);
-            timerSetToCountUp();
-            state->flags &= ~DBSH_SYMBOL_SEQUENCE_INACTIVE;
+            gameTimerInit(GAME_TIMER_COUNT_DOWN | GAME_TIMER_LOOP_SOUND |
+                          GAME_TIMER_END_SOUND | GAME_TIMER_DISPLAY,
+                          DBSH_SYMBOL_TIMER_DURATION);
+            gameTimerResume();
+            state->flags.sequenceInactive = 0;
             obj->anim.modelState->flags |= OBJ_MODEL_STATE_SHADOW_VISIBLE;
         }
     }
-    if ((state->flags & DBSH_SYMBOL_SEQUENCE_INACTIVE) != 0) {
+    if (state->flags.sequenceInactive != 0) {
         return 0;
     }
     if (state->partnerSymbol == NULL) {
         objectList = ObjList_GetObjects(&objectIndex, &objectCount);
         while (objectIndex < objectCount) {
             state->partnerSymbol = objectList[objectIndex];
-            if (state->partnerSymbol->anim.romDefNo == 0x20F) {
+            if (state->partnerSymbol->anim.romDefNo == DBSH_SYMBOL_PARTNER_SEQUENCE_ID) {
                 break;
             }
             objectIndex++;
@@ -104,25 +138,26 @@ static int dbshSymbol_processAnimEvents(GameObject* obj, int unused, ObjSeqState
     for (i = 0; i < framesThisStep; i++) {
         if (isGameTimerDisabled() != 0) {
             Sfx_PlayFromObject(obj, SFXTRIG_wp_iceywindlp16);
-            state->flags &= ~DBSH_SYMBOL_SPIN_COMPLETED;
-            state->flags |= DBSH_SYMBOL_SEQUENCE_INACTIVE;
-            (*gObjectTriggerInterface)->yield(animUpdate, 0xBD);
+            state->flags.spinCompleted = 0;
+            state->flags.sequenceInactive = 1;
+            (*gObjectTriggerInterface)->yield(animUpdate, DBSH_SYMBOL_YIELD_REASON);
         }
-        buttons = getButtonsJustPressedIfNotBusy(0);
+        buttons = getButtonsJustPressedIfNotBusy(DBSH_SYMBOL_INPUT_PORT);
         if ((buttons & PAD_BUTTON_A) != 0) {
-            state->spinSpeed += 14.8f;
+            state->spinSpeed += DBSH_SYMBOL_SPIN_IMPULSE;
         }
-        if (state->spinSpeed > 80.0f) {
-            state->spinSpeed = 80.0f;
+        if (state->spinSpeed > DBSH_SYMBOL_MAX_FORWARD_SPEED) {
+            state->spinSpeed = DBSH_SYMBOL_MAX_FORWARD_SPEED;
         }
-        state->spinProgress = (int)((f32)state->spinProgress + state->spinSpeed);
-        if (state->spinProgress >= 0x7EF4) {
+        state->spinProgress += state->spinSpeed;
+        if (state->spinProgress >= DBSH_SYMBOL_SPIN_COMPLETE) {
             gameTimerStop();
             Sfx_PlayFromObject(obj, SFXTRIG_wp_iceywindlp16);
             ObjAnim_SetCurrentMove(player, 0, 0.0f, 0);
-            state->flags |= DBSH_SYMBOL_SPIN_COMPLETED | DBSH_SYMBOL_SEQUENCE_INACTIVE;
-            state->spinProgress = 0x7EF4;
-            (*gObjectTriggerInterface)->yield(animUpdate, 0xBD);
+            state->flags.spinCompleted = 1;
+            state->flags.sequenceInactive = 1;
+            state->spinProgress = DBSH_SYMBOL_SPIN_COMPLETE;
+            (*gObjectTriggerInterface)->yield(animUpdate, DBSH_SYMBOL_YIELD_REASON);
             return 0;
         }
         (*gObjectTriggerInterface)->setXrot(state->sequenceHandle, state->spinProgress);
@@ -132,24 +167,25 @@ static int dbshSymbol_processAnimEvents(GameObject* obj, int unused, ObjSeqState
                 state->spinSpeed = 0.0f;
             }
             state->previousSpinProgress = state->spinProgress;
-            if (state->spinSpeed > -300.0f) {
-                state->spinSpeed -= 10.1f;
+            if (state->spinSpeed > DBSH_SYMBOL_MAX_REVERSE_SPEED) {
+                state->spinSpeed -= DBSH_SYMBOL_REVERSE_DECELERATION;
             }
             return 0;
         }
-        if (state->spinSpeed > -80.0f) {
-            state->spinSpeed -= 1.6f;
+        if (state->spinSpeed > -DBSH_SYMBOL_MAX_FORWARD_SPEED) {
+            state->spinSpeed -= DBSH_SYMBOL_FORWARD_DECELERATION;
         }
         if (ObjAnim_AdvanceCurrentMove(
-                player, ((f32)state->spinProgress - state->previousSpinProgress) / 7500.0f, timeDelta, NULL) != 0) {
+                player, ((f32)state->spinProgress - state->previousSpinProgress) / DBSH_SYMBOL_ANIMATION_STEP_SCALE,
+                timeDelta, NULL) != 0) {
             if (player->anim.currentMoveProgress < 0.0f) {
-                player->anim.currentMoveProgress =
-                    1.0f + player->anim.currentMoveProgress;
+                player->anim.currentMoveProgress = 1.0f + player->anim.currentMoveProgress;
             }
         }
         if (state->partnerSymbol != NULL) {
             if (ObjAnim_AdvanceCurrentMove(state->partnerSymbol,
-                                           -((f32)state->spinProgress - state->previousSpinProgress) / 7500.0f,
+                                           -((f32)state->spinProgress - state->previousSpinProgress) /
+                                               DBSH_SYMBOL_ANIMATION_STEP_SCALE,
                                            timeDelta, NULL) != 0) {
                 f32 partnerProgress = state->partnerSymbol->anim.currentMoveProgress;
                 if (partnerProgress < 0.0f) {
@@ -163,10 +199,9 @@ static int dbshSymbol_processAnimEvents(GameObject* obj, int unused, ObjSeqState
     if (state->playerSfxTimer < 0.0f) {
         if (state->spinSpeed < 0.0f) {
             state->playerSfxTimer =
-                (f32)randomGetRange(0x28, 0x64);
+                randomGetRange(DBSH_SYMBOL_SFX_TIMER_SHORT_MIN, DBSH_SYMBOL_SFX_TIMER_SHORT_MAX);
         } else {
-            state->playerSfxTimer =
-                (f32)randomGetRange(0x78, 0xF0);
+            state->playerSfxTimer = randomGetRange(DBSH_SYMBOL_SFX_TIMER_LONG_MIN, DBSH_SYMBOL_SFX_TIMER_LONG_MAX);
         }
         Sfx_PlayFromObject(player, SFXTRIG_literun116_var);
     }
@@ -174,53 +209,54 @@ static int dbshSymbol_processAnimEvents(GameObject* obj, int unused, ObjSeqState
     if (state->objectSfxTimer < 0.0f) {
         if (state->spinSpeed > 0.0f) {
             state->objectSfxTimer =
-                (f32)randomGetRange(0x28, 0x64);
+                randomGetRange(DBSH_SYMBOL_SFX_TIMER_SHORT_MIN, DBSH_SYMBOL_SFX_TIMER_SHORT_MAX);
         } else {
-            state->objectSfxTimer =
-                (f32)randomGetRange(0x78, 0xF0);
+            state->objectSfxTimer = randomGetRange(DBSH_SYMBOL_SFX_TIMER_LONG_MIN, DBSH_SYMBOL_SFX_TIMER_LONG_MAX);
         }
         Sfx_PlayFromObject(obj, SFXTRIG_spotfox03);
     }
     {
-        f32 absoluteSpeed =
-            (4.0f * state->spinSpeed >= 0.0f) ? 4.0f * state->spinSpeed : -(4.0f * state->spinSpeed);
+        f32 absoluteSpeed = (DBSH_SYMBOL_VOLUME_SPEED_SCALE * state->spinSpeed >= 0.0f)
+                                ? DBSH_SYMBOL_VOLUME_SPEED_SCALE * state->spinSpeed
+                                : -(DBSH_SYMBOL_VOLUME_SPEED_SCALE * state->spinSpeed);
 
         volume = (int)absoluteSpeed;
-        if (volume > 100) {
-            volume = 100;
+        if (volume > DBSH_SYMBOL_MAX_SFX_VOLUME) {
+            volume = DBSH_SYMBOL_MAX_SFX_VOLUME;
         }
-        Sfx_SetObjectSfxVolume(obj, SFXTRIG_blockscrape_lp, volume, 127.0f);
+        Sfx_SetObjectSfxVolume(obj, SFXTRIG_blockscrape_lp, volume, DBSH_SYMBOL_SFX_VOLUME_SCALE);
     }
     return 0;
 }
 
-static int dbshSymbol_getExtraSize(void) {
+int dbshSymbol_getExtraSize(void) {
     return sizeof(DBSHSymbolState);
 }
 
-static void dbshSymbol_free(void) {
+void dbshSymbol_free(void) {
     gameTimerStop();
 }
 
-static void dbshSymbol_render(GameObject* obj, int renderArg2, int renderArg3, int renderArg4, int renderArg5,
-                              s8 visible) {
+void dbshSymbol_render(GameObject* obj, int renderArg2, int renderArg3, int renderArg4, int renderArg5, s8 visible) {
     (void)visible;
     objRenderModelAndHitVolumes(obj, renderArg2, renderArg3, renderArg4, renderArg5, 1.0f);
 }
 
-static void dbshSymbol_update(GameObject* obj) {
-    DBSHSymbolState* state = obj->extra;
-    u32 symbolsRaised = mainGetBit(GAMEBIT_DBSH_SymbolRiseComplete);
+void dbshSymbol_update(GameObject* obj) {
+    s16 phase;
+    u32 symbolsRaised;
+    DBSHSymbolState* state;
 
+    state = obj->extra;
+    symbolsRaised = mainGetBit(GAMEBIT_DBSH_SymbolRiseComplete);
     if (symbolsRaised == 0) {
         state->phase = DBSH_SYMBOL_PHASE_HIDE;
         state->partnerSymbol = NULL;
         mainSetBits(GAMEBIT_DBSH_SymbolSpinFailed, 0);
     } else {
-        s16 phase = state->phase;
-
+        phase = state->phase;
         if (phase == DBSH_SYMBOL_PHASE_HIDE) {
-            obj->anim.modelState->flags &= ~(u64)OBJ_MODEL_STATE_SHADOW_VISIBLE;
+            obj->anim.modelState->flags &= ~OBJ_MODEL_STATE_SHADOW_VISIBLE;
             state->phase = DBSH_SYMBOL_PHASE_PLAY_SCUFF;
         } else if (phase == DBSH_SYMBOL_PHASE_START_SEQUENCE) {
             state->phase = DBSH_SYMBOL_PHASE_RESOLVE;
@@ -233,19 +269,19 @@ static void dbshSymbol_update(GameObject* obj) {
             state->phase = DBSH_SYMBOL_PHASE_START_SEQUENCE;
             gDBSHSymbolScuffSfxEnabled = 1;
         } else if (phase == DBSH_SYMBOL_PHASE_RESOLVE) {
-            obj->anim.modelState->flags &= ~(u64)OBJ_MODEL_STATE_SHADOW_VISIBLE;
-            if ((state->flags & DBSH_SYMBOL_SPIN_COMPLETED) != 0) {
+            obj->anim.modelState->flags &= ~OBJ_MODEL_STATE_SHADOW_VISIBLE;
+            if (state->flags.spinCompleted != 0) {
                 mainSetBits(GAMEBIT_DBSH_SymbolSpinSucceeded, 1);
             } else {
                 mainSetBits(GAMEBIT_DBSH_SymbolSpinFailed, 1);
             }
-            Sfx_StopObjectChannel(obj, 0x7F);
-            state->flags |= DBSH_SYMBOL_SEQUENCE_INACTIVE;
+            Sfx_StopObjectChannel(obj, DBSH_SYMBOL_SFX_CHANNEL);
+            state->flags.sequenceInactive = 1;
         }
     }
 }
 
-static void dbshSymbol_init(GameObject* obj) {
+void dbshSymbol_init(GameObject* obj) {
     DBSHSymbolState* state = obj->extra;
 
     state->spinSpeed = 0.0f;
@@ -253,13 +289,13 @@ static void dbshSymbol_init(GameObject* obj) {
     state->previousSpinProgress = 0;
     state->phase = DBSH_SYMBOL_PHASE_HIDE;
     state->partnerSymbol = NULL;
-    state->flags &= ~DBSH_SYMBOL_SPIN_COMPLETED;
-    state->flags |= DBSH_SYMBOL_SEQUENCE_INACTIVE;
+    state->flags.spinCompleted = 0;
+    state->flags.sequenceInactive = 1;
 
-    obj->anim.localPosY -= 50.0f;
+    obj->anim.localPosY -= DBSH_SYMBOL_INITIAL_Y_OFFSET;
     obj->animEventCallback = dbshSymbol_processAnimEvents;
 
-    obj->anim.modelState->flags &= ~(u64)OBJ_MODEL_STATE_SHADOW_VISIBLE;
+    obj->anim.modelState->flags &= ~OBJ_MODEL_STATE_SHADOW_VISIBLE;
 }
 
 OBJECT_INIT_ADAPTER(gDBSHSymbolObjDescriptorInitAdapter, dbshSymbol_init, obj)
@@ -267,14 +303,15 @@ OBJECT_FREE_ADAPTER(gDBSHSymbolObjDescriptorFreeAdapter, dbshSymbol_free)
 OBJECT_EXTRA_SIZE_ADAPTER(gDBSHSymbolObjDescriptorExtraSizeAdapter, dbshSymbol_getExtraSize)
 
 ObjectDescriptor gDBSHSymbolObjDescriptor = {
-    .header = {
-        .metadata = { 0, 0, 0, OBJECT_DESCRIPTOR_FLAGS_10_SLOTS },
-        .acquire = NULL,
-        .release = NULL,
-    },
+    .header =
+        {
+            .metadata = {0, 0, 0, OBJECT_DESCRIPTOR_FLAGS_10_SLOTS},
+            .acquire = NULL,
+            .release = NULL,
+        },
     .init = gDBSHSymbolObjDescriptorInitAdapter,
     .update = dbshSymbol_update,
     .render = dbshSymbol_render,
     .free = gDBSHSymbolObjDescriptorFreeAdapter,
     .getExtraSize = gDBSHSymbolObjDescriptorExtraSizeAdapter,
-};;
+};

@@ -45,7 +45,7 @@ int dll500_getExtraSize(void) {
 
 void dll500_free(GameObject* obj) {
     Sfx_StopObjectChannel(obj, DLL1F4_OBJECT_SFX_CHANNEL);
-    (*gExpgfxInterface)->freeSource2((uintptr_t)obj);
+    (*gExpgfxInterface)->freeSource2(obj);
 }
 
 void dll500_render(GameObject* obj, int renderArg2, int renderArg3, int renderArg4, int renderArg5, s8 visible) {
@@ -74,12 +74,12 @@ int dll500_processAnimEvents(GameObject* obj, int unused, ObjSeqState* animUpdat
     if ((obj->objectFlags & OBJECT_OBJFLAG_RENDERED) != 0) {
         spawnParams.scale = DLL1F4_PARTICLE_SCALE;
         spawnParams.arg3 = DLL1F4_PARTICLE_ARG3;
-        spawnParams.posX = spawnParams.posX - obj->anim.worldPosX;
-        spawnParams.posY = spawnParams.posY - obj->anim.worldPosY;
-        spawnParams.posZ = spawnParams.posZ - obj->anim.worldPosZ;
+        spawnParams.posX -= obj->anim.worldPosX;
+        spawnParams.posY -= obj->anim.worldPosY;
+        spawnParams.posZ -= obj->anim.worldPosZ;
         for (frameIndex = 0; frameIndex < framesThisStep; frameIndex++) {
             (*gPartfxInterface)
-                ->spawnObject(obj, DLL1F4_BODY_PARTICLE_ID, &spawnParams, DLL1F4_BODY_PARTICLE_MODE, -1, NULL);
+                ->spawnEffect(obj, DLL1F4_BODY_PARTICLE_ID, &spawnParams, DLL1F4_BODY_PARTICLE_MODE, -1, NULL);
         }
     }
     return 0;
@@ -102,7 +102,7 @@ void dll500_update(GameObject* obj) {
     if (obj->anim.romDefNo != DLL1F4_STATIC_SEQUENCE_ID) {
         if (obj->userData2 == 0) {
             obj->userData2 = 1;
-            ObjAnim_SetMoveProgress(&obj->anim, (f32)(s32)randomGetRange(DLL1F4_MOVE_PROGRESS_RANDOM_MIN,
+            ObjAnim_SetMoveProgress(obj, (f32)(s32)randomGetRange(DLL1F4_MOVE_PROGRESS_RANDOM_MIN,
                                                                                      DLL1F4_MOVE_PROGRESS_RANDOM_MAX) /
                                                                 DLL1F4_MOVE_PROGRESS_DIVISOR);
         }
@@ -118,17 +118,17 @@ void dll500_update(GameObject* obj) {
         ObjPath_GetPointWorldPosition(obj, DLL1F4_PATH_POINT_INDEX, &spawnParams.posX, &spawnParams.posY,
                                       &spawnParams.posZ, 1);
         if (obj->anim.parent != NULL) {
-            spawnParams.posX = spawnParams.posX - obj->anim.worldPosX;
-            spawnParams.posY = spawnParams.posY - obj->anim.worldPosY;
-            spawnParams.posZ = spawnParams.posZ - obj->anim.worldPosZ;
+            spawnParams.posX -= obj->anim.worldPosX;
+            spawnParams.posY -= obj->anim.worldPosY;
+            spawnParams.posZ -= obj->anim.worldPosZ;
         } else {
-            spawnParams.posX = spawnParams.posX - obj->anim.localPosX;
-            spawnParams.posY = spawnParams.posY - obj->anim.localPosY;
-            spawnParams.posZ = spawnParams.posZ - obj->anim.localPosZ;
+            spawnParams.posX -= obj->anim.localPosX;
+            spawnParams.posY -= obj->anim.localPosY;
+            spawnParams.posZ -= obj->anim.localPosZ;
         }
         for (frameIndex = 0; frameIndex < framesThisStep; frameIndex++) {
             (*gPartfxInterface)
-                ->spawnObject((void*)obj, DLL1F4_PATH_PARTICLE_ID, &spawnParams, DLL1F4_PATH_PARTICLE_MODE, -1, NULL);
+                ->spawnEffect(obj, DLL1F4_PATH_PARTICLE_ID, &spawnParams, DLL1F4_PATH_PARTICLE_MODE, -1, NULL);
         }
     }
 }

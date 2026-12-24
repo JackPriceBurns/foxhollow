@@ -69,6 +69,7 @@ void breakableCarryable_update(GameObject* obj) {
     BreakableCarryablePlacement* placement;
     ObjPlacement* setup;
     u32 hitVolumeIndex;
+    u8 canSetupObject;
 
     state = obj->extra;
     placement = (BreakableCarryablePlacement*)obj->anim.placementData;
@@ -81,7 +82,8 @@ void breakableCarryable_update(GameObject* obj) {
             ObjHitbox_SetSphereRadius((ObjAnimComponent*)obj, BREAKABLE_CARRYABLE_HITBOX_RADIUS);
             ObjHits_SetHitVolumeSlot((ObjAnimComponent*)obj, BREAKABLE_CARRYABLE_HIT_VOLUME_SLOT,
                                      BREAKABLE_CARRYABLE_HITBOX_TYPE, 0);
-            if (Obj_IsLoadingLocked() != 0) {
+            canSetupObject = Obj_CanSetupObject();
+            if (canSetupObject > 0) {
                 setup = Obj_AllocObjectSetup(sizeof(DimExplosionPlacement), DIM_EXPLOSION_OBJECT_ID);
                 setup->posX = obj->anim.localPosX;
                 setup->posY = obj->anim.localPosY;
@@ -90,9 +92,9 @@ void breakableCarryable_update(GameObject* obj) {
                                obj->anim.parent);
             }
             (*gPartfxInterface)
-                ->spawnObject(obj, BREAKABLE_CARRYABLE_EFFECT_A_ID, NULL, 0, BREAKABLE_CARRYABLE_EFFECT_MODEL_ID, NULL);
+                ->spawnEffect(obj, BREAKABLE_CARRYABLE_EFFECT_A_ID, NULL, 0, BREAKABLE_CARRYABLE_EFFECT_MODEL_ID, NULL);
             (*gPartfxInterface)
-                ->spawnObject(obj, BREAKABLE_CARRYABLE_EFFECT_B_ID, NULL, 0, BREAKABLE_CARRYABLE_EFFECT_MODEL_ID, NULL);
+                ->spawnEffect(obj, BREAKABLE_CARRYABLE_EFFECT_B_ID, NULL, 0, BREAKABLE_CARRYABLE_EFFECT_MODEL_ID, NULL);
             state->phase = BREAKABLE_CARRYABLE_PHASE_BREAKING;
         }
         break;

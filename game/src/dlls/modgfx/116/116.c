@@ -33,154 +33,165 @@ STATIC_ASSERT(offsetof(Dll74EffectResourceView, sequenceParams) == 0x214);
 STATIC_ASSERT(sizeof(Dll74EffectResourceView) == 0x224);
 
 u16 gDll74EffectResourceData[sizeof(Dll74EffectResourceView) / sizeof(u16)] = {
-    0x0000, 0x0000, 0x03e8, 0x0000, 0x0000, 0x0362, 0x0000, 0x01f4, 0x000b, 0x0000, 0x0362, 0x0000, 0xfe0c, 0x0016,
-    0x0000, 0x0000, 0x0000, 0xfc18, 0x0020, 0x0000, 0xfc9e, 0x0000, 0xfe0c, 0x0016, 0x0000, 0xfc9e, 0x0000, 0x01f4,
-    0x000b, 0x0000, 0x0000, 0x0000, 0x03e8, 0x0000, 0x0000, 0x0000, 0x157c, 0x03e8, 0x0000, 0x003b, 0x0362, 0x157c,
-    0x01f4, 0x000b, 0x003b, 0x0362, 0x157c, 0xfe0c, 0x0016, 0x003b, 0x0000, 0x157c, 0xfc18, 0x0020, 0x003b, 0xfc9e,
-    0x157c, 0xfe0c, 0x0016, 0x003b, 0xfc9e, 0x157c, 0x01f4, 0x000b, 0x003b, 0x0000, 0x157c, 0x03e8, 0x0000, 0x003b,
-    0x0000, 0x1770, 0x03e8, 0x0000, 0x003f, 0x0362, 0x1770, 0x01f4, 0x000b, 0x003f, 0x0362, 0x1770, 0xfe0c, 0x0016,
-    0x003f, 0x0000, 0x1770, 0xfc18, 0x0020, 0x003f, 0xfc9e, 0x1770, 0xfe0c, 0x0016, 0x003f, 0xfc9e, 0x1770, 0x01f4,
-    0x000b, 0x003f, 0x0000, 0x1770, 0x03e8, 0x0000, 0x003f, 0x0000, 0x0000, 0x0001, 0x0008, 0x0000, 0x0008, 0x0007,
-    0x0001, 0x0002, 0x0009, 0x0001, 0x0009, 0x0008, 0x0002, 0x0003, 0x000a, 0x0002, 0x000a, 0x0009, 0x0003, 0x0004,
-    0x000b, 0x0003, 0x000b, 0x000a, 0x0004, 0x0005, 0x000c, 0x0004, 0x000c, 0x000b, 0x0005, 0x0006, 0x000d, 0x0005,
-    0x000d, 0x000c, 0x0007, 0x0008, 0x000f, 0x0007, 0x000f, 0x000e, 0x0008, 0x0009, 0x0010, 0x0008, 0x0010, 0x000f,
-    0x0009, 0x000a, 0x0011, 0x0009, 0x0011, 0x0010, 0x000a, 0x000b, 0x0012, 0x000a, 0x0012, 0x0011, 0x000b, 0x000c,
-    0x0013, 0x000b, 0x0013, 0x0012, 0x000c, 0x000d, 0x0014, 0x000c, 0x0014, 0x0013, 0x0000, 0x0001, 0x0002, 0x0003,
-    0x0004, 0x0005, 0x0006, 0x0000, 0x0007, 0x0008, 0x0009, 0x000a, 0x000b, 0x000c, 0x000d, 0x0000, 0x000e, 0x000f,
-    0x0010, 0x0011, 0x0012, 0x0013, 0x0014, 0x0000, 0x0000, 0x0001, 0x0002, 0x0003, 0x0004, 0x0005, 0x0006, 0x000e,
-    0x000f, 0x0010, 0x0011, 0x0012, 0x0013, 0x0014, 0x0000, 0x0001, 0x0002, 0x0003, 0x0004, 0x0005, 0x0006, 0x0007,
-    0x0008, 0x0009, 0x000a, 0x000b, 0x000c, 0x000d, 0x000e, 0x000f, 0x0010, 0x0011, 0x0012, 0x0013, 0x0014, 0x0000,
-    0x0007, 0x0008, 0x0009, 0x000a, 0x000b, 0x000c, 0x000d, 0x000e, 0x000f, 0x0010, 0x0011, 0x0012, 0x0013, 0x0014,
-    0x0000, 0x0001, 0x0002, 0x0003, 0x0004, 0x0005, 0x0006, 0x0007, 0x0008, 0x0009, 0x000a, 0x000b, 0x000c, 0x000d,
-    0x0000, 0x000a, 0x00b4, 0x0028, 0x0000, 0x0000, 0x0000, 0x0000,
+    0x0000, 0x0000, 0x03e8, 0x0000, 0x0000, 0x0362, 0x0000, 0x01f4, 0x000b,
+    0x0000, 0x0362, 0x0000, 0xfe0c, 0x0016, 0x0000, 0x0000, 0x0000, 0xfc18,
+    0x0020, 0x0000, 0xfc9e, 0x0000, 0xfe0c, 0x0016, 0x0000, 0xfc9e, 0x0000,
+    0x01f4, 0x000b, 0x0000, 0x0000, 0x0000, 0x03e8, 0x0000, 0x0000, 0x0000,
+    0x157c, 0x03e8, 0x0000, 0x003b, 0x0362, 0x157c, 0x01f4, 0x000b, 0x003b,
+    0x0362, 0x157c, 0xfe0c, 0x0016, 0x003b, 0x0000, 0x157c, 0xfc18, 0x0020,
+    0x003b, 0xfc9e, 0x157c, 0xfe0c, 0x0016, 0x003b, 0xfc9e, 0x157c, 0x01f4,
+    0x000b, 0x003b, 0x0000, 0x157c, 0x03e8, 0x0000, 0x003b, 0x0000, 0x1770,
+    0x03e8, 0x0000, 0x003f, 0x0362, 0x1770, 0x01f4, 0x000b, 0x003f, 0x0362,
+    0x1770, 0xfe0c, 0x0016, 0x003f, 0x0000, 0x1770, 0xfc18, 0x0020, 0x003f,
+    0xfc9e, 0x1770, 0xfe0c, 0x0016, 0x003f, 0xfc9e, 0x1770, 0x01f4, 0x000b,
+    0x003f, 0x0000, 0x1770, 0x03e8, 0x0000, 0x003f, 0x0000, 0x0000, 0x0001,
+    0x0008, 0x0000, 0x0008, 0x0007, 0x0001, 0x0002, 0x0009, 0x0001, 0x0009,
+    0x0008, 0x0002, 0x0003, 0x000a, 0x0002, 0x000a, 0x0009, 0x0003, 0x0004,
+    0x000b, 0x0003, 0x000b, 0x000a, 0x0004, 0x0005, 0x000c, 0x0004, 0x000c,
+    0x000b, 0x0005, 0x0006, 0x000d, 0x0005, 0x000d, 0x000c, 0x0007, 0x0008,
+    0x000f, 0x0007, 0x000f, 0x000e, 0x0008, 0x0009, 0x0010, 0x0008, 0x0010,
+    0x000f, 0x0009, 0x000a, 0x0011, 0x0009, 0x0011, 0x0010, 0x000a, 0x000b,
+    0x0012, 0x000a, 0x0012, 0x0011, 0x000b, 0x000c, 0x0013, 0x000b, 0x0013,
+    0x0012, 0x000c, 0x000d, 0x0014, 0x000c, 0x0014, 0x0013, 0x0000, 0x0001,
+    0x0002, 0x0003, 0x0004, 0x0005, 0x0006, 0x0000, 0x0007, 0x0008, 0x0009,
+    0x000a, 0x000b, 0x000c, 0x000d, 0x0000, 0x000e, 0x000f, 0x0010, 0x0011,
+    0x0012, 0x0013, 0x0014, 0x0000, 0x0000, 0x0001, 0x0002, 0x0003, 0x0004,
+    0x0005, 0x0006, 0x000e, 0x000f, 0x0010, 0x0011, 0x0012, 0x0013, 0x0014,
+    0x0000, 0x0001, 0x0002, 0x0003, 0x0004, 0x0005, 0x0006, 0x0007, 0x0008,
+    0x0009, 0x000a, 0x000b, 0x000c, 0x000d, 0x000e, 0x000f, 0x0010, 0x0011,
+    0x0012, 0x0013, 0x0014, 0x0000, 0x0007, 0x0008, 0x0009, 0x000a, 0x000b,
+    0x000c, 0x000d, 0x000e, 0x000f, 0x0010, 0x0011, 0x0012, 0x0013, 0x0014,
+    0x0000, 0x0001, 0x0002, 0x0003, 0x0004, 0x0005, 0x0006, 0x0007, 0x0008,
+    0x0009, 0x000a, 0x000b, 0x000c, 0x000d, 0x0000, 0x000a, 0x00b4, 0x0028,
+    0x0000, 0x0000, 0x0000, 0x0000,
 };
 
 void dll_74_spawnEffect(GameObject* sourceObj, int variant, PartFxSpawnParams* spawnParams, u32 spawnFlags) {
     ModgfxSpawnPacket packet;
-    GfxCmd* commandCursor;
+    ModgfxCommand* commandCursor;
     u8* resourceData = (u8*)gDll74EffectResourceData;
-    GfxCmd* commands = packet.entries;
-    commands[0].layer = 0;
-    commands[0].flags = 0x15;
-    commands[0].tex = &resourceData[offsetof(Dll74EffectResourceView, allVertexIndices)];
-    commands[0].mode = 4;
-    commands[0].x = 0.0f;
-    commands[0].y = 0.0f;
-    commands[0].z = 0.0f;
+    ModgfxCommand* commands = packet.entries;
+    commands[0].stageIndex = 0;
+    commands[0].parameter = 0x15;
+    commands[0].vertexIndices = (s16*)&resourceData[offsetof(Dll74EffectResourceView, allVertexIndices)];
+    commands[0].flags = 4;
+    commands[0].valueX = 0.0f;
+    commands[0].valueY = 0.0f;
+    commands[0].valueZ = 0.0f;
     if (variant == 0) {
-        commands[1].layer = 0;
-        commands[1].flags = 0x15;
-        commands[1].tex = &resourceData[offsetof(Dll74EffectResourceView, allVertexIndices)];
-        commands[1].mode = 2;
-        commands[1].x = 0.01f;
-        commands[1].y = 1.0f;
-        commands[1].z = 0.01f;
+        commands[1].stageIndex = 0;
+        commands[1].parameter = 0x15;
+        commands[1].vertexIndices = (s16*)&resourceData[offsetof(Dll74EffectResourceView, allVertexIndices)];
+        commands[1].flags = 2;
+        commands[1].valueX = 0.01f;
+        commands[1].valueY = 1.0f;
+        commands[1].valueZ = 0.01f;
         commandCursor = &commands[2];
     } else {
-        commands[1].layer = 0;
-        commands[1].flags = 0x15;
-        commands[1].tex = &resourceData[offsetof(Dll74EffectResourceView, allVertexIndices)];
-        commands[1].mode = 2;
-        commands[1].x = 0.01f;
-        commands[1].y = 3.0f;
-        commands[1].z = 0.01f;
+        commands[1].stageIndex = 0;
+        commands[1].parameter = 0x15;
+        commands[1].vertexIndices = (s16*)&resourceData[offsetof(Dll74EffectResourceView, allVertexIndices)];
+        commands[1].flags = 2;
+        commands[1].valueX = 0.01f;
+        commands[1].valueY = 3.0f;
+        commands[1].valueZ = 0.01f;
         commandCursor = &commands[2];
     }
     if (variant == 0) {
-        commandCursor->layer = 0;
-        commandCursor->flags = 0;
-        commandCursor->tex = NULL;
-        commandCursor->mode = 0x400000;
-        commandCursor->x = 0.0f;
-        commandCursor->y = -90.0f;
-        commandCursor->z = 0.0f;
+        commandCursor->stageIndex = 0;
+        commandCursor->parameter = 0;
+        commandCursor->vertexIndices = NULL;
+        commandCursor->flags = 0x400000;
+        commandCursor->valueX = 0.0f;
+        commandCursor->valueY = -90.0f;
+        commandCursor->valueZ = 0.0f;
         commandCursor++;
     } else {
-        commandCursor->layer = 0;
-        commandCursor->flags = 0;
-        commandCursor->tex = NULL;
-        commandCursor->mode = 0x400000;
-        commandCursor->x = 0.0f;
-        commandCursor->y = -290.0f;
-        commandCursor->z = 0.0f;
+        commandCursor->stageIndex = 0;
+        commandCursor->parameter = 0;
+        commandCursor->vertexIndices = NULL;
+        commandCursor->flags = 0x400000;
+        commandCursor->valueX = 0.0f;
+        commandCursor->valueY = -290.0f;
+        commandCursor->valueZ = 0.0f;
         commandCursor++;
     }
-    commandCursor[0].layer = 1;
-    commandCursor[0].flags = 0x15;
-    commandCursor[0].tex = &resourceData[offsetof(Dll74EffectResourceView, allVertexIndices)];
-    commandCursor[0].mode = 2;
-    commandCursor[0].x = 70.0f;
-    commandCursor[0].y = 1.5f;
-    commandCursor[0].z = 70.0f;
-    commandCursor[1].layer = 1;
-    commandCursor[1].flags = 0xe;
-    commandCursor[1].tex = &resourceData[offsetof(Dll74EffectResourceView, firstFourteenVertexIndices)];
-    commandCursor[1].mode = 4;
-    commandCursor[1].x = 255.0f;
-    commandCursor[1].y = 0.0f;
-    commandCursor[1].z = 0.0f;
+    commandCursor[0].stageIndex = 1;
+    commandCursor[0].parameter = 0x15;
+    commandCursor[0].vertexIndices = (s16*)&resourceData[offsetof(Dll74EffectResourceView, allVertexIndices)];
+    commandCursor[0].flags = 2;
+    commandCursor[0].valueX = 70.0f;
+    commandCursor[0].valueY = 1.5f;
+    commandCursor[0].valueZ = 70.0f;
+    commandCursor[1].stageIndex = 1;
+    commandCursor[1].parameter = 0xe;
+    commandCursor[1].vertexIndices = (s16*)&resourceData[offsetof(Dll74EffectResourceView, firstFourteenVertexIndices)];
+    commandCursor[1].flags = 4;
+    commandCursor[1].valueX = 255.0f;
+    commandCursor[1].valueY = 0.0f;
+    commandCursor[1].valueZ = 0.0f;
     if (variant == 0) {
-        commandCursor[2].layer = 1;
-        commandCursor[2].flags = 0x15;
-        commandCursor[2].tex = &resourceData[offsetof(Dll74EffectResourceView, allVertexIndices)];
-        commandCursor[2].mode = 0x4000;
-        commandCursor[2].x = 0.0f;
-        commandCursor[2].y = 4.0f;
-        commandCursor[2].z = 0.0f;
+        commandCursor[2].stageIndex = 1;
+        commandCursor[2].parameter = 0x15;
+        commandCursor[2].vertexIndices = (s16*)&resourceData[offsetof(Dll74EffectResourceView, allVertexIndices)];
+        commandCursor[2].flags = 0x4000;
+        commandCursor[2].valueX = 0.0f;
+        commandCursor[2].valueY = 4.0f;
+        commandCursor[2].valueZ = 0.0f;
         commandCursor += 3;
     } else {
-        commandCursor[2].layer = 1;
-        commandCursor[2].flags = 0x15;
-        commandCursor[2].tex = &resourceData[offsetof(Dll74EffectResourceView, allVertexIndices)];
-        commandCursor[2].mode = 0x4000;
-        commandCursor[2].x = 0.0f;
-        commandCursor[2].y = -4.0f;
-        commandCursor[2].z = 0.0f;
+        commandCursor[2].stageIndex = 1;
+        commandCursor[2].parameter = 0x15;
+        commandCursor[2].vertexIndices = (s16*)&resourceData[offsetof(Dll74EffectResourceView, allVertexIndices)];
+        commandCursor[2].flags = 0x4000;
+        commandCursor[2].valueX = 0.0f;
+        commandCursor[2].valueY = -4.0f;
+        commandCursor[2].valueZ = 0.0f;
         commandCursor += 3;
     }
-    commandCursor[0].layer = 2;
-    commandCursor[0].flags = 7;
-    commandCursor[0].tex = &resourceData[offsetof(Dll74EffectResourceView, firstSevenVertexIndices)];
-    commandCursor[0].mode = 2;
-    commandCursor[0].x = 17.0f;
-    commandCursor[0].y = 1.0f;
-    commandCursor[0].z = 17.0f;
-    commandCursor[1].layer = 2;
-    commandCursor[1].flags = 7;
-    commandCursor[1].tex = &resourceData[offsetof(Dll74EffectResourceView, secondSevenVertexIndices)];
-    commandCursor[1].mode = 2;
-    commandCursor[1].x = 1.5f;
-    commandCursor[1].y = 1.0f;
-    commandCursor[1].z = 1.5f;
+    commandCursor[0].stageIndex = 2;
+    commandCursor[0].parameter = 7;
+    commandCursor[0].vertexIndices = (s16*)&resourceData[offsetof(Dll74EffectResourceView, firstSevenVertexIndices)];
+    commandCursor[0].flags = 2;
+    commandCursor[0].valueX = 17.0f;
+    commandCursor[0].valueY = 1.0f;
+    commandCursor[0].valueZ = 17.0f;
+    commandCursor[1].stageIndex = 2;
+    commandCursor[1].parameter = 7;
+    commandCursor[1].vertexIndices = (s16*)&resourceData[offsetof(Dll74EffectResourceView, secondSevenVertexIndices)];
+    commandCursor[1].flags = 2;
+    commandCursor[1].valueX = 1.5f;
+    commandCursor[1].valueY = 1.0f;
+    commandCursor[1].valueZ = 1.5f;
     if (variant == 0) {
-        commandCursor[2].layer = 2;
-        commandCursor[2].flags = 0x15;
-        commandCursor[2].tex = &resourceData[offsetof(Dll74EffectResourceView, allVertexIndices)];
-        commandCursor[2].mode = 0x4000;
-        commandCursor[2].x = 0.0f;
-        commandCursor[2].y = 4.0f;
-        commandCursor[2].z = 0.0f;
+        commandCursor[2].stageIndex = 2;
+        commandCursor[2].parameter = 0x15;
+        commandCursor[2].vertexIndices = (s16*)&resourceData[offsetof(Dll74EffectResourceView, allVertexIndices)];
+        commandCursor[2].flags = 0x4000;
+        commandCursor[2].valueX = 0.0f;
+        commandCursor[2].valueY = 4.0f;
+        commandCursor[2].valueZ = 0.0f;
         commandCursor += 3;
     } else {
-        commandCursor[2].layer = 2;
-        commandCursor[2].flags = 0x15;
-        commandCursor[2].tex = &resourceData[offsetof(Dll74EffectResourceView, allVertexIndices)];
-        commandCursor[2].mode = 0x4000;
-        commandCursor[2].x = 0.0f;
-        commandCursor[2].y = -4.0f;
-        commandCursor[2].z = 0.0f;
+        commandCursor[2].stageIndex = 2;
+        commandCursor[2].parameter = 0x15;
+        commandCursor[2].vertexIndices = (s16*)&resourceData[offsetof(Dll74EffectResourceView, allVertexIndices)];
+        commandCursor[2].flags = 0x4000;
+        commandCursor[2].valueX = 0.0f;
+        commandCursor[2].valueY = -4.0f;
+        commandCursor[2].valueZ = 0.0f;
         commandCursor += 3;
     }
-    commandCursor[0].layer = 2;
-    commandCursor[0].flags = 0xe;
-    commandCursor[0].tex = &resourceData[offsetof(Dll74EffectResourceView, firstFourteenVertexIndices)];
-    commandCursor[0].mode = 4;
-    commandCursor[0].x = 0.0f;
-    commandCursor[0].y = 0.0f;
-    commandCursor[0].z = 0.0f;
+    commandCursor[0].stageIndex = 2;
+    commandCursor[0].parameter = 0xe;
+    commandCursor[0].vertexIndices = (s16*)&resourceData[offsetof(Dll74EffectResourceView, firstFourteenVertexIndices)];
+    commandCursor[0].flags = 4;
+    commandCursor[0].valueX = 0.0f;
+    commandCursor[0].valueY = 0.0f;
+    commandCursor[0].valueZ = 0.0f;
     packet.context.modeByte = 0;
-    packet.context.attachedSource = sourceObj;
-    packet.context.sourceMode = variant;
+    packet.context.sourceObject = sourceObj;
+    packet.context.variant = variant;
     packet.context.position[0] = 0.0f;
     packet.context.position[1] = 0.0f;
     packet.context.position[2] = 0.0f;
@@ -194,13 +205,13 @@ void dll_74_spawnEffect(GameObject* sourceObj, int variant, PartFxSpawnParams* s
     packet.context.byte5A = 0;
     packet.context.textureFrameTimer = 0x1e;
     packet.context.commandCount = (commandCursor + 1) - commands;
-    packet.context.sequenceParams[0] = *(s16*)&resourceData[offsetof(Dll74EffectResourceView, sequenceParams[0])];
-    packet.context.sequenceParams[1] = *(s16*)&resourceData[offsetof(Dll74EffectResourceView, sequenceParams[1])];
-    packet.context.sequenceParams[2] = *(s16*)&resourceData[offsetof(Dll74EffectResourceView, sequenceParams[2])];
-    packet.context.sequenceParams[3] = *(s16*)&resourceData[offsetof(Dll74EffectResourceView, sequenceParams[3])];
-    packet.context.sequenceParams[4] = *(s16*)&resourceData[offsetof(Dll74EffectResourceView, sequenceParams[4])];
-    packet.context.sequenceParams[5] = *(s16*)&resourceData[offsetof(Dll74EffectResourceView, sequenceParams[5])];
-    packet.context.sequenceParams[6] = *(s16*)&resourceData[offsetof(Dll74EffectResourceView, sequenceParams[6])];
+    packet.context.stageDurations[0] = *(s16*)&resourceData[offsetof(Dll74EffectResourceView, sequenceParams[0])];
+    packet.context.stageDurations[1] = *(s16*)&resourceData[offsetof(Dll74EffectResourceView, sequenceParams[1])];
+    packet.context.stageDurations[2] = *(s16*)&resourceData[offsetof(Dll74EffectResourceView, sequenceParams[2])];
+    packet.context.stageDurations[3] = *(s16*)&resourceData[offsetof(Dll74EffectResourceView, sequenceParams[3])];
+    packet.context.stageDurations[4] = *(s16*)&resourceData[offsetof(Dll74EffectResourceView, sequenceParams[4])];
+    packet.context.stageDurations[5] = *(s16*)&resourceData[offsetof(Dll74EffectResourceView, sequenceParams[5])];
+    packet.context.stageDurations[6] = *(s16*)&resourceData[offsetof(Dll74EffectResourceView, sequenceParams[6])];
     packet.context.commands = packet.entries;
     packet.context.flags = 0xc0104c0;
     packet.context.flags |= spawnFlags;
@@ -217,12 +228,12 @@ void dll_74_spawnEffect(GameObject* sourceObj, int variant, PartFxSpawnParams* s
     }
     if (variant == 0) {
         (*gModgfxInterface)
-            ->spawnEffect(&packet.context, 0, 0x15, (u8*)gDll74EffectResourceData, 0x18,
-                          &resourceData[offsetof(Dll74EffectResourceView, triangles)], 0x2e, 0);
+            ->spawnEffect(&packet.context, 0, 0x15, (ModgfxEffectVertex*)gDll74EffectResourceData, 0x18,
+                          (s16*)(&resourceData[offsetof(Dll74EffectResourceView, triangles)]), 0x2e, 0);
     } else {
         (*gModgfxInterface)
-            ->spawnEffect(&packet.context, 0, 0x15, (u8*)gDll74EffectResourceData, 0x18,
-                          &resourceData[offsetof(Dll74EffectResourceView, triangles)], 0xd9, 0);
+            ->spawnEffect(&packet.context, 0, 0x15, (ModgfxEffectVertex*)gDll74EffectResourceData, 0x18,
+                          (s16*)(&resourceData[offsetof(Dll74EffectResourceView, triangles)]), 0xd9, 0);
     }
 }
 

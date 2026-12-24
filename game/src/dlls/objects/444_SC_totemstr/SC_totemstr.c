@@ -319,7 +319,7 @@ static void sc_totemstrength_update(GameObject* obj) {
     ScTotemStrengthState* state = obj->extra;
 
     Obj_GetPlayerObject();
-    mainSetBits(GAMEBIT_LV_TestStrengthSequenceActive, 0);
+    mainSetBits(GAMEBIT_SC_TotemStrengthSequenceActive, 0);
     if ((*gMapEventInterface)->getMapAct(SC_LEVEL_CONTROL_MAP_SWAPCIRCLE) != SC_LEVEL_CONTROL_MAP_ACT_ESCAPE_COMPLETE) {
         return;
     }
@@ -341,14 +341,14 @@ static void sc_totemstrength_update(GameObject* obj) {
             state->trackOffset = SC_TOTEM_STRENGTH_TRACK_INITIAL;
             flags = state->flags;
             if ((flags & SC_TOTEM_STRENGTH_FLAG_WON) != 0) {
-                mainSetBits(GAMEBIT_LV_TestStrengthWon, 1);
+                mainSetBits(GAMEBIT_SC_TotemStrengthWon, 1);
                 state->sequenceIndex = OBJECT_SEQUENCE_INDEX_NONE;
                 state->flags &= (u8)~SC_TOTEM_STRENGTH_FLAG_TRIGGER_MASK;
                 state->flags &= (u8)~SC_TOTEM_STRENGTH_FLAG_WON;
             } else if ((flags & SC_TOTEM_STRENGTH_FLAG_LOST) != 0) {
                 state->flags = flags & (u8)~SC_TOTEM_STRENGTH_FLAG_LOST;
                 state->sequenceIndex = OBJECT_SEQUENCE_INDEX_NONE;
-                mainSetBits(GAMEBIT_LV_TestStrengthLost, 1);
+                mainSetBits(GAMEBIT_SC_TotemStrengthLost, 1);
             }
         }
     } else if ((state->flags & SC_TOTEM_STRENGTH_FLAG_START_REQUESTED) != 0) {
@@ -363,7 +363,7 @@ static void sc_totemstrength_update(GameObject* obj) {
             state->flags &= (u8)~SC_TOTEM_STRENGTH_FLAG_ARMED;
             break;
         case SC_TOTEM_STRENGTH_TRANSITION_START:
-            mainSetBits(GAMEBIT_LV_TestStrengthSequenceActive, 1);
+            mainSetBits(GAMEBIT_SC_TotemStrengthSequenceActive, 1);
             setHudForceShowMask(1);
             state->sequenceIndex = (*gObjectTriggerInterface)->runSequence(0, obj, -1);
             break;

@@ -20,6 +20,10 @@
 #include "main/vecmath.h"
 #include "sys/objects/lifecycle.h"
 
+/* random start-rotation range and per-axis spin-rate range */
+#define ROT_RANGE_MAX 0xffff
+#define SPIN_RATE_MAG 0x14
+
 void dll_2A4_setLifetime(GameObject* obj, int lifetime) {
     Dll2A3State* state = obj->extra;
     state->lifetime = lifetime;
@@ -71,12 +75,12 @@ void dll_2A4_update(GameObject* obj) {
 void dll_2A4_init(GameObject* obj) {
     Dll2A3State* state = obj->extra;
 
-    obj->anim.rotX = randomGetRange(0, 65535);
-    obj->anim.rotY = randomGetRange(0, 65535);
-    obj->anim.rotZ = randomGetRange(0, 65535);
-    state->spinRateX = randomGetRange(-20, 20);
-    state->spinRateY = randomGetRange(-20, 20);
-    state->spinRateZ = randomGetRange(-20, 20);
+    obj->anim.rotX = randomGetRange(0, ROT_RANGE_MAX);
+    obj->anim.rotY = randomGetRange(0, ROT_RANGE_MAX);
+    obj->anim.rotZ = randomGetRange(0, ROT_RANGE_MAX);
+    state->spinRateX = randomGetRange(-SPIN_RATE_MAG, SPIN_RATE_MAG);
+    state->spinRateY = randomGetRange(-SPIN_RATE_MAG, SPIN_RATE_MAG);
+    state->spinRateZ = randomGetRange(-SPIN_RATE_MAG, SPIN_RATE_MAG);
 }
 
 void dll_2A4_release_nop(void) {

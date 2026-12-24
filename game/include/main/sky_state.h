@@ -84,10 +84,12 @@ STATIC_ASSERT(offsetof(SkyLight, overrideMoonColorR) == 0x64);
 STATIC_ASSERT(offsetof(SkyLight, blendFactor) == 0x98);
 
 typedef struct SkyState {
-    u32 unk00;
+    u8 unk00;
+    u8 unk01;
+    u8 unk02[2];
     u32 handle;
     u32 texture0;
-    u32 unk0C;
+    u8 unk0C[4];
     u32 texture1;
     s32 textureId0;
     s32 textureId1;

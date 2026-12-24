@@ -6,8 +6,8 @@
 #include "main/objprint_render.h"
 #include "main/objprint_dolphin.h"
 #include "main/model.h"
+#include "main/objHitReact_types.h"
 #include "sys/objects.h"
-#include "main/objlib.h"
 #include "main/shader.h"
 #include "main/pi_dolphin.h"
 #include "main/curve_eval.h"
@@ -26,7 +26,7 @@
 #include "dolphin/gx/GXCull.h"
 #include "dolphin/gx/GXLighting.h"
 #include "dolphin/gx/GXPixel.h"
-#include "main/acosf.h"
+#include "MSL_C/PPCEABI/bare/H/inverse_trig.h"
 #include "dolphin/gx/GXGeometry.h"
 #include "dolphin/gx/GXTev.h"
 #include "dolphin/gx/GXTransform.h"
@@ -42,6 +42,7 @@
 #include "main/gameloop.h"
 #include "main/pad.h"
 #include "main/pi_data_file.h"
+#include "main/pi_dolphin.h"
 #include "main/pi_flush.h"
 #include "main/sky.h"
 #include "main/textrender.h"
@@ -59,7 +60,7 @@
 #include "main/camera.h"
 #include "dolphin/gx/GXDispList.h"
 #include "main/dll/FRONT/n_options.h"
-#include "main/dll/dll_80136a40.h"
+#include "main/debug_display.h"
 #include "track/intersect_depth_read.h"
 #include "track/intersect_depth_state.h"
 #include "track/intersect_hud.h"
@@ -67,6 +68,18 @@
 #include "dolphin/os.h"
 #include "dolphin/mtx/vec.h"
 #include "main/objprint_dolphin_internal.h"
+
+u8 gObjGxPosMtxIdTable[12] = {0x00, 0x03, 0x06, 0x09, 0x0C, 0x0F, 0x12, 0x15, 0x18, 0x1B, 0x00, 0x00};
+u8 gObjGxTexMtxIdTable[12] = {0x1E, 0x21, 0x24, 0x27, 0x2A, 0x2D, 0x30, 0x33, 0x36, 0x39, 0x00, 0x00};
+
+Mtx gObjJointIdentityMtx = {
+    {1.0f, 0.0f, 0.0f, 0.0f},
+    {0.0f, 1.0f, 0.0f, 0.0f},
+    {0.0f, 0.0f, 1.0f, 0.0f},
+};
+
+/* The retail string occupies a 48-byte slot, including two trailing padding bytes. */
+char gObjMatrixCountError[48] = "<renderOpMatrix> ERROR CASE numMatrices = %d\n";
 
 extern s32 gModelMtxCacheState;
 extern s32 gObjFuzzLayerIndex;
@@ -141,7 +154,7 @@ int objMatrixToRotation(f32* m, s16* outA, s16* outB, s16* outC) {
     } else {
         y = atan2f_fast(buf[1], buf[0]);
         z = 0.0f;
-        y = y - z;
+        y -= z;
     }
     *outC = (s16)(s32)(65536.0f * z / 6.2831855f);
     *outB = (s16)(s32)(65536.0f * x / 6.2831855f);
@@ -149,7 +162,7 @@ int objMatrixToRotation(f32* m, s16* outA, s16* outB, s16* outC) {
     return 1;
 }
 
-void modelBuildPosNrmMtxs(ModelFileHeader* def, int* model, f32* mtxA, f32* mtxB) {
+void modelBuildPosNrmMtxs(ModelFileHeader* def, ObjModel* model, f32* mtxA, f32* mtxB) {
     void* cache;
     int count;
     int i;
@@ -183,36 +196,31 @@ void modelCalcVtxGroupMtxs(ModelFileHeader* def, ObjModel* model) {
     Mtx ma;
     Mtx mb;
     Mtx trans;
-    int off;
     int i;
-    ModelFileHeader* modelDef;
-    u8* modelBytes;
 
-    modelDef = def;
-    modelBytes = (u8*)model;
-
-    for (i = 0, off = 0; i < modelDef->extraJointCount; i++) {
+    for (i = 0; i < def->extraJointCount; i++) {
         MtxPtr out;
-        MtxPtr m2;
         MtxPtr m1;
-        ModelBone* jd;
-        u8* grp;
+        ModelBone* jointA;
+        ModelBone* jointB;
+        MtxPtr m2;
+        ModelExtraJointDef* group;
         f32 w;
         f32 wi;
 
-        grp = modelDef->extraJointDefs + off;
-        out = (MtxPtr)ObjModel_GetJointMatrix(modelBytes, i + modelDef->jointCount);
-        m1 = (MtxPtr)ObjModel_GetJointMatrix(modelBytes, grp[0]);
-        m2 = (MtxPtr)ObjModel_GetJointMatrix(modelBytes, grp[1]);
+        group = &def->extraJointDefs[i];
+        out = (MtxPtr)ObjModel_GetJointMatrix((u8*)model, i + def->jointCount);
+        m1 = (MtxPtr)ObjModel_GetJointMatrix((u8*)model, group->jointA);
+        m2 = (MtxPtr)ObjModel_GetJointMatrix((u8*)model, group->jointB);
 
-        w = (f32)grp[2] / 4.0f;
+        w = (f32)group->weightA / 4.0f;
         wi = 1.0f - w;
 
-        jd = (ModelBone*)((char*)modelDef->jointData + grp[0] * 0x1c);
-        PSMTXTrans(trans, -jd->tail[0], -jd->tail[1], -jd->tail[2]);
+        jointA = &((ModelBone*)def->jointData)[group->jointA];
+        PSMTXTrans(trans, -jointA->tail[0], -jointA->tail[1], -jointA->tail[2]);
         PSMTXConcat(m1, trans, ma);
-        jd = (ModelBone*)((char*)modelDef->jointData + grp[1] * 0x1c);
-        PSMTXTrans(trans, -jd->tail[0], -jd->tail[1], -jd->tail[2]);
+        jointB = &((ModelBone*)def->jointData)[group->jointB];
+        PSMTXTrans(trans, -jointB->tail[0], -jointB->tail[1], -jointB->tail[2]);
         PSMTXConcat(m2, trans, mb);
 
         out[0][0] = ma[0][0] * w + mb[0][0] * wi;
@@ -227,7 +235,6 @@ void modelCalcVtxGroupMtxs(ModelFileHeader* def, ObjModel* model) {
         out[2][1] = ma[2][1] * w + mb[2][1] * wi;
         out[2][2] = ma[2][2] * w + mb[2][2] * wi;
         out[2][3] = ma[2][3] * w + mb[2][3] * wi;
-        off += 4;
     }
 }
 
@@ -308,11 +315,11 @@ int objFuzzShellRenderCb(GameObject* obj, int* model, int ropIdx) {
         return 1;
     }
     gObjFuzzPassActive = 1;
-    getNewShadowNoiseTextureFrames(&noiseTextures, &noiseFrameCount);
+    newshadows_getNoiseTextureFrames(&noiseTextures, &noiseFrameCount);
     fz = (f32)gObjFuzzLayerIndex / (f32)(s32)noiseFrameCount;
-    fz = fz * fz;
-    fz = fz / 2.0f;
-    selectTexture(textureIdxToPtr((uintptr_t)((ShaderLayer*)Shader_getLayer(rop, 0))->texture), 0);
+    fz *= fz;
+    fz /= 2.0f;
+    selectTexture((Texture*)(textureIdxToPtr(((ShaderLayer*)Shader_getLayer(rop, 0))->textureReference)), 0);
     GXSetTexCoordGen2(GX_TEXCOORD2, GX_TG_MTX2x4, GX_TG_TEX0, GX_IDENTITY, GX_FALSE, GX_PTIDENTITY);
     GXSetTevDirect(GX_TEVSTAGE0);
     GXSetTevOrder(GX_TEVSTAGE0, GX_TEXCOORD2, GX_TEXMAP0, GX_COLOR_NULL);
@@ -342,7 +349,7 @@ int objFuzzShellRenderCb(GameObject* obj, int* model, int ropIdx) {
     GXSetTevColorOp(GX_TEVSTAGE1, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1, GX_TRUE, GX_TEVREG1);
     GXSetTevAlphaOp(GX_TEVSTAGE1, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1, GX_TRUE, GX_TEVPREV);
     t164 = NULL;
-    getNewShadowCausticTexture(&t164);
+    newshadows_getCausticTexture(&t164);
     selectTexture(t164, 4);
     newshadows_getReflectionScrollOffsets(&sx, &sy);
     PSMTXTrans(mtxR, 0.5f * sx, 0.5f * sy, 0.0f);
@@ -363,7 +370,7 @@ int objFuzzShellRenderCb(GameObject* obj, int* model, int ropIdx) {
     GXSetTevAlphaIn(GX_TEVSTAGE2, GX_CA_ZERO, GX_CA_ZERO, GX_CA_ZERO, GX_CA_ZERO);
     GXSetTevColorOp(GX_TEVSTAGE2, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1, GX_TRUE, GX_TEVPREV);
     GXSetTevAlphaOp(GX_TEVSTAGE2, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1, GX_TRUE, GX_TEVPREV);
-    selectTexture(textureIdxToPtr((uintptr_t)rop->indTexture), 2);
+    selectTexture((Texture*)(textureIdxToPtr(rop->indTextureReference)), 2);
     GXSetTexCoordGen2(GX_TEXCOORD3, GX_TG_MTX2x4, GX_TG_TEX0, GX_IDENTITY, GX_FALSE, GX_PTIDENTITY);
     GXSetIndTexOrder(GX_INDTEXSTAGE1, GX_TEXCOORD3, GX_TEXMAP2);
     GXSetIndTexCoordScale(GX_INDTEXSTAGE1, GX_ITS_1, GX_ITS_1);
@@ -397,8 +404,8 @@ int objFuzzShellRenderCb(GameObject* obj, int* model, int ropIdx) {
             modelLightStruct_setDiffuseColor(lt, 0xff, 0xff, 0xff, 0xff);
             modelLightChannels_reset(0);
             modelLightChannel_configure(2, 0, 0);
-            GXSetChanAmbColor(GX_ALPHA0, *(GXColor*)&lbl_803DB470);
-            GXSetChanMatColor(GX_ALPHA0, *(GXColor*)&lbl_803DB468);
+            GXSetChanAmbColor(GX_ALPHA0, lbl_803DB470);
+            GXSetChanMatColor(GX_ALPHA0, lbl_803DB468);
             modelLightStruct_loadChannelLight(2, lt, obj);
             modelLightChannels_applyGXControls();
             ModelLightStruct_free(lt);
@@ -431,7 +438,7 @@ int objFuzzShellRenderCb(GameObject* obj, int* model, int ropIdx) {
     }
     GXSetCullMode(GX_CULL_BACK);
     {
-        GXSetFog(GX_FOG_NONE, 0.0f, 0.0f, 0.0f, 0.0f, *(GXColor*)&lbl_803DB468);
+        GXSetFog(GX_FOG_NONE, 0.0f, 0.0f, 0.0f, 0.0f, lbl_803DB468);
     }
     gxSetZMode_(1, GX_LEQUAL, 0);
     gxSetPeControl_ZCompLoc_(1);
@@ -454,6 +461,13 @@ static inline int shaderProjDisabled(ModelLightStruct* light) {
     return flag;
 }
 
+static inline u8 objFuzzHasProjectedLight(void) {
+    if (gObjSelectedLightCount != 0 && shaderProjDisabled(gObjSelectedLights[0]) == 0) {
+        return 1;
+    }
+    return 0;
+}
+
 int objFuzzRenderCb(GameObject* obj, ObjModel* model, int ropIdx) {
     Mtx mtx4;
     Mtx mtx3;
@@ -473,7 +487,7 @@ int objFuzzRenderCb(GameObject* obj, ObjModel* model, int ropIdx) {
     Shader* rop;
     f32 fz;
     int projBlendMode;
-    u8 fancy;
+    u8 hasProjectedLight;
 
     mtxA = sObjFuzzIndMtxA;
     mtxB = sObjFuzzIndMtxB;
@@ -483,14 +497,14 @@ int objFuzzRenderCb(GameObject* obj, ObjModel* model, int ropIdx) {
         return 0;
     }
     gObjFuzzPassActive = 1;
-    getNewShadowNoiseTextureFrames(&noiseTextures, &noiseFrameCount);
+    newshadows_getNoiseTextureFrames(&noiseTextures, &noiseFrameCount);
     if (lbl_803DCC35 != 0) {
         fz = 0.0f;
     } else {
         fz = (f32)gObjFuzzLayerIndex / (f32)(s32)noiseFrameCount;
-        fz = fz / 2.0f;
+        fz /= 2.0f;
     }
-    selectTexture(textureIdxToPtr((uintptr_t)((ShaderLayer*)Shader_getLayer(rop, 0))->texture), 0);
+    selectTexture((Texture*)(textureIdxToPtr(((ShaderLayer*)Shader_getLayer(rop, 0))->textureReference)), 0);
     GXSetTexCoordGen2(GX_TEXCOORD2, GX_TG_MTX2x4, GX_TG_TEX0, GX_IDENTITY, GX_FALSE, GX_PTIDENTITY);
     if (lbl_803DCC36 == 0) {
         GXSetTevColorIn(GX_TEVSTAGE0, GX_CC_ZERO, GX_CC_ZERO, GX_CC_ZERO, GX_CC_TEXC);
@@ -507,8 +521,7 @@ int objFuzzRenderCb(GameObject* obj, ObjModel* model, int ropIdx) {
             } else {
                 gObjFuzzKColor.b = 0xff;
             }
-            gObjFuzzKColor.g = gObjFuzzKColor.b;
-            gObjFuzzKColor.r = gObjFuzzKColor.b;
+            gObjFuzzKColor.r = gObjFuzzKColor.g = gObjFuzzKColor.b;
             GXSetTevColorIn(GX_TEVSTAGE0, GX_CC_TEXC, GX_CC_ZERO, GX_CC_KONST, GX_CC_ZERO);
         }
         GXSetTevKColor(GX_KCOLOR1, *(GXColor*)&gObjFuzzKColor);
@@ -542,12 +555,8 @@ int objFuzzRenderCb(GameObject* obj, ObjModel* model, int ropIdx) {
     GXSetTevAlphaIn(GX_TEVSTAGE1, GX_CA_ZERO, GX_CA_ZERO, GX_CA_ZERO, GX_CA_A2);
     GXSetTevColorOp(GX_TEVSTAGE1, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1, GX_TRUE, GX_TEVREG1);
     GXSetTevAlphaOp(GX_TEVSTAGE1, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1, GX_FALSE, GX_TEVPREV);
-    if (gObjSelectedLightCount != 0 && shaderProjDisabled(gObjSelectedLights[0]) == 0) {
-        fancy = 1;
-    } else {
-        fancy = 0;
-    }
-    if (fancy) {
+    hasProjectedLight = objFuzzHasProjectedLight();
+    if (hasProjectedLight) {
         GXSetTevDirect(GX_TEVSTAGE2);
         GXLoadTexMtxImm((MtxPtr)modelLightStruct_getProjectionTexMtx(gObjSelectedLights[0]), GX_PTTEXMTX3, GX_MTX3x4);
         GXSetTexCoordGen2(GX_TEXCOORD1, GX_TG_MTX3x4, GX_TG_POS, GX_PNMTX0, GX_FALSE, GX_PTTEXMTX3);
@@ -556,7 +565,7 @@ int objFuzzRenderCb(GameObject* obj, ObjModel* model, int ropIdx) {
         } else {
             GXSetTevOrder(GX_TEVSTAGE2, GX_TEXCOORD1, GX_TEXMAP5, GX_COLOR1A1);
         }
-        selectTexture((Texture*)(modelLightStruct_getProjectionTexture(gObjSelectedLights[0])), 5);
+        selectTexture(modelLightStruct_getProjectionTexture(gObjSelectedLights[0]), 5);
         modelLightStruct_getProjectionTevModes(gObjSelectedLights[0], &projFlagOut1, &projBlendMode);
         if (projBlendMode == 2) {
             GXSetTevColorIn(GX_TEVSTAGE2, GX_CC_ZERO, GX_CC_C1, GX_CC_TEXC, GX_CC_ZERO);
@@ -584,7 +593,7 @@ int objFuzzRenderCb(GameObject* obj, ObjModel* model, int ropIdx) {
         coord = 1;
     }
     texRef4 = NULL;
-    getNewShadowCausticTexture(&texRef4);
+    newshadows_getCausticTexture(&texRef4);
     selectTexture(texRef4, 4);
     newshadows_getReflectionScrollOffsets(&sx, &sy);
     PSMTXTrans(mtxR, 0.5f * sx, 0.5f * sy, 0.0f);
@@ -604,8 +613,8 @@ int objFuzzRenderCb(GameObject* obj, ObjModel* model, int ropIdx) {
     GXSetTevAlphaIn(stage, GX_CA_ZERO, GX_CA_ZERO, GX_CA_ZERO, GX_CA_APREV);
     GXSetTevColorOp(stage, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1, GX_TRUE, GX_TEVPREV);
     GXSetTevAlphaOp(stage, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1, GX_FALSE, GX_TEVPREV);
-    if (rop->indTexture != NULL) {
-        selectTexture(textureIdxToPtr((uintptr_t)rop->indTexture), 2);
+    if (rop->indTextureReference != 0) {
+        selectTexture((Texture*)(textureIdxToPtr(rop->indTextureReference)), 2);
         GXSetTexCoordGen2(GX_TEXCOORD3, GX_TG_MTX2x4, GX_TG_TEX0, GX_IDENTITY, GX_FALSE, GX_PTIDENTITY);
         GXSetIndTexOrder(GX_INDTEXSTAGE1, GX_TEXCOORD3, GX_TEXMAP2);
         GXSetIndTexCoordScale(GX_INDTEXSTAGE1, GX_ITS_1, GX_ITS_1);
@@ -628,7 +637,7 @@ int objFuzzRenderCb(GameObject* obj, ObjModel* model, int ropIdx) {
     GXLoadTexMtxImm(mtx4, GX_PTTEXMTX0, GX_MTX3x4);
     GXSetTexCoordGen2(GX_TEXCOORD4, GX_TG_MTX2x4, GX_TG_TEX0, GX_IDENTITY, GX_TRUE, GX_PTTEXMTX0);
     GXSetTevKColorSel(stage + 1, GX_TEV_KCSEL_1_2);
-    if (rop->indTexture != NULL) {
+    if (rop->indTextureReference != 0) {
         GXSetTevOrder(stage + 1, GX_TEXCOORD4, GX_TEXMAP3, GX_ALPHA_BUMPN);
         GXSetTevAlphaIn(stage + 1, GX_CA_ZERO, GX_CA_TEXA, GX_CA_RASA, GX_CA_APREV);
     } else {
@@ -639,7 +648,7 @@ int objFuzzRenderCb(GameObject* obj, ObjModel* model, int ropIdx) {
     GXSetTevSwapMode(stage + 1, GX_TEV_SWAP0, GX_TEV_SWAP0);
     GXSetTevColorOp(stage + 1, GX_TEV_SUB, GX_TB_ADDHALF, GX_CS_SCALE_1, GX_TRUE, GX_TEVPREV);
     GXSetTevAlphaOp(stage + 1, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1, GX_TRUE, GX_TEVPREV);
-    if (fancy) {
+    if (hasProjectedLight) {
         GXSetNumTevStages(5);
         GXSetNumTexGens(6);
     } else {
@@ -649,7 +658,7 @@ int objFuzzRenderCb(GameObject* obj, ObjModel* model, int ropIdx) {
     GXSetNumIndStages(2);
     GXSetCullMode(GX_CULL_BACK);
     if ((model->file->flags & 0x100) != 0) {
-        GXSetFog(GX_FOG_NONE, 0.0f, 0.0f, 0.0f, 0.0f, *(GXColor*)&lbl_803DB468);
+        GXSetFog(GX_FOG_NONE, 0.0f, 0.0f, 0.0f, 0.0f, lbl_803DB468);
     } else {
         _gxSetFogParams();
     }
@@ -677,7 +686,7 @@ u8 lbl_803DCC36;
 u8 lbl_803DCC35;
 u8 lbl_803DCC34;
 uintptr_t gObjCachedModel;
-uintptr_t gObjCachedTexture;
+Texture* gObjCachedTexture;
 u8 gObjRenderSetupDone;
 u8 gObjRenderingShadowPass;
 u8 gObjOverrideColorPending;
@@ -704,8 +713,9 @@ int lbl_803DB49C = -1;
 
 #define OBJPRINT_MODEL_DEF(obj) (((ObjAnimComponent*)(obj))->modelInstance)
 
-void objFuzzSetupGxState(GameObject* obj) {
+void objFuzzSetupGxState(GameObject* objArg) {
     ModelLightStruct* renderHandle;
+    GameObject* obj = objArg;
     GXColor savedEnvColor = sObjFuzzSavedEnvColor;
     Texture** shadowTable;
     int shadowStride;
@@ -719,8 +729,8 @@ void objFuzzSetupGxState(GameObject* obj) {
         modelLightStruct_setDiffuseColor(renderHandle, 0xff, 0xff, 0xff, 0xff);
         modelLightChannels_reset(0);
         modelLightChannel_configure(2, 0, 0);
-        GXSetChanAmbColor(GX_ALPHA0, *(GXColor*)&lbl_803DB470);
-        GXSetChanMatColor(GX_ALPHA0, *(GXColor*)&lbl_803DB468);
+        GXSetChanAmbColor(GX_ALPHA0, lbl_803DB470);
+        GXSetChanMatColor(GX_ALPHA0, lbl_803DB468);
         modelLightStruct_loadChannelLight(2, renderHandle, obj);
         modelLightChannels_applyGXControls();
         ModelLightStruct_free(renderHandle);
@@ -744,14 +754,12 @@ void objFuzzSetupGxState(GameObject* obj) {
     GXSetNumIndStages(0);
     GXSetNumTexGens(2);
     GXSetCullMode(GX_CULL_BACK);
-    GXSetFog(GX_FOG_NONE, 0.0f, 0.0f, 0.0f, 0.0f, *(GXColor*)&lbl_803DB468);
+    GXSetFog(GX_FOG_NONE, 0.0f, 0.0f, 0.0f, 0.0f, lbl_803DB468);
     gxSetZMode_(1, GX_LEQUAL, 0);
     gxSetPeControl_ZCompLoc_(1);
     GXSetBlendMode(GX_BM_BLEND, GX_BL_SRCALPHA, GX_BL_INVSRCALPHA, GX_LO_NOOP);
     return;
 }
-
-extern u8 gObjGxPosMtxIdTable[12];
 
 void objRenderAttachment(GameObject* obj, int* p2) {
     f32 wm[16];
@@ -832,7 +840,7 @@ void objRenderAttachment(GameObject* obj, int* p2) {
         blk.rotX = 0;
         blk.rotZ = 0;
         blk.rotY = 0;
-        (*gPartfxInterface)->spawnObject(obj, 0x7fd, &blk, 0x200001, -1, NULL);
+        (*gPartfxInterface)->spawnEffect(obj, 0x7fd, &blk, 0x200001, -1, NULL);
     }
 }
 
@@ -903,7 +911,7 @@ static void objSetupLightChannels(u8* model, GameObject* obj) {
             if (count == 0) {
                 GXSetChanMatColor(ch, *(GXColor*)&gObjGxDefaultChanColor);
             } else {
-                GXSetChanMatColor(ch, *(GXColor*)&lbl_803DB468);
+                GXSetChanMatColor(ch, lbl_803DB468);
             }
             {
                 int i;
@@ -917,7 +925,7 @@ static void objSetupLightChannels(u8* model, GameObject* obj) {
             }
         } else {
             if (f & 1) {
-                GXSetChanMatColor(chan & 0xff, *(GXColor*)&lbl_803DB468);
+                GXSetChanMatColor(chan & 0xff, lbl_803DB468);
             } else {
                 GXSetChanMatColor(chan & 0xff, *(GXColor*)&gObjGxDefaultChanColor);
             }
@@ -950,8 +958,8 @@ static void objSetupLightChannels(u8* model, GameObject* obj) {
                         }
                         modelLightChannel_configure(*sp, 2, 0);
                         modelLightStruct_loadChannelLight(*sp, *lp, obj);
-                        GXSetChanAmbColor(*sp, *(GXColor*)&lbl_803DB470);
-                        GXSetChanMatColor(*sp, *(GXColor*)&lbl_803DB468);
+                        GXSetChanAmbColor(*sp, lbl_803DB470);
+                        GXSetChanMatColor(*sp, lbl_803DB468);
                         lp++;
                         sp++;
                     }
@@ -970,21 +978,20 @@ static void objSetupLightChannels(u8* model, GameObject* obj) {
     }
 }
 
-extern u8 gObjGxPosMtxIdTable[12];
-
-static void modelLoadMtxsToGx(ModelFileHeader* hdr, int* model, MtxBitStream* bs, f32* mtx) {
+static void modelLoadMtxsToGx(ModelFileHeader* modelFile, ObjModel* model, ModelRenderInstrsState* stream,
+                              f32* viewMatrix) {
     char* cache = (char*)getCache();
     if (gModelMtxCacheState == 1) {
         char* cacheBase = (char*)getCache();
         char* sourceMtx;
         char* posMtx;
         int i;
-        int count = hdr->jointCount + hdr->extraJointCount;
+        int count = modelFile->jointCount + modelFile->extraJointCount;
         sourceMtx = cacheBase + 0x2700;
         posMtx = cacheBase;
         cacheQueueWait(0);
         for (i = 0; i < count; i++) {
-            PSMTXConcat((MtxPtr)mtx, (MtxPtr)(f32*)sourceMtx, (MtxPtr)(f32*)posMtx);
+            PSMTXConcat((MtxPtr)viewMatrix, (MtxPtr)(f32*)sourceMtx, (MtxPtr)(f32*)posMtx);
             sourceMtx += 0x40;
             posMtx += 0x30;
         }
@@ -997,34 +1004,36 @@ static void modelLoadMtxsToGx(ModelFileHeader* hdr, int* model, MtxBitStream* bs
         f32 tmp[12];
         {
             u32 w;
-            int pos = bs->pos;
+            int pos = stream->bit;
             int off = pos >> 3;
             u8* p;
-            w = bs->data[off];
-            p = (u8*)(off + (char*)bs->data);
+            w = stream->instrs[off];
+            p = (u8*)(off + (char*)stream->instrs);
             w |= p[1] << 8;
             w |= p[2] << 16;
-            bs->pos = pos + 4;
+            stream->bit = pos + 4;
             count = (w >> (pos & 7)) & 0xf;
         }
         i = 0;
         posMtxIds[0] = gObjGxPosMtxIdTable;
         for (; i < count; i++) {
-            int idx;
+            int jointIndex;
             {
                 u32 w;
-                int pos = bs->pos;
-                u8* pAddr = bs->data + (pos >> 3) + 1;
-                w = *(pAddr - 1);
-                w |= *pAddr << 8;
-                w |= *(pAddr + 1) << 16;
-                bs->pos = pos + 8;
-                idx = (w >> (pos & 7)) & 0xff;
+                int pos = stream->bit;
+                /* Keep MWCC's address-sum order without narrowing a native pointer. */
+                u8* bytes = (u8*)((pos >> 3) + ((size_t)stream->instrs + 1));
+                w = bytes[-1];
+                w |= bytes[0] << 8;
+                w |= bytes[1] << 16;
+                stream->bit = pos + 8;
+                jointIndex = (w >> (pos & 7)) & 0xff;
             }
             if (gModelMtxCacheState == 2) {
-                GXLoadPosMtxImm((const f32(*)[4])(cache + idx * 0x30), *posMtxIds[0]);
+                GXLoadPosMtxImm((const f32(*)[4])(cache + jointIndex * 0x30), *posMtxIds[0]);
             } else {
-                PSMTXConcat((MtxPtr)mtx, (MtxPtr)(f32*)ObjModel_GetJointMatrix((u8*)model, idx), (MtxPtr)tmp);
+                PSMTXConcat((MtxPtr)viewMatrix, (MtxPtr)(f32*)ObjModel_GetJointMatrix((u8*)model, jointIndex),
+                            (MtxPtr)tmp);
                 GXLoadPosMtxImm((const f32(*)[4])tmp, *posMtxIds[0]);
             }
             posMtxIds[0]++;
@@ -1032,25 +1041,27 @@ static void modelLoadMtxsToGx(ModelFileHeader* hdr, int* model, MtxBitStream* bs
     }
 }
 
-static void renderOpMatrix(ModelFileHeader* hdr, int* model, MtxBitStream* bs, f32* m1, f32* mtx, u8 nrm, u8 tex,
-                           u8 skip) {
-    u8* posMtxIds[1];
+static void renderOpMatrix(ModelFileHeader* modelFile, ObjModel* model, ModelRenderInstrsState* stream,
+                           f32* normalScaleMatrix, f32* viewMatrix, u8 usesNormalMatrix, u8 usesTextureMatrix,
+                           u8 shadowPass) {
+    u8* posMtxIds;
     char* cache;
-    posMtxIds[0] = gObjGxPosMtxIdTable;
+    posMtxIds = gObjGxPosMtxIdTable;
     cache = (char*)getCache();
     if (gModelMtxCacheState == 1) {
-        if (skip == 0) {
-            modelBuildPosNrmMtxs(hdr, model, mtx, m1);
+        if (shadowPass == 0) {
+            modelBuildPosNrmMtxs(modelFile, model, viewMatrix, normalScaleMatrix);
         } else {
+            u8* sourceMtx;
             char* cacheBase = (char*)getCache();
             char* posMtx;
             int i;
-            int total = hdr->jointCount + hdr->extraJointCount;
-            u8* sourceMtx = cacheBase + 0x2700;
+            int total = modelFile->jointCount + modelFile->extraJointCount;
+            sourceMtx = (u8*)(cacheBase + 0x2700);
             posMtx = cacheBase;
             cacheQueueWait(0);
             for (i = 0; i < total; i++) {
-                PSMTXConcat((MtxPtr)mtx, (MtxPtr)(f32*)sourceMtx, (MtxPtr)(f32*)posMtx);
+                PSMTXConcat((MtxPtr)viewMatrix, (MtxPtr)(f32*)sourceMtx, (MtxPtr)(f32*)posMtx);
                 sourceMtx += 0x40;
                 posMtx += 0x30;
             }
@@ -1064,100 +1075,100 @@ static void renderOpMatrix(ModelFileHeader* hdr, int* model, MtxBitStream* bs, f
         f32 tmp[12];
         {
             u32 w;
-            int pos = bs->pos;
+            int pos = stream->bit;
             int off = pos >> 3;
             u8* p;
-            w = bs->data[off];
-            p = (u8*)(off + (char*)bs->data);
+            w = stream->instrs[off];
+            p = (u8*)(off + (char*)stream->instrs);
             w |= p[1] << 8;
             w |= p[2] << 16;
-            bs->pos = pos + 4;
+            stream->bit = pos + 4;
             count = (w >> (pos & 7)) & 0xf;
         }
         if (count < 0 || count > 20) {
-            OSReport((char*)&posMtxIds[0][0x48], count);
+            OSReport(gObjMatrixCountError, count);
         }
         i = 0;
-        texMtxIds = posMtxIds[0] + 0xc;
+        texMtxIds = gObjGxTexMtxIdTable;
         for (; i < count; i++) {
-            int idx;
+            int jointIndex;
             {
                 u32 w;
-                int pos = bs->pos;
-                u8* pAddr = bs->data + (pos >> 3) + 1;
-                w = *(pAddr - 1);
-                w |= *pAddr << 8;
-                w |= *(pAddr + 1) << 16;
-                bs->pos = pos + 8;
-                idx = (w >> (pos & 7)) & 0xff;
+                int pos = stream->bit;
+                /* Keep MWCC's address-sum order without narrowing a native pointer. */
+                u8* bytes = (u8*)((pos >> 3) + ((size_t)stream->instrs + 1));
+                w = bytes[-1];
+                w |= bytes[0] << 8;
+                w |= bytes[1] << 16;
+                stream->bit = pos + 8;
+                jointIndex = (w >> (pos & 7)) & 0xff;
             }
             if (gModelMtxCacheState == 2) {
-                u8* posMtx = (u8*)(cache + idx * 0x30);
+                u8* posMtx = (u8*)(cache + jointIndex * 0x30);
                 u8* normalMtx = posMtx + 0x12c0;
-                GXLoadPosMtxImm((const f32(*)[4])posMtx, *posMtxIds[0]);
-                if (skip == 0 && tex != 0) {
+                GXLoadPosMtxImm((const f32(*)[4])posMtx, *posMtxIds);
+                if (shadowPass == 0 && usesTextureMatrix != 0) {
                     GXLoadTexMtxImm((const f32(*)[4])normalMtx, *texMtxIds, GX_MTX3x4);
                 }
-                if (skip == 0 && nrm != 0) {
-                    GXLoadNrmMtxImm((const f32(*)[4])normalMtx, *posMtxIds[0]);
+                if (shadowPass == 0 && usesNormalMatrix != 0) {
+                    GXLoadNrmMtxImm((const f32(*)[4])normalMtx, *posMtxIds);
                 }
             } else {
-                PSMTXConcat((MtxPtr)mtx, (MtxPtr)(f32*)ObjModel_GetJointMatrix((u8*)model, idx), (MtxPtr)tmp);
-                GXLoadPosMtxImm((const f32(*)[4])tmp, *posMtxIds[0]);
-                if (skip == 0 && (nrm != 0 || tex != 0)) {
+                PSMTXConcat((MtxPtr)viewMatrix, (MtxPtr)(f32*)ObjModel_GetJointMatrix((u8*)model, jointIndex),
+                            (MtxPtr)tmp);
+                GXLoadPosMtxImm((const f32(*)[4])tmp, *posMtxIds);
+                if (shadowPass == 0 && (usesNormalMatrix != 0 || usesTextureMatrix != 0)) {
                     tmp[3] = 0.0f;
                     tmp[7] = 0.0f;
                     tmp[11] = 0.0f;
-                    PSMTXConcat((MtxPtr)tmp, (MtxPtr)m1, (MtxPtr)tmp);
-                    if (tex != 0) {
+                    PSMTXConcat((MtxPtr)tmp, (MtxPtr)normalScaleMatrix, (MtxPtr)tmp);
+                    if (usesTextureMatrix != 0) {
                         GXLoadTexMtxImm((const f32(*)[4])tmp, *texMtxIds, GX_MTX3x4);
                     }
-                    if (nrm != 0) {
-                        GXLoadNrmMtxImm((const f32(*)[4])tmp, *posMtxIds[0]);
+                    if (usesNormalMatrix != 0) {
+                        GXLoadNrmMtxImm((const f32(*)[4])tmp, *posMtxIds);
                     }
                 }
             }
-            posMtxIds[0]++;
+            posMtxIds++;
             texMtxIds++;
         }
     }
 }
 
 static void objRenderShadowModel(GameObject* obj, GameObject* obj2, u8* m, int p4);
-void modelDoRenderInstrs(GameObject* obj, GameObject* obj2, u8* m, u8 passMask);
+void modelDoRenderInstrs(GameObject* obj, GameObject* owner, ModelFileHeader* modelFile, u8 passMask);
 static void objRenderChild(GameObject* child, GameObject* parent, u8 isShadow);
 
 #define OBJPRINT_MODEL_DEF(obj) (((ObjAnimComponent*)(obj))->modelInstance)
 
-extern u8 gObjGxPosMtxIdTable[12];
-
-static void ModelHeader_setupPosTexFmt(u8* hdr, int* model, MtxBitStream* bs, int p4) {
+static void ModelHeader_setupPosTexFmt(u8* hdr, int* model, ModelRenderInstrsState* bs, int p4) {
     u32 flags = 0;
     if (((ModelFileHeader*)hdr)->jointCount > 1) {
         flags |= 1;
     }
     {
         u32 w;
-        int pos = bs->pos;
+        int pos = bs->bit;
         int off = pos >> 3;
         u8* p;
-        w = bs->data[off];
-        p = (u8*)(off + (char*)bs->data);
+        w = bs->instrs[off];
+        p = (u8*)(off + (char*)bs->instrs);
         w |= p[1] << 8;
         w |= p[2] << 16;
-        bs->pos = pos + 1;
+        bs->bit = pos + 1;
         flags |= ((int)(w >> (pos & 7)) & 1) ? 2 : 0;
     }
     {
         u32 w;
-        int pos = bs->pos;
+        int pos = bs->bit;
         int off = pos >> 3;
         u8* p;
-        w = bs->data[off];
-        p = (u8*)(off + (char*)bs->data);
+        w = bs->instrs[off];
+        p = (u8*)(off + (char*)bs->instrs);
         w |= p[1] << 8;
         w |= p[2] << 16;
-        bs->pos = pos + 1;
+        bs->bit = pos + 1;
         flags |= ((int)(w >> (pos & 7)) & 1) ? 4 : 0;
     }
     if (gObjGxVtxDescCache != flags) {
@@ -1173,21 +1184,21 @@ static void ModelHeader_setupPosTexFmt(u8* hdr, int* model, MtxBitStream* bs, in
     }
 }
 
-static void modelRenderFn_setVtxDescr(u8* modelHeader, u8* shader, ModelRenderOpTextureRefs* textureRefs,
-                                      MtxBitStream* bitStream, u8 passMask, u8* usesNormalMatrix,
-                                      u8* usesTextureMatrix) {
+static void modelRenderFn_setVtxDescr(ModelFileHeader* modelHeader, Shader* shader,
+                                      ModelRenderOpTextureRefs* textureRefs, ModelRenderInstrsState* bitStream,
+                                      u8 passMask, u8* usesNormalMatrix, u8* usesTextureMatrix) {
     int nextMatrixAttr;
     int previousMatrixAttr;
     int textureCoordIndex;
     int textureIndex16;
 
     GXClearVtxDesc();
-    if (((ModelFileHeader*)modelHeader)->jointCount > 1) {
+    if (modelHeader->jointCount > 1) {
         GXSetVtxDesc(GX_VA_PNMTXIDX, GX_DIRECT);
         nextMatrixAttr = 1;
         previousMatrixAttr = 8;
-        if (textureRefs->texture0 != NULL || textureRefs->texture1 != NULL) {
-            if (((Shader*)shader)->auxTexture != NULL) {
+        if (textureRefs->texture0 != 0 || textureRefs->texture1 != 0) {
+            if (shader->auxTextureReference != 0) {
                 GXSetVtxDesc(GX_VA_TEX0MTXIDX, GX_DIRECT);
                 nextMatrixAttr = GX_VA_TEX1MTXIDX;
                 GXSetVtxDesc(nextMatrixAttr++, GX_DIRECT);
@@ -1196,14 +1207,14 @@ static void modelRenderFn_setVtxDescr(u8* modelHeader, u8* shader, ModelRenderOp
         }
         {
             int i = 0;
-            for (; i < ((ModelFileHeader*)modelHeader)->texMtxCount; i++) {
+            for (; i < modelHeader->texMtxCount; i++) {
                 u8 useForwardAttr;
                 if (passMask == 4 && i == 0) {
                     int projectionModeB;
                     int projectionModeA;
-                    if (gObjSelectedLightCount != 0 && (modelLightStruct_getProjectionTevModes(
-                                                            gObjSelectedLights[0], &projectionModeA, &projectionModeB),
-                                                        projectionModeA == 0)) {
+                    if (gObjSelectedLightCount != 0 &&
+                        (modelLightStruct_getProjectionTevModes(gObjSelectedLights[0], &projectionModeA, &projectionModeB),
+                         projectionModeA == 0)) {
                         useForwardAttr = 1;
                     } else {
                         useForwardAttr = 0;
@@ -1231,31 +1242,31 @@ static void modelRenderFn_setVtxDescr(u8* modelHeader, u8* shader, ModelRenderOp
     }
     {
         u32 w;
-        int pos = bitStream->pos;
+        int pos = bitStream->bit;
         int off = pos >> 3;
         u8* p;
-        w = bitStream->data[off];
-        p = (u8*)(off + (char*)bitStream->data);
+        w = bitStream->instrs[off];
+        p = (u8*)(off + (char*)bitStream->instrs);
         w |= p[1] << 8;
         w |= p[2] << 16;
-        bitStream->pos = pos + 1;
+        bitStream->bit = pos + 1;
         GXSetVtxDesc(GX_VA_POS, (((int)(w >> (pos & 7)) & 1) ? GX_INDEX16 : GX_INDEX8));
     }
-    if (((Shader*)shader)->vtxAttrFlags & 1) {
+    if (shader->vtxAttrFlags & 1) {
         int index16;
         {
             u32 w;
-            int pos = bitStream->pos;
+            int pos = bitStream->bit;
             int off = pos >> 3;
             u8* p;
-            w = bitStream->data[off];
-            p = (u8*)(off + (char*)bitStream->data);
+            w = bitStream->instrs[off];
+            p = (u8*)(off + (char*)bitStream->instrs);
             w |= p[1] << 8;
             w |= p[2] << 16;
-            bitStream->pos = pos + 1;
+            bitStream->bit = pos + 1;
             index16 = (w >> (pos & 7)) & 1;
         }
-        if (((ModelFileHeader*)modelHeader)->flags24 & 8) {
+        if (modelHeader->flags24 & MODEL_FLAGS24_NBT_NORMALS) {
             GXSetVtxDesc(GX_VA_NBT, index16 ? GX_INDEX16 : GX_INDEX8);
         } else {
             GXSetVtxDesc(GX_VA_NRM, index16 ? GX_INDEX16 : GX_INDEX8);
@@ -1264,91 +1275,96 @@ static void modelRenderFn_setVtxDescr(u8* modelHeader, u8* shader, ModelRenderOp
     } else {
         *usesNormalMatrix = 0;
     }
-    if (((Shader*)shader)->vtxAttrFlags & 2) {
+    if (shader->vtxAttrFlags & 2) {
         u32 w;
-        int pos = bitStream->pos;
+        int pos = bitStream->bit;
         int off = pos >> 3;
         u8* p;
-        w = bitStream->data[off];
-        p = (u8*)(off + (char*)bitStream->data);
+        w = bitStream->instrs[off];
+        p = (u8*)(off + (char*)bitStream->instrs);
         w |= p[1] << 8;
         w |= p[2] << 16;
-        bitStream->pos = pos + 1;
+        bitStream->bit = pos + 1;
         GXSetVtxDesc(GX_VA_CLR0, (((int)(w >> (pos & 7)) & 1) ? GX_INDEX16 : GX_INDEX8));
     }
     {
         {
             u32 w;
-            int pos = bitStream->pos;
+            int pos = bitStream->bit;
             int off = pos >> 3;
             u8* p;
-            w = bitStream->data[off];
-            p = (u8*)(off + (char*)bitStream->data);
+            w = bitStream->instrs[off];
+            p = (u8*)(off + (char*)bitStream->instrs);
             w |= p[1] << 8;
             w |= p[2] << 16;
-            bitStream->pos = pos + 1;
+            bitStream->bit = pos + 1;
             textureIndex16 = (w >> (pos & 7)) & 1;
         }
         textureCoordIndex = 0;
-        for (; textureCoordIndex < ((Shader*)shader)->layerCount; textureCoordIndex++) {
+        for (; textureCoordIndex < shader->layerCount; textureCoordIndex++) {
             GXSetVtxDesc(textureCoordIndex + GX_VA_TEX0, textureIndex16 ? GX_INDEX16 : GX_INDEX8);
         }
     }
 }
-static inline void texSlotGetScroll(GameObject* obj, u32 jid, f32* txp, f32* typ) {
-    ObjTextureRuntimeSlot* slots = obj->anim.textureSlots;
-    ObjDef* modelDef = obj->anim.modelInstance;
-    ObjTextureSlotDef* q = modelDef->textureSlotDefs;
-    int n = modelDef->textureSlotCount;
-    int k;
-    for (k = 0; k < n; k++) {
-        if ((int)jid == q->materialIndex) {
-            *txp = 0.0001f * slots[k].offsetS;
-            *typ = 0.0001f * slots[k].offsetT;
+static inline void objGetShaderLayerScroll(GameObject* obj, const ShaderLayer* layer, f32* offsetS, f32* offsetT) {
+    ObjDef* objectDef;
+    ObjTextureSlotDef* slotDefs;
+    int materialId;
+    int slotCount;
+    int slotIndex;
+    ObjTextureRuntimeSlot* textureSlots;
+    materialId = layer->materialId;
+    textureSlots = obj->anim.textureSlots;
+    objectDef = obj->anim.modelInstance;
+    slotDefs = objectDef->textureSlotDefs;
+    slotCount = objectDef->textureSlotCount;
+    for (slotIndex = 0; slotIndex < slotCount; slotIndex++) {
+        if (materialId == slotDefs->materialIndex) {
+            *offsetS = 0.0001f * textureSlots[slotIndex].offsetS;
+            *offsetT = 0.0001f * textureSlots[slotIndex].offsetT;
             return;
         }
-        q++;
+        slotDefs++;
     }
-    *typ = *txp = 0.0f;
+    *offsetT = *offsetS = 0.0f;
 }
-static u8 addShaderLayerStages(GameObject* obj, Shader* shader, ModelRenderOpTextureRefs* p3, int mask, int p5,
-                               int p6) {
-    u16 alpha;
-    u8* colp;
-    void* tex;
-    ShaderLayer* prev;
-    ShaderLayer* layer;
-    u8 ok;
-    int layerIdx;
-    u8 color[4];
-    u8* shaderBytes;
-    f32 m[12];
 
-    ok = 1;
-    shaderBytes = (u8*)shader;
-    if (p3->texture0 != NULL || p3->texture1 != NULL) {
-        int i;
-        u8 cnt;
-        cnt = 0;
-        for (i = 0; i < shader->layerCount; i++) {
-            ShaderLayer* l = Shader_getLayer(shader, i);
-            if (l->typeBits & 0x80) {
-                cnt++;
+static u8 addShaderLayerStages(GameObject* obj, Shader* shader, ModelRenderOpTextureRefs* textureRefs, int layerMask,
+                               int useChannelColor, int lightCount) {
+    int layerIndex;
+    ShaderLayer* layer;
+    ShaderLayer* previousLayer;
+    u16 alpha;
+    GXColor* channelColor;
+    Texture* texture;
+    u8 combineLighting;
+    GXColor color;
+    Mtx texMatrix;
+
+    combineLighting = 1;
+    if (textureRefs->texture0 != 0 || textureRefs->texture1 != 0) {
+        int scanIndex;
+        u8 litLayerCount;
+        litLayerCount = 0;
+        for (scanIndex = 0; scanIndex < shader->layerCount; scanIndex++) {
+            ShaderLayer* scanLayer = Shader_getLayer(shader, scanIndex);
+            if (scanLayer->typeBits & 0x80) {
+                litLayerCount++;
             }
         }
-        if (cnt > 1) {
-            ok = 0;
+        if (litLayerCount > 1) {
+            combineLighting = 0;
         }
     }
-    layerIdx = 0;
-    colp = &gObjCurChanColor.r;
+    layerIndex = 0;
+    channelColor = &gObjCurChanColor;
     {
-        for (; layerIdx < shader->layerCount; layerIdx++) {
-            layer = Shader_getLayer(shader, layerIdx);
-            if ((layer->typeBits & 0x80) == mask) {
-                if ((shader->flags & SHADER_FLAG_DECAL_LAYER) && layerIdx == 1) {
+        for (; layerIndex < shader->layerCount; layerIndex++) {
+            layer = Shader_getLayer(shader, layerIndex);
+            if ((layer->typeBits & 0x80) == layerMask) {
+                if ((shader->flags & SHADER_FLAG_DECAL_LAYER) && layerIndex == 1) {
                     u8 hasBaseTexture;
-                    if (p3->texture0 != NULL) {
+                    if (textureRefs->texture0 != 0) {
                         hasBaseTexture = 1;
                     } else {
                         hasBaseTexture = 0;
@@ -1357,176 +1373,189 @@ static u8 addShaderLayerStages(GameObject* obj, Shader* shader, ModelRenderOpTex
                     return 1;
                 }
                 alpha = ((obj->anim.renderAlpha + 1) * shader->alpha) >> 8;
-                if (layer->texture != NULL) {
-                    f32(*mtxp)[4];
-                    u8 fl;
-                    tex = textureIdxToPtr((uintptr_t)layer->texture);
+                if (layer->textureReference != 0) {
+                    MtxPtr textureMatrix;
+                    u8 blendMode;
+                    texture = textureIdxToPtr(layer->textureReference);
                     {
-                        u32 jid = layer->materialId;
-                        if (jid != 0) {
-                            ObjTextureRuntimeSlot* slots = obj->anim.textureSlots;
-                            ObjDef* modelDef = obj->anim.modelInstance;
-                            ObjTextureSlotDef* q = modelDef->textureSlotDefs;
-                            int n = modelDef->textureSlotCount;
-                            int k;
-                            for (k = 0; k < n; k++) {
-                                if ((int)jid == q->materialIndex) {
-                                    tex = textureGetAnimationFrame(tex, slots[k].textureId);
+                        ObjTextureSlotDef* slotDefs;
+                        ObjTextureRuntimeSlot* textureSlots;
+                        ObjDef* objectDef;
+                        u32 materialId;
+                        int slotCount;
+                        int slotIndex;
+                        materialId = layer->materialId;
+                        if (materialId != 0) {
+                            textureSlots = obj->anim.textureSlots;
+                            objectDef = obj->anim.modelInstance;
+                            slotDefs = objectDef->textureSlotDefs;
+                            slotCount = objectDef->textureSlotCount;
+                            for (slotIndex = 0; slotIndex < slotCount; slotIndex++) {
+                                if ((int)materialId == slotDefs->materialIndex) {
+                                    texture = textureGetAnimationFrame(texture, textureSlots[slotIndex].frameFixed);
                                     break;
                                 }
-                                q++;
+                                slotDefs++;
                             }
                             {
-                                f32 tx;
-                                f32 ty;
-                                texSlotGetScroll(obj, layer->materialId, &tx, &ty);
-                                PSMTXTrans((MtxPtr)m, tx, ty, 0.0f);
-                                mtxp = (f32(*)[4])m;
+                                f32 scrollS;
+                                f32 scrollT;
+                                objGetShaderLayerScroll(obj, layer, &scrollS, &scrollT);
+                                PSMTXTrans(texMatrix, scrollS, scrollT, 0.0f);
+                                textureMatrix = texMatrix;
                             }
                         } else {
-                            mtxp = NULL;
+                            textureMatrix = NULL;
                         }
                     }
-                    if (layerIdx == 0) {
-                        if ((p3->texture0 != NULL || p3->texture1 != NULL || p6 != 0) && ok) {
-                            fl = 8;
+                    if (layerIndex == 0) {
+                        if ((textureRefs->texture0 != 0 || textureRefs->texture1 != 0 || lightCount != 0) &&
+                            combineLighting) {
+                            blendMode = 8;
                         } else {
-                            fl = 0;
+                            blendMode = 0;
                         }
-                        color[3] = alpha;
+                        color.a = alpha;
                     } else {
-                        fl = prev->typeBits & 0x7f;
-                        color[3] = 0xff;
+                        blendMode = previousLayer->typeBits & 0x7f;
+                        color.a = 0xff;
                     }
-                    color[0] = 0xff;
-                    color[1] = 0xff;
-                    color[2] = 0xff;
-                    if (p3->texture0 != NULL ||
-                        (shaderBytes[0] == 0xff && shaderBytes[1] == 0xff && shaderBytes[2] == 0xff)) {
-                        addTexLayerStageSwizzled(tex, mtxp, (u8)fl, (GXColor*)color, p3->swapSelector, 1);
-                    } else if (p5 != 0) {
-                        colp[3] = color[3];
+                    color.r = 0xff;
+                    color.g = 0xff;
+                    color.b = 0xff;
+                    if (textureRefs->texture0 != 0 ||
+                        (shader->pad00[0] == 0xff && shader->pad00[1] == 0xff && shader->pad00[2] == 0xff)) {
+                        addTexLayerStageSwizzled(texture, textureMatrix, blendMode, &color, textureRefs->swapSelector,
+                                                 1);
+                    } else if (useChannelColor != 0) {
+                        channelColor->a = color.a;
                         if (shader->vtxAttrFlags & 0x10) {
-                            addTexLayerStageKColor(tex, mtxp, (u8)fl, &gObjCurChanColor);
+                            addTexLayerStageKColor(texture, textureMatrix, blendMode, &gObjCurChanColor);
                         } else {
-                            addTexLayerStageSwizzled(tex, mtxp, (u8)fl, &gObjCurChanColor, p3->swapSelector, 1);
+                            addTexLayerStageSwizzled(texture, textureMatrix, blendMode, &gObjCurChanColor,
+                                                     textureRefs->swapSelector, 1);
                         }
                     } else {
                         if (shader->vtxAttrFlags & 0x10) {
-                            addTexLayerStage(tex, mtxp, (u8)fl);
-                            if (color[3] < 0xff) {
-                                addKColorModulateStage((GXColor*)color);
+                            addTexLayerStage(texture, textureMatrix, blendMode);
+                            if (color.a < 0xff) {
+                                addKColorModulateStage(&color);
                             }
                         } else {
-                            addTexLayerStageKAlpha(tex, mtxp, (u8)fl, (GXColor*)color);
+                            addTexLayerStageKAlpha(texture, textureMatrix, blendMode, &color);
                         }
                     }
                 } else {
-                    color[0] = shaderBytes[4];
-                    color[1] = shaderBytes[5];
-                    color[2] = shaderBytes[6];
-                    color[3] = alpha;
-                    if (p3->texture0 != NULL ||
-                        (shaderBytes[0] == 0xff && shaderBytes[1] == 0xff && shaderBytes[2] == 0xff)) {
-                        addKColorModulateStage((GXColor*)color);
-                    } else if (p5 != 0) {
-                        colp[3] = alpha;
+                    color.r = shader->pad00[4];
+                    color.g = shader->pad00[5];
+                    color.b = shader->pad00[6];
+                    color.a = alpha;
+                    if (textureRefs->texture0 != 0 ||
+                        (shader->pad00[0] == 0xff && shader->pad00[1] == 0xff && shader->pad00[2] == 0xff)) {
+                        addKColorModulateStage(&color);
+                    } else if (useChannelColor != 0) {
+                        channelColor->a = alpha;
                         addKColorModulateStage(&gObjCurChanColor);
                     } else {
                         if (shader->vtxAttrFlags & 0x10) {
                             addVertexColorStage();
-                            if (color[3] < 0xff) {
-                                addKColorModulateStage((GXColor*)color);
+                            if (color.a < 0xff) {
+                                addKColorModulateStage(&color);
                             }
                         } else {
-                            addVertexColorKAlphaStage((GXColor*)color);
+                            addVertexColorKAlphaStage(&color);
                         }
                     }
                 }
             }
-            prev = layer;
+            previousLayer = layer;
         }
     }
-    return ok;
+    return combineLighting;
 }
-static u32 objSetupRenderOpGxState(GameObject* obj, u8* p2, int* am, MtxBitStream* bs) {
-    Shader* op;
-    ModelRenderOpTextureRefs* refs;
-    u32 idx;
+static u32 objSetupRenderOpGxState(GameObject* obj, ModelFileHeader* modelFile, ObjModel* activeModel,
+                                   ModelRenderInstrsState* stream) {
+    Shader* shader;
+    ModelRenderOpTextureRefs* textureRefs;
+    int shaderIndex;
+    u32 renderOpIndex;
     u8 shad;
-    ModelLightStruct** lp;
-    int envtex;
+    Texture* projectionTexture;
+    int lightIndex;
+    s32 shadowColorMode;
+    u8 zCompareBeforeTexture;
     int nlay;
+    int envtex;
+    ModelLightStruct** lp;
     u8* sp;
-    int i;
     ObjModelRenderCb cb;
     f32 m2[12];
     f32 t2[12];
     f32 wm[12];
     f32 t1[12];
-    int a;
-    int b;
+    int colorMode;
+    int alphaMode;
     u8 color[4];
     u8 fogc[4];
 
     shad = 0;
     {
         u32 w;
-        int pos = bs->pos;
+        int pos = stream->bit;
         int off = pos >> 3;
         u8* p;
-        w = bs->data[off];
-        p = (u8*)(off + (char*)bs->data);
+        w = stream->instrs[off];
+        p = (u8*)(off + (char*)stream->instrs);
         w |= p[1] << 8;
         w |= p[2] << 16;
-        bs->pos = pos + 6;
-        idx = (w >> (pos & 7)) & 0x3f;
+        stream->bit = pos + 6;
+        shaderIndex = (w >> (pos & 7)) & 0x3f;
     }
-    cb = (ObjModelRenderCb)ObjModel_GetRenderCallback((ObjModel*)am);
-    if (cb != NULL && cb((int*)obj, am, idx) != 0) {
-        return idx;
+    cb = (ObjModelRenderCb)ObjModel_GetRenderCallback(activeModel);
+    if (cb != NULL && cb((int*)obj, (int*)activeModel, shaderIndex) != 0) {
+        return shaderIndex;
     }
-    op = ObjModel_GetRenderOp(((ObjModel*)am)->file, idx);
-    refs = ObjModel_GetRenderOpTextureRefs((ObjModel*)am, idx);
+    shader = ObjModel_GetRenderOp(activeModel->file, shaderIndex);
+    textureRefs = ObjModel_GetRenderOpTextureRefs(activeModel, shaderIndex);
     Rcp_ResetTextureStageState();
     envtex = 0;
-    if ((refs->texture0 != NULL || refs->texture1 != NULL) && op->auxTexture != NULL) {
-        void* t = textureIdxToPtr((uintptr_t)op->auxTexture);
+    if ((textureRefs->texture0 != 0 || textureRefs->texture1 != 0) && shader->auxTextureReference != 0) {
+        void* t = textureIdxToPtr(shader->auxTextureReference);
         int nl = gObjSelectedLightCount + 1;
-        if (refs->texture0 != NULL) {
+        if (textureRefs->texture0 != 0) {
             nl += 1;
         }
-        if (refs->texture1 != NULL) {
+        if (textureRefs->texture1 != 0) {
             nl += 1;
         }
-        envtex = addEnvMapBumpStages(t, nl, op->envMapParams, op->layers[0].texture);
+        envtex = addEnvMapBumpStages(t, nl, shader->envMapParams, shader->layers[0].textureReference);
         envtex &= 0xff;
     }
-    if (refs->texture0 != NULL) {
-        addSphereMapTexStage(refs->texture0, obj->sphereMapIntensity);
+    if (textureRefs->texture0 != 0) {
+        addSphereMapTexStage(textureRefs->texture0, obj->sphereMapIntensity);
     }
-    if (refs->texture1 != NULL) {
-        if (op->unk1C != 0) {
+    if (textureRefs->texture1 != 0) {
+        if (shader->unk1C != 0) {
             color[0] = 0xff;
             color[1] = 0xff;
             color[2] = 0xff;
-            color[3] = op->reg2Alpha;
+            color[3] = shader->reg2Alpha;
         } else {
             color[3] = 0;
         }
         GXSetTevColor(GX_TEVREG2, *(GXColor*)color);
         {
             u8 hasBaseTexture;
-            if (refs->texture0 != NULL) {
+            if (textureRefs->texture0 != 0) {
                 hasBaseTexture = 1;
             } else {
                 hasBaseTexture = 0;
             }
-            addLightTexReg2Stage(refs->texture1, hasBaseTexture, op->reg2TexSlot);
+            addLightTexReg2Stage(textureRefs->texture1, hasBaseTexture, shader->reg2TexSlot);
         }
         if (color[3] != 0) {
             u8 hasBaseTexture;
-            if (refs->texture0 != NULL) {
+            if (textureRefs->texture0 != 0) {
                 hasBaseTexture = 1;
             } else {
                 hasBaseTexture = 0;
@@ -1553,19 +1582,20 @@ static u32 objSetupRenderOpGxState(GameObject* obj, u8* p2, int* am, MtxBitStrea
             addWavyCausticTevStage();
             nlay = 0;
         } else if (b4 == 0) {
-            i = 0;
+            lightIndex = 0;
             lp = gObjSelectedLights;
             sp = gObjProjectedLightChannel;
-            for (; i < gObjSelectedLightCount; i++) {
-                u8* t = (u8*)modelLightStruct_getProjectionTexture(*lp);
-                if (t != 0) {
-                    modelLightStruct_getProjectionTevModes(*lp, &a, &b);
-                    if (a == 2) {
+            for (; lightIndex < gObjSelectedLightCount; lightIndex++) {
+                projectionTexture = modelLightStruct_getProjectionTexture(*lp);
+                if (projectionTexture != 0) {
+                    modelLightStruct_getProjectionTevModes(*lp, &colorMode, &alphaMode);
+                    shadowColorMode = colorMode;
+                    if (shadowColorMode == 2) {
                         shad = 1;
                     }
                     {
                         f32* mtx = modelLightStruct_getProjectionTexMtx(*lp);
-                        addProjectedLightTevStage(t, mtx, a, b, *sp);
+                        addProjectedLightTevStage(projectionTexture, mtx, colorMode, alphaMode, *sp);
                     }
                 }
                 lp++;
@@ -1577,42 +1607,42 @@ static u32 objSetupRenderOpGxState(GameObject* obj, u8* p2, int* am, MtxBitStrea
         addEnvMapTexCoord(envtex);
     }
     {
-        u32 t18;
-        if ((t18 = op->textureId) != 0 && op->unk1C == 0 && refs->texture1 != NULL) {
+        TextureReference textureReference;
+        if ((textureReference = shader->textureReference) != 0 && shader->unk1C == 0 && textureRefs->texture1 != 0) {
+            textureIdxToPtr(textureReference);
             addTexModulateReg2Stage();
         }
     }
+    renderOpIndex = shaderIndex;
     {
-        u8 hl;
-        if (addShaderLayerStages(
-                obj, op, refs, 0x80,
-                hl = ((((ModelFileHeader*)p2)->shaderFlags & 2) && !(((ModelFileHeader*)p2)->flags24 & 2)),
-                nlay) == 0) {
+        u8 useChannelColor;
+        useChannelColor = ((modelFile->shaderFlags & 2) && !(modelFile->flags24 & 2));
+        if (addShaderLayerStages(obj, shader, textureRefs, 0x80, useChannelColor, nlay) == 0) {
             u8 hasBaseTexture;
-            if (refs->texture0 != NULL) {
+            if (textureRefs->texture0 != 0) {
                 hasBaseTexture = 1;
             } else {
                 hasBaseTexture = 0;
             }
             addLitColorStage(hasBaseTexture);
         }
-        if (op->flags & SHADER_FLAG_DECAL_LAYER) {
-            ShaderLayer* l1 = Shader_getLayer(op, 1);
+        if (shader->flags & SHADER_FLAG_DECAL_LAYER) {
+            u8* l1 = Shader_getLayer((u8*)shader, 1);
             {
                 f32 tx;
                 f32 ty;
-                texSlotGetScroll(obj, l1->materialId, &tx, &ty);
+                objGetShaderLayerScroll(obj, (ShaderLayer*)l1, &tx, &ty);
                 PSMTXTrans((MtxPtr)m2, tx, ty, 0.0f);
             }
-            addWarpedNoiseTevStages(textureIdxToPtr((uintptr_t)l1->texture), m2);
+            addWarpedNoiseTevStages(textureIdxToPtr(((ShaderLayer*)l1)->textureReference), m2);
         }
-        addShaderLayerStages(obj, op, refs, 0, hl, nlay);
+        addShaderLayerStages(obj, shader, textureRefs, 0, useChannelColor, nlay);
     }
-    if (isHeavyFogEnabled() && !(((ModelFileHeader*)p2)->flags & 0x100)) {
+    if (isHeavyFogEnabled() && !(modelFile->flags & 0x100)) {
         getFogColorRgb(fogc);
         renderHeavyFog(fogc);
     }
-    if (op->flags & SHADER_FLAG_PROJECTED_TEX_PASS) {
+    if (shader->flags & SHADER_FLAG_PROJECTED_TEX_PASS) {
         f32* vm = Camera_GetViewMatrix();
         Obj_BuildWorldTransformMatrix(obj, wm, 0);
         PSMTXConcat((MtxPtr)vm, (MtxPtr)wm, (MtxPtr)t1);
@@ -1621,7 +1651,7 @@ static u32 objSetupRenderOpGxState(GameObject* obj, u8* p2, int* am, MtxBitStrea
         addSmallReflectionTevStage();
     }
     if (OBJPRINT_MODEL_DEF(obj)->renderFlags & OBJDEF_RENDERFLAG_DEFERRED_RENDER) {
-        addRenderOpFadeStage(op);
+        addRenderOpFadeStage(shader);
     }
     {
         u8 e5 = obj->colorFadeFlags;
@@ -1633,25 +1663,25 @@ static u32 objSetupRenderOpGxState(GameObject* obj, u8* p2, int* am, MtxBitStrea
             addColorFadeStage((GXColor*)color);
         }
     }
-    if (op->flags & SHADER_FLAG_WATER_CAUSTIC) {
+    if (shader->flags & SHADER_FLAG_WATER_CAUSTIC) {
         AttractMovie_AddVideoTevStages();
     }
     Rcp_ApplyTextureStageCounts();
     {
-        ObjModelRenderCb pcb = (ObjModelRenderCb)ObjModel_GetPostRenderCallback((ObjModel*)am);
+        ObjModelRenderCb pcb = (ObjModelRenderCb)ObjModel_GetPostRenderCallback(activeModel);
         if (pcb != NULL) {
-            pcb((int*)obj, am, idx);
+            pcb((int*)obj, (int*)activeModel, shaderIndex);
         } else {
-            u8 zon = 1;
-            if (obj->anim.renderAlpha < 0xff || (op->flags & SHADER_FLAG_FORCE_BLEND) || shad) {
+            zCompareBeforeTexture = 1;
+            if (obj->anim.renderAlpha < 0xff || (shader->flags & SHADER_FLAG_FORCE_BLEND) || shad) {
                 u16 flags;
                 GXSetBlendMode(GX_BM_BLEND, GX_BL_SRCALPHA, GX_BL_INVSRCALPHA, GX_LO_NOOP);
-                flags = ((ModelFileHeader*)p2)->flags;
+                flags = modelFile->flags;
                 if (flags & 0x400) {
                     gxSetZMode_(0, GX_LEQUAL, 0);
                     GXSetAlphaCompare(GX_ALWAYS, 0, GX_AOP_AND, GX_ALWAYS, 0);
                 } else if (flags & 0x2000) {
-                    zon = 0;
+                    zCompareBeforeTexture = 0;
                     gxSetZMode_(1, GX_LEQUAL, 1);
                     GXSetAlphaCompare(GX_GREATER, gObjAlphaCompareThreshold, GX_AOP_AND, GX_GREATER,
                                       gObjAlphaCompareThreshold);
@@ -1659,9 +1689,9 @@ static u32 objSetupRenderOpGxState(GameObject* obj, u8* p2, int* am, MtxBitStrea
                     gxSetZMode_(1, GX_LEQUAL, 0);
                     GXSetAlphaCompare(GX_ALWAYS, 0, GX_AOP_AND, GX_ALWAYS, 0);
                 }
-            } else if (op->flags & SHADER_FLAG_ALPHA_TEST_OPAQUE) {
+            } else if (shader->flags & SHADER_FLAG_ALPHA_TEST_OPAQUE) {
                 GXSetBlendMode(GX_BM_NONE, GX_BL_ONE, GX_BL_ZERO, GX_LO_NOOP);
-                if (((ModelFileHeader*)p2)->flags & 0x400) {
+                if (modelFile->flags & 0x400) {
                     gxSetZMode_(0, GX_LEQUAL, 0);
                 } else {
                     gxSetZMode_(1, GX_LEQUAL, 1);
@@ -1669,25 +1699,25 @@ static u32 objSetupRenderOpGxState(GameObject* obj, u8* p2, int* am, MtxBitStrea
                 GXSetAlphaCompare(GX_GREATER, 0x40, GX_AOP_AND, GX_GREATER, 0x40);
             } else {
                 GXSetBlendMode(GX_BM_NONE, GX_BL_ONE, GX_BL_ZERO, GX_LO_NOOP);
-                if (((ModelFileHeader*)p2)->flags & 0x400) {
+                if (modelFile->flags & 0x400) {
                     gxSetZMode_(0, GX_LEQUAL, 0);
                 } else {
                     gxSetZMode_(1, GX_LEQUAL, 1);
                 }
                 GXSetAlphaCompare(GX_ALWAYS, 0, GX_AOP_AND, GX_ALWAYS, 0);
             }
-            if (op->flags & SHADER_FLAG_ALPHA_TEST_OPAQUE) {
-                zon = 0;
+            if (shader->flags & SHADER_FLAG_ALPHA_TEST_OPAQUE) {
+                zCompareBeforeTexture = 0;
             }
-            gxSetPeControl_ZCompLoc_(zon);
+            gxSetPeControl_ZCompLoc_(zCompareBeforeTexture);
         }
     }
-    if (op->flags & SHADER_FLAG_BACKFACE_CULL) {
+    if (shader->flags & SHADER_FLAG_BACKFACE_CULL) {
         GXSetCullMode(GX_CULL_BACK);
     } else {
         GXSetCullMode(GX_CULL_NONE);
     }
-    return idx;
+    return renderOpIndex;
 }
 static void shaderSetGxFlags(GameObject* obj, u8* m, u8* shader) {
     u8 blend;
@@ -1778,11 +1808,10 @@ static void shaderSetGxFlags(GameObject* obj, u8* m, u8* shader) {
     }
 }
 
-extern f32 gObjJointMtxTemp[];
 static void modelDoAltRenderInstrs(GameObject* obj, GameObject* obj2, u8* m, int p4) {
     f32 wm[16];
     f32 cm[12];
-    MtxBitStream bs;
+    ModelRenderInstrsState bs;
     u8 color[4];
     ObjModelRenderCb cb;
     int* am = (int*)Obj_GetActiveModel(obj);
@@ -1798,14 +1827,14 @@ static void modelDoAltRenderInstrs(GameObject* obj, GameObject* obj2, u8* m, int
         if (((ModelFileHeader*)m)->animationCount != 0 && !(((ModelFileHeader*)m)->flags & 2) &&
             ((ModelFileHeader*)m)->jointCount != 0) {
             if (gObjCachedModel != (uintptr_t)m) {
-                ObjModel_UpdateAnimMatrices((ObjModel*)am, (ModelFileHeader*)m, obj, gObjJointMtxTemp);
+                ObjModel_UpdateAnimMatrices((ObjModel*)am, (ModelFileHeader*)m, obj, &gObjJointIdentityMtx[0][0]);
                 modelInitMtxs((ModelFileHeader*)m, (ObjModel*)am);
             } else {
                 gModelMtxCacheState = 1;
             }
         } else {
             ObjModel_ToggleMatrixBuffer((ObjModel*)am);
-            PSMTXCopy((MtxPtr)gObjJointMtxTemp, (MtxPtr)(f32*)ObjModel_GetJointMatrix((u8*)am, 0));
+            PSMTXCopy(gObjJointIdentityMtx, (MtxPtr)(f32*)ObjModel_GetJointMatrix((u8*)am, 0));
             gModelMtxCacheState = 3;
         }
         {
@@ -1819,8 +1848,7 @@ static void modelDoAltRenderInstrs(GameObject* obj, GameObject* obj2, u8* m, int
         }
         ((ObjModel*)am)->bufferFlags |= 8;
     }
-    modelRenderInstrsState_init((ModelRenderInstrsState*)&bs, ((ModelFileHeader*)m)->instrs,
-                                ((ModelFileHeader*)m)->instrsBitLenWords << 3,
+    modelRenderInstrsState_init(&bs, ((ModelFileHeader*)m)->instrs, ((ModelFileHeader*)m)->instrsBitLenWords << 3,
                                 ((ModelFileHeader*)m)->instrsBitLenWords << 3);
     if (((ModelFileHeader*)m)->shaderFlags & MODEL_SHADERFLAGS_USE_OBJ_COLOR) {
         if (gObjOverrideColorPending != 0) {
@@ -1843,7 +1871,7 @@ static void modelDoAltRenderInstrs(GameObject* obj, GameObject* obj2, u8* m, int
         if (cb == NULL || cb((int*)obj, am, 0) == 0) {
             _gxSetFogParams();
             Rcp_ResetTextureStageState();
-            addTexLayerStageSwizzled(textureIdxToPtr((uintptr_t)((ModelFileHeader*)m)->renderOps->layers[0].texture),
+            addTexLayerStageSwizzled(textureIdxToPtr(((ModelFileHeader*)m)->renderOps->layers[0].textureReference),
                                      NULL, 0, (GXColor*)color, 0, 0);
             if (isHeavyFogEnabled() != 0) {
                 u8 c[4];
@@ -1858,9 +1886,9 @@ static void modelDoAltRenderInstrs(GameObject* obj, GameObject* obj2, u8* m, int
             *(u32*)gObjGxKColorCache = *(u32*)color;
         }
     } else {
-        void* tex = textureIdxToPtr((uintptr_t)((ModelFileHeader*)m)->renderOps->layers[0].texture);
-        if (gObjCachedTexture != (uintptr_t)tex) {
-            gObjCachedTexture = (uintptr_t)tex;
+        void* tex = textureIdxToPtr(((ModelFileHeader*)m)->renderOps->layers[0].textureReference);
+        if (gObjCachedTexture != tex) {
+            gObjCachedTexture = tex;
             selectTexture((Texture*)tex, 0);
         }
         if (gObjGxKColorCache[0] != color[0] || gObjGxKColorCache[1] != color[1] || gObjGxKColorCache[2] != color[2] ||
@@ -1876,33 +1904,33 @@ static void modelDoAltRenderInstrs(GameObject* obj, GameObject* obj2, u8* m, int
         gObjCachedModel = (uintptr_t)m;
     }
     shaderSetGxFlags(obj, m, (u8*)((ModelFileHeader*)m)->renderOps);
-    bs.pos += 4;
+    bs.bit += 4;
     ModelHeader_setupPosTexFmt(m, (void*)((ModelFileHeader*)m)->renderOps, &bs, p4);
-    bs.pos += 4;
-    modelLoadMtxsToGx((ModelFileHeader*)m, am, &bs, cm);
+    bs.bit += 4;
+    modelLoadMtxsToGx((ModelFileHeader*)m, (ObjModel*)am, &bs, cm);
     {
         ModelDisplayListEntry* dl;
         int idx;
         {
             u32 w;
-            int pos = (bs.pos += 4);
+            int pos = (bs.bit += 4);
             int off = pos >> 3;
             u8* p;
-            w = bs.data[off];
-            p = (u8*)(off + (char*)bs.data);
+            w = bs.instrs[off];
+            p = (u8*)(off + (char*)bs.instrs);
             w |= p[1] << 8;
             w |= p[2] << 16;
-            bs.pos = pos + 8;
+            bs.bit = pos + 8;
             idx = (w >> (pos & 7)) & 0xff;
         }
-        dl = modelFileGetDisplayList(m, idx);
+        dl = modelFileGetDisplayList((ModelFileHeader*)m, idx);
         GXCallDisplayList(dl->dlist, dl->dlistSize);
     }
 }
 
 void objRenderInvalidateStateCache(void) {
     gObjRenderSetupDone = 0;
-    gObjCachedTexture = 0;
+    gObjCachedTexture = NULL;
     gObjCachedModel = 0;
     lbl_803DCC34 = 0;
     gObjGxVtxDescCache = -1;
@@ -1926,7 +1954,7 @@ static void objRenderShadowModel(GameObject* obj, GameObject* obj2, u8* m, int p
     f32 cm[16];
     f32 wm[16];
     f32 im[16];
-    MtxBitStream bs;
+    ModelRenderInstrsState bs;
     u8 color[4];
     int* am;
     f32* vm;
@@ -1976,14 +2004,15 @@ static void objRenderShadowModel(GameObject* obj, GameObject* obj2, u8* m, int p
             } else {
                 vtx = (u8*)((ModelFileHeader*)m)->vertices;
             }
-            ObjModel_BlendVertexStream((u8*)gObjBoneMtxBuffer, (ModelFileHeader*)m, vtx,
-                                       ((ObjModel*)am)->vertexAnimData,
+            ObjModel_BlendVertexStream((u8*)gObjBoneMtxBuffer, &((ModelFileHeader*)m)->vertexAnimJob, vtx,
+                                       ((ObjModel*)am)->vertexAnimOffsets,
                                        ((ObjModel*)am)->vtxBuf[(((ObjModel*)am)->bufferFlags >> 1) & 1]);
-            ObjModel_BlendNormalStream((u8*)gObjBoneMtxBuffer, (ModelFileHeader*)m, ((ModelFileHeader*)m)->normals,
-                                       (u8**)((ObjModel*)am)->blendAnimData, ((ModelFileHeader*)m)->flags24 & 8);
+            ObjModel_BlendNormalStream((u8*)gObjBoneMtxBuffer, &((ModelFileHeader*)m)->normalAnimJob,
+                                       (u8*)((ModelFileHeader*)m)->normals, ((ObjModel*)am)->normalAnimOutputs,
+                                       ((ModelFileHeader*)m)->flags24 & MODEL_FLAGS24_NBT_NORMALS);
         }
         if (((ModelFileHeader*)m)->hitVolumeCount != 0) {
-            objUpdateHitSpheres((u8*)am, m, (u8*)obj, NULL, (u8*)obj2);
+            objUpdateHitSpheres((ObjModel*)am, (ModelFileHeader*)m, obj, NULL, obj2);
         } else {
             ObjHitsPriorityState* hitState = (ObjHitsPriorityState*)obj->anim.hitReactState;
             if (hitState != NULL) {
@@ -1996,8 +2025,7 @@ static void objRenderShadowModel(GameObject* obj, GameObject* obj2, u8* m, int p
         ((ObjModel*)am)->bufferFlags |= 8;
     }
     modelInitMtxs((ModelFileHeader*)m, (ObjModel*)am);
-    modelRenderInstrsState_init((ModelRenderInstrsState*)&bs, ((ModelFileHeader*)m)->instrs,
-                                ((ModelFileHeader*)m)->instrsBitLenWords << 3,
+    modelRenderInstrsState_init(&bs, ((ModelFileHeader*)m)->instrs, ((ModelFileHeader*)m)->instrsBitLenWords << 3,
                                 ((ModelFileHeader*)m)->instrsBitLenWords << 3);
     if (((ModelFileHeader*)m)->vertexAnimEntries != NULL) {
         PSMTXConcat((MtxPtr)vm, (MtxPtr)wm, (MtxPtr)cm);
@@ -2012,7 +2040,7 @@ static void objRenderShadowModel(GameObject* obj, GameObject* obj2, u8* m, int p
         }
         sh = o->anim.modelState->shadowCastSlot->mode;
         if (sh == 0xff) {
-            GXSetTevColor(GX_TEVREG2, *(GXColor*)&lbl_803DB468);
+            GXSetTevColor(GX_TEVREG2, lbl_803DB468);
             GXSetBlendMode(GX_BM_NONE, GX_BL_ONE, GX_BL_ZERO, GX_LO_NOOP);
         } else {
             if (sh < 8) {
@@ -2039,7 +2067,7 @@ static void objRenderShadowModel(GameObject* obj, GameObject* obj2, u8* m, int p
     GXSetTevSwapMode(GX_TEVSTAGE0, GX_TEV_SWAP0, GX_TEV_SWAP0);
     GXSetTevColorOp(GX_TEVSTAGE0, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1, GX_TRUE, GX_TEVPREV);
     GXSetTevAlphaOp(GX_TEVSTAGE0, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1, GX_TRUE, GX_TEVPREV);
-    GXSetFog(GX_FOG_NONE, 0.0f, 0.0f, 0.0f, 0.0f, *(GXColor*)&lbl_803DB468);
+    GXSetFog(GX_FOG_NONE, 0.0f, 0.0f, 0.0f, 0.0f, lbl_803DB468);
     gxSetPeControl_ZCompLoc_(1);
     GXSetAlphaCompare(GX_ALWAYS, 0, GX_AOP_AND, GX_ALWAYS, 0);
     GXSetChanCtrl(GX_COLOR0A0, GX_FALSE, GX_SRC_REG, GX_SRC_REG, GX_LIGHT_NULL, GX_DF_NONE, GX_AF_NONE);
@@ -2058,12 +2086,12 @@ static void objRenderShadowModel(GameObject* obj, GameObject* obj2, u8* m, int p
         u32 op4;
         {
             u32 w;
-            int pos = bs.pos;
-            u8* pAddr = bs.data + (pos >> 3) + 1;
+            int pos = bs.bit;
+            u8* pAddr = bs.instrs + (pos >> 3) + 1;
             w = *(pAddr - 1);
             w |= *pAddr << 8;
             w |= *(pAddr + 1) << 16;
-            bs.pos = pos + 4;
+            bs.bit = pos + 4;
             op4 = (w >> (pos & 7)) & 0xf;
         }
         switch (op4) {
@@ -2074,47 +2102,48 @@ static void objRenderShadowModel(GameObject* obj, GameObject* obj2, u8* m, int p
             }
             {
                 u32 w;
-                int pos = bs.pos;
-                u8* pAddr = bs.data + (pos >> 3) + 1;
+                int pos = bs.bit;
+                u8* pAddr = bs.instrs + (pos >> 3) + 1;
                 w = *(pAddr - 1);
                 w |= *pAddr << 8;
                 w |= *(pAddr + 1) << 16;
-                bs.pos = pos + 1;
+                bs.bit = pos + 1;
                 GXSetVtxDesc(GX_VA_POS, (((int)(w >> (pos & 7)) & 1) ? GX_INDEX16 : GX_INDEX8));
             }
             if (op->vtxAttrFlags & 1) {
-                bs.pos += 1;
+                bs.bit += 1;
             }
             if (op->vtxAttrFlags & 2) {
-                bs.pos += 1;
+                bs.bit += 1;
             }
             GXSetVtxDesc(GX_VA_CLR0, GX_DIRECT);
-            bs.pos += 1;
+            bs.bit += 1;
             break;
         case 1: {
             u32 w;
-            int pos = bs.pos;
-            u8* p = bs.data + (pos >> 3);
+            int pos = bs.bit;
+            u8* p = bs.instrs + (pos >> 3);
             w = p[0];
             w |= p[1] << 8;
             w |= p[2] << 16;
-            bs.pos = pos + 6;
+            bs.bit = pos + 6;
             op = ObjModel_GetRenderOp((ModelFileHeader*)m, (w >> (pos & 7)) & 0x3f);
         } break;
         case 2: {
             ModelDisplayListEntry* dl;
             u32 w;
-            int pos = bs.pos;
-            u8* p = (u8*)((pos >> 3) + bs.data);
+            int pos = bs.bit;
+            u8* p = (u8*)((pos >> 3) + bs.instrs);
             w = p[0];
             w |= p[1] << 8;
             w |= p[2] << 16;
-            bs.pos = pos + 8;
-            dl = modelFileGetDisplayList(m, ((ModelFileHeader*)m)->displayListCount + ((w >> (pos & 7)) & 0xff));
+            bs.bit = pos + 8;
+            dl = modelFileGetDisplayList((ModelFileHeader*)m,
+                                         ((ModelFileHeader*)m)->displayListCount + ((w >> (pos & 7)) & 0xff));
             GXCallDisplayList(dl->dlist, dl->dlistSize);
         } break;
         case 4:
-            modelLoadMtxsToGx((ModelFileHeader*)m, am, &bs, vm);
+            modelLoadMtxsToGx((ModelFileHeader*)m, (ObjModel*)am, &bs, vm);
             break;
         case 5:
             done = 1;
@@ -2122,36 +2151,34 @@ static void objRenderShadowModel(GameObject* obj, GameObject* obj2, u8* m, int p
         }
     }
 }
-extern u8 gObjGxTexMtxIdTable[12];
 
-void modelDoRenderInstrs(GameObject* obj, GameObject* obj2, u8* m, u8 passMask) {
-    int joff;
-    f32 fm[16];
-    f32 sm[16];
-    f32 wm[16];
-    f32 im[16];
-    f32 tm[12];
-    f32 t2m[12];
-    MtxBitStream bs;
+void modelDoRenderInstrs(GameObject* obj, GameObject* owner, ModelFileHeader* modelFile, u8 passMask) {
+    f32 modelViewMatrix[16];
+    f32 scaleMatrix[16];
+    f32 worldMatrix[16];
+    f32 identityMatrix[16];
+    f32 translationMatrix[12];
+    f32 scaledWorldMatrix[12];
+    ModelRenderInstrsState stream;
     u8 color[4];
-    u8 o9;
-    u8 o8;
-    int* am;
-    f32* vm;
+    u8 usesNormalMatrix;
+    u8 usesTextureMatrix;
+    ObjModel* activeModel;
+    f32* viewMatrix;
     int passMaskCopy;
     int fuzzPass;
     int fuzzShadowPass;
     int shadowPass;
-    u8 did;
-    int* op;
-    ModelRenderOpTextureRefs* refs;
+    u8 builtSkinMatrices;
+    Shader* shader;
+    ModelRenderOpTextureRefs* textureRefs;
     int done;
     f32 fade;
     f32 sc2;
     f32 sc;
 
     gObjRenderSetupDone = 0;
-    gObjCachedTexture = 0;
+    gObjCachedTexture = NULL;
     gObjCachedModel = 0;
     lbl_803DCC34 = 0;
     gObjGxVtxDescCache = -1;
@@ -2165,20 +2192,20 @@ void modelDoRenderInstrs(GameObject* obj, GameObject* obj2, u8* m, u8 passMask) 
     gObjGxKColorCache[2] = 0;
     gObjGxKColorCache[1] = 0;
     gObjGxKColorCache[0] = 0;
-    am = (int*)Obj_GetActiveModel(obj);
-    vm = Camera_GetViewMatrix();
+    activeModel = Obj_GetActiveModel(obj);
+    viewMatrix = Camera_GetViewMatrix();
     if (curObjMtx != 0) {
-        PSMTXCopy(curObjMtx, (MtxPtr)wm);
+        PSMTXCopy(curObjMtx, (MtxPtr)worldMatrix);
         curObjMtx = 0;
     } else {
-        Obj_BuildWorldTransformMatrix(obj, wm, 0);
+        Obj_BuildWorldTransformMatrix(obj, worldMatrix, 0);
     }
     gObjShadowNear = 0;
     if (((ObjAnimComponent*)obj)->modelInstance->flags & OBJDEF_FLAG_ENABLE_CULLING) {
         GameObject* player = Obj_GetPlayerObject();
         GameObject* cam = (*gCameraInterface)->getCamera();
         if (player != NULL && !(player->objectFlags & OBJECT_OBJFLAG_PARENT_SLACK) && cam->anim.targetObj == player) {
-            f32 d = 2e+01f + (obj->anim.hitboxScale * obj->anim.rootMotionScale + *(f32*)&obj->anim.targetObj);
+            f32 d = 2e+01f + (obj->anim.hitboxScale * obj->anim.rootMotionScale + obj->anim.renderViewZ);
             f32 dist = Camera_DistanceToCurrentViewPosition(player->anim.worldPosX, player->anim.worldPosY,
                                                             player->anim.worldPosZ);
             if (d > -dist) {
@@ -2202,54 +2229,57 @@ void modelDoRenderInstrs(GameObject* obj, GameObject* obj2, u8* m, u8 passMask) 
     } else if (passMaskCopy & 2) {
         fade = 0.15f;
     }
-    did = 0;
-    if (!(((ObjModel*)am)->bufferFlags & 8)) {
-        ((ObjModel*)am)->vtxBufDirty = 0;
-        ObjModel_ToggleVertexBuffer((ObjModel*)am);
-        if (((ModelFileHeader*)m)->animationCount != 0 && !(((ModelFileHeader*)m)->flags & 2) &&
-            ((ModelFileHeader*)m)->jointCount != 0) {
-            if (((ModelFileHeader*)m)->vertexAnimEntries != NULL) {
-                PSMTXIdentity((MtxPtr)im);
-                ObjModel_UpdateAnimMatrices((ObjModel*)am, (ModelFileHeader*)m, obj, im);
+    builtSkinMatrices = 0;
+    if (!(activeModel->bufferFlags & 8)) {
+        activeModel->vtxBufDirty = 0;
+        ObjModel_ToggleVertexBuffer(activeModel);
+        if (modelFile->animationCount != 0 && !(modelFile->flags & MODEL_FLAG_NO_ANIMATIONS) &&
+            modelFile->jointCount != 0) {
+            if (modelFile->vertexAnimEntries != NULL) {
+                PSMTXIdentity((MtxPtr)identityMatrix);
+                ObjModel_UpdateAnimMatrices(activeModel, modelFile, obj, identityMatrix);
                 if (fuzzPass == 0) {
-                    modelInitBoneMtxs2((ObjModel*)am, wm, gObjBoneMtxBuffer);
+                    modelInitBoneMtxs2(activeModel, worldMatrix, gObjBoneMtxBuffer);
                 } else {
-                    modelInitBoneMtxs((ObjModel*)am, gObjBoneMtxBuffer);
+                    modelInitBoneMtxs(activeModel, gObjBoneMtxBuffer);
                 }
-                did = 1;
+                builtSkinMatrices = 1;
             } else {
-                ObjModel_UpdateAnimMatrices((ObjModel*)am, (ModelFileHeader*)m, obj, wm);
+                ObjModel_UpdateAnimMatrices(activeModel, modelFile, obj, worldMatrix);
             }
             {
                 ObjShadowCb cb = (ObjShadowCb)obj->afterBonesCallback;
-                if (cb != NULL && obj2 == obj) {
-                    cb(obj, am, wm);
+                if (cb != NULL && owner == obj) {
+                    cb(obj, (int*)activeModel, worldMatrix);
                 }
             }
         } else {
-            ObjModel_ToggleMatrixBuffer((ObjModel*)am);
-            PSMTXCopy((MtxPtr)wm, (MtxPtr)(f32*)ObjModel_GetJointMatrix((u8*)am, 0));
+            ObjModelJointMatrix* jointMatrix;
+            ObjModel_ToggleMatrixBuffer(activeModel);
+            jointMatrix = ObjModel_GetJointMatrix((u8*)activeModel, 0);
+            PSMTXCopy((MtxPtr)worldMatrix, (MtxPtr)jointMatrix);
         }
         if ((fuzzPass == 0 && (passMaskCopy & 8) == 0) || gObjFuzzLayerIndex == 0) {
-            if (((ModelFileHeader*)m)->morphTargetCount != 0) {
-                ObjModel_ApplyBlendChannels((ObjModel*)am);
+            if (modelFile->morphTargetCount != 0) {
+                ObjModel_ApplyBlendChannels(activeModel);
             }
-            if (did != 0) {
-                u8* vtx;
-                if (((ObjModel*)am)->vtxBufDirty != 0) {
-                    vtx = ((ObjModel*)am)->vtxBuf[(((ObjModel*)am)->bufferFlags >> 1) & 1];
+            if (builtSkinMatrices != 0) {
+                u8* sourceVertices;
+                if (activeModel->vtxBufDirty != 0) {
+                    sourceVertices = activeModel->vtxBuf[(activeModel->bufferFlags >> 1) & 1];
                 } else {
-                    vtx = (u8*)((ModelFileHeader*)m)->vertices;
+                    sourceVertices = (u8*)modelFile->vertices;
                 }
-                ObjModel_BlendVertexStream((u8*)gObjBoneMtxBuffer, (ModelFileHeader*)m, vtx,
-                                           ((ObjModel*)am)->vertexAnimData,
-                                           ((ObjModel*)am)->vtxBuf[(((ObjModel*)am)->bufferFlags >> 1) & 1]);
-                ObjModel_BlendNormalStream((u8*)gObjBoneMtxBuffer, (ModelFileHeader*)m, ((ModelFileHeader*)m)->normals,
-                                           (u8**)((ObjModel*)am)->blendAnimData, ((ModelFileHeader*)m)->flags24 & 8);
+                ObjModel_BlendVertexStream((u8*)gObjBoneMtxBuffer, &modelFile->vertexAnimJob, sourceVertices,
+                                           activeModel->vertexAnimOffsets,
+                                           activeModel->vtxBuf[(activeModel->bufferFlags >> 1) & 1]);
+                ObjModel_BlendNormalStream((u8*)gObjBoneMtxBuffer, &modelFile->normalAnimJob, (u8*)modelFile->normals,
+                                           activeModel->normalAnimOutputs,
+                                           modelFile->flags24 & MODEL_FLAGS24_NBT_NORMALS);
             }
         }
-        if (((ModelFileHeader*)m)->hitVolumeCount != 0) {
-            objUpdateHitSpheres((u8*)am, m, (u8*)obj, NULL, (u8*)obj2);
+        if (modelFile->hitVolumeCount != 0) {
+            objUpdateHitSpheres(activeModel, modelFile, obj, NULL, owner);
         } else {
             ObjHitsPriorityState* hitState = (ObjHitsPriorityState*)obj->anim.hitReactState;
             if (hitState != NULL) {
@@ -2259,74 +2289,72 @@ void modelDoRenderInstrs(GameObject* obj, GameObject* obj2, u8* m, u8 passMask) 
                 }
             }
         }
-        ((ObjModel*)am)->bufferFlags |= 8;
+        activeModel->bufferFlags |= 8;
     }
     fuzzShadowPass = passMaskCopy & 2;
     if (fuzzShadowPass || fuzzPass || (passMaskCopy & 8)) {
         int j;
         f32 one;
         j = 0;
-        joff = 0;
         one = 1.0f;
-        for (; j < ((ModelFileHeader*)m)->jointCount; j++) {
-            f32* jm;
+        for (; j < modelFile->jointCount; j++) {
+            f32* jointMatrix;
 
-            sc = (f32)gObjFuzzStep * (fade / *(f32*)(((ModelFileHeader*)m)->jointBlendData + joff + 0xc)) + one;
-            jm = (f32*)ObjModel_GetJointMatrix((u8*)am, j);
-            PSMTXScale((MtxPtr)sm, sc, sc, sc);
+            sc = (f32)gObjFuzzStep * (fade / modelFile->jointFuzzScales[j].scaleDivisor) + one;
+            jointMatrix = (f32*)ObjModel_GetJointMatrix((u8*)activeModel, j);
+            PSMTXScale((MtxPtr)scaleMatrix, sc, sc, sc);
             if (lbl_803DCC35 == 0) {
                 {
-                    char* jp = (char*)((ModelFileHeader*)m)->jointBlendData + joff;
-                    PSMTXTrans((MtxPtr)tm, -*(f32*)jp, -*(f32*)(jp + 4), -*(f32*)(jp + 8));
+                    ModelFuzzScaleDef* jointFuzz = &modelFile->jointFuzzScales[j];
+                    PSMTXTrans((MtxPtr)translationMatrix, -jointFuzz->pivot[0], -jointFuzz->pivot[1],
+                               -jointFuzz->pivot[2]);
                 }
-                PSMTXConcat((MtxPtr)sm, (MtxPtr)tm, (MtxPtr)sm);
+                PSMTXConcat((MtxPtr)scaleMatrix, (MtxPtr)translationMatrix, (MtxPtr)scaleMatrix);
                 {
-                    char* jp = (char*)((ModelFileHeader*)m)->jointBlendData + joff;
-                    PSMTXTrans((MtxPtr)tm, *(f32*)jp, *(f32*)(jp + 4), *(f32*)(jp + 8));
+                    ModelFuzzScaleDef* jointFuzz = &modelFile->jointFuzzScales[j];
+                    PSMTXTrans((MtxPtr)translationMatrix, jointFuzz->pivot[0], jointFuzz->pivot[1],
+                               jointFuzz->pivot[2]);
                 }
-                PSMTXConcat((MtxPtr)tm, (MtxPtr)sm, (MtxPtr)sm);
+                PSMTXConcat((MtxPtr)translationMatrix, (MtxPtr)scaleMatrix, (MtxPtr)scaleMatrix);
             }
-            PSMTXConcat((MtxPtr)jm, (MtxPtr)sm, (MtxPtr)jm);
-            joff += 0x10;
+            PSMTXConcat((MtxPtr)jointMatrix, (MtxPtr)scaleMatrix, (MtxPtr)jointMatrix);
         }
-        if (did != 0) {
-            model_multMtxs((u8*)am, wm);
+        if (builtSkinMatrices != 0) {
+            model_multMtxs(activeModel, worldMatrix);
         }
     }
-    modelInitMtxs((ModelFileHeader*)m, (ObjModel*)am);
-    modelRenderInstrsState_init((ModelRenderInstrsState*)&bs, ((ModelFileHeader*)m)->instrs,
-                                ((ModelFileHeader*)m)->instrsBitLenWords << 3,
-                                ((ModelFileHeader*)m)->instrsBitLenWords << 3);
+    modelInitMtxs(modelFile, activeModel);
+    modelRenderInstrsState_init(&stream, modelFile->instrs, modelFile->instrsBitLenWords << 3,
+                                modelFile->instrsBitLenWords << 3);
     {
         f32 inv = 1.0f / obj->anim.rootMotionScale;
-        PSMTXScale((MtxPtr)sm, inv, inv, inv);
+        PSMTXScale((MtxPtr)scaleMatrix, inv, inv, inv);
     }
-    if (((ModelFileHeader*)m)->vertexAnimEntries != NULL) {
+    if (modelFile->vertexAnimEntries != NULL) {
         if (fuzzPass || fuzzShadowPass || (passMaskCopy & 8)) {
-            sc2 =
-                1.0f + (1.5f * ((f32)(gObjFuzzLayerIndex + 1) * fade)) / ((ModelFileHeader*)m)->vertexAnimScaleDivisor;
-            PSMTXTrans((MtxPtr)tm, -((ModelFileHeader*)m)->vertexAnimPivot[0],
-                       -((ModelFileHeader*)m)->vertexAnimPivot[1], -((ModelFileHeader*)m)->vertexAnimPivot[2]);
-            PSMTXScale((MtxPtr)sm, sc2, sc2, sc2);
-            PSMTXConcat((MtxPtr)sm, (MtxPtr)tm, (MtxPtr)sm);
-            PSMTXTrans((MtxPtr)tm, ((ModelFileHeader*)m)->vertexAnimPivot[0], ((ModelFileHeader*)m)->vertexAnimPivot[1],
-                       ((ModelFileHeader*)m)->vertexAnimPivot[2]);
-            PSMTXConcat((MtxPtr)tm, (MtxPtr)sm, (MtxPtr)sm);
-            PSMTXConcat((MtxPtr)wm, (MtxPtr)sm, (MtxPtr)t2m);
-            PSMTXConcat((MtxPtr)vm, (MtxPtr)t2m, (MtxPtr)fm);
+            sc2 = 1.0f + (1.5f * ((f32)(gObjFuzzLayerIndex + 1) * fade)) / modelFile->vertexFuzzScale.scaleDivisor;
+            PSMTXTrans((MtxPtr)translationMatrix, -modelFile->vertexFuzzScale.pivot[0],
+                       -modelFile->vertexFuzzScale.pivot[1], -modelFile->vertexFuzzScale.pivot[2]);
+            PSMTXScale((MtxPtr)scaleMatrix, sc2, sc2, sc2);
+            PSMTXConcat((MtxPtr)scaleMatrix, (MtxPtr)translationMatrix, (MtxPtr)scaleMatrix);
+            PSMTXTrans((MtxPtr)translationMatrix, modelFile->vertexFuzzScale.pivot[0],
+                       modelFile->vertexFuzzScale.pivot[1], modelFile->vertexFuzzScale.pivot[2]);
+            PSMTXConcat((MtxPtr)translationMatrix, (MtxPtr)scaleMatrix, (MtxPtr)scaleMatrix);
+            PSMTXConcat((MtxPtr)worldMatrix, (MtxPtr)scaleMatrix, (MtxPtr)scaledWorldMatrix);
+            PSMTXConcat((MtxPtr)viewMatrix, (MtxPtr)scaledWorldMatrix, (MtxPtr)modelViewMatrix);
         } else {
-            PSMTXConcat((MtxPtr)vm, (MtxPtr)wm, (MtxPtr)fm);
+            PSMTXConcat((MtxPtr)viewMatrix, (MtxPtr)worldMatrix, (MtxPtr)modelViewMatrix);
         }
         {
             f32 z;
-            GXLoadPosMtxImm((const f32(*)[4])fm, gObjGxPosMtxIdTable[9]);
+            GXLoadPosMtxImm((const f32(*)[4])modelViewMatrix, gObjGxPosMtxIdTable[9]);
             z = 0.0f;
-            fm[3] = z;
-            fm[7] = z;
-            fm[11] = z;
-            PSMTXConcat((MtxPtr)fm, (MtxPtr)sm, (MtxPtr)fm);
-            GXLoadNrmMtxImm((const f32(*)[4])fm, gObjGxPosMtxIdTable[9]);
-            GXLoadTexMtxImm((const f32(*)[4])fm, gObjGxTexMtxIdTable[9], GX_MTX3x4);
+            modelViewMatrix[3] = z;
+            modelViewMatrix[7] = z;
+            modelViewMatrix[11] = z;
+            PSMTXConcat((MtxPtr)modelViewMatrix, (MtxPtr)scaleMatrix, (MtxPtr)modelViewMatrix);
+            GXLoadNrmMtxImm((const f32(*)[4])modelViewMatrix, gObjGxPosMtxIdTable[9]);
+            GXLoadTexMtxImm((const f32(*)[4])modelViewMatrix, gObjGxTexMtxIdTable[9], GX_MTX3x4);
         }
     }
     shadowPass = passMaskCopy & 1;
@@ -2345,7 +2373,7 @@ void modelDoRenderInstrs(GameObject* obj, GameObject* obj2, u8* m, u8 passMask) 
             }
             sh = o->anim.modelState->shadowCastSlot->mode;
             if (sh == 0xff) {
-                GXSetTevColor(GX_TEVREG2, *(GXColor*)&lbl_803DB468);
+                GXSetTevColor(GX_TEVREG2, lbl_803DB468);
                 GXSetBlendMode(GX_BM_NONE, GX_BL_ONE, GX_BL_ZERO, GX_LO_NOOP);
             } else {
                 if (sh < 8) {
@@ -2368,7 +2396,7 @@ void modelDoRenderInstrs(GameObject* obj, GameObject* obj2, u8* m, u8 passMask) 
         GXSetTevSwapMode(GX_TEVSTAGE0, GX_TEV_SWAP0, GX_TEV_SWAP0);
         GXSetTevColorOp(GX_TEVSTAGE0, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1, GX_TRUE, GX_TEVPREV);
         GXSetTevAlphaOp(GX_TEVSTAGE0, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1, GX_TRUE, GX_TEVPREV);
-        GXSetFog(GX_FOG_NONE, 0.0f, 0.0f, 0.0f, 0.0f, *(GXColor*)&lbl_803DB468);
+        GXSetFog(GX_FOG_NONE, 0.0f, 0.0f, 0.0f, 0.0f, lbl_803DB468);
         gxSetPeControl_ZCompLoc_(1);
         GXSetAlphaCompare(GX_ALWAYS, 0, GX_AOP_AND, GX_ALWAYS, 0);
         GXSetChanCtrl(GX_COLOR0A0, GX_FALSE, GX_SRC_REG, GX_SRC_VTX, GX_LIGHT_NULL, GX_DF_NONE, GX_AF_NONE);
@@ -2384,77 +2412,81 @@ void modelDoRenderInstrs(GameObject* obj, GameObject* obj2, u8* m, u8 passMask) 
         objFuzzSetupGxState(obj);
     } else {
         Camera_RebuildProjectionMatrix();
-        objSetupLightChannels(m, obj);
-        if (((ModelFileHeader*)m)->flags & 0x100) {
-            GXSetFog(GX_FOG_NONE, 0.0f, 0.0f, 0.0f, 0.0f, *(GXColor*)&lbl_803DB468);
+        objSetupLightChannels((u8*)modelFile, obj);
+        if (modelFile->flags & 0x100) {
+            GXSetFog(GX_FOG_NONE, 0.0f, 0.0f, 0.0f, 0.0f, lbl_803DB468);
         } else {
             _gxSetFogParams();
         }
     }
-    GXSetArray(GX_VA_POS, ((ObjModel*)am)->vtxBuf[(((ObjModel*)am)->bufferFlags >> 1) & 1],
-               ((ModelFileHeader*)m)->vertexCount * 6, 6, false);
-    if (((ModelFileHeader*)m)->flags24 & 8) {
-        GXSetArray(GX_VA_NRM, ((ObjModel*)am)->normalBuf, ((ModelFileHeader*)m)->normalCount * 9, 9, false);
+    GXSetArray(GX_VA_POS, activeModel->vtxBuf[(activeModel->bufferFlags >> 1) & 1], modelFile->vertexCount * 6, 6,
+               false);
+    if (modelFile->flags24 & MODEL_FLAGS24_NBT_NORMALS) {
+        GXSetArray(GX_VA_NRM, activeModel->normalBuf, modelFile->normalCount * sizeof(ModelNormalTriplet),
+                   sizeof(ModelNormalTriplet), false);
     } else {
-        GXSetArray(GX_VA_NRM, ((ObjModel*)am)->normalBuf, ((ModelFileHeader*)m)->normalCount * 3, 3, false);
+        GXSetArray(GX_VA_NRM, activeModel->normalBuf, modelFile->normalCount * sizeof(ModelPackedNormal),
+                   sizeof(ModelPackedNormal), false);
     }
-    GXSetArray(GX_VA_CLR0, ((ModelFileHeader*)m)->colors, ((ModelFileHeader*)m)->colorCount * 2, 2, false);
-    GXSetArray(GX_VA_TEX0, ((ModelFileHeader*)m)->texCoords, ((ModelFileHeader*)m)->texCoordCount * 4, 4, false);
-    GXSetArray(GX_VA_TEX1, ((ModelFileHeader*)m)->texCoords, ((ModelFileHeader*)m)->texCoordCount * 4, 4, false);
+    GXSetArray(GX_VA_CLR0, modelFile->colors, modelFile->colorCount * 2, 2, false);
+    GXSetArray(GX_VA_TEX0, modelFile->texCoords, modelFile->texCoordCount * 4, 4, false);
+    GXSetArray(GX_VA_TEX1, modelFile->texCoords, modelFile->texCoordCount * 4, 4, false);
     done = 0;
     while (!done) {
         u32 op4;
         {
             u32 w;
-            int pos = bs.pos;
-            u8* pAddr = bs.data + (pos >> 3) + 1;
+            int pos = stream.bit;
+            u8* pAddr = stream.instrs + (pos >> 3) + 1;
             w = *(pAddr - 1);
             w |= *pAddr << 8;
             w |= *(pAddr + 1) << 16;
-            bs.pos = pos + 4;
+            stream.bit = pos + 4;
             op4 = (w >> (pos & 7)) & 0xf;
         }
         switch (op4) {
         case 3:
-            modelRenderFn_setVtxDescr(m, (u8*)op, refs, &bs, passMask, &o9, &o8);
+            modelRenderFn_setVtxDescr(modelFile, shader, textureRefs, &stream, passMask, &usesNormalMatrix,
+                                      &usesTextureMatrix);
             break;
         case 1: {
             u32 idx;
             if ((passMask == 0 || passMask == 4 || passMask == 8) && lbl_803DCC20 == 0) {
-                idx = objSetupRenderOpGxState(obj, m, am, &bs);
-                op = (int*)ObjModel_GetRenderOp((ModelFileHeader*)m, idx);
+                idx = objSetupRenderOpGxState(obj, modelFile, activeModel, &stream);
+                shader = ObjModel_GetRenderOp(modelFile, idx);
             } else {
                 u32 w;
-                int pos = bs.pos;
-                u8* pAddr = bs.data + (pos >> 3) + 1;
+                int pos = stream.bit;
+                u8* pAddr = stream.instrs + (pos >> 3) + 1;
                 w = *(pAddr - 1);
                 w |= *pAddr << 8;
                 w |= *(pAddr + 1) << 16;
-                bs.pos = pos + 6;
+                stream.bit = pos + 6;
                 idx = (w >> (pos & 7)) & 0x3f;
-                op = (int*)ObjModel_GetRenderOp((ModelFileHeader*)m, idx);
+                shader = ObjModel_GetRenderOp(modelFile, idx);
             }
-            refs = ObjModel_GetRenderOpTextureRefs((ObjModel*)am, idx);
+            textureRefs = ObjModel_GetRenderOpTextureRefs(activeModel, idx);
             break;
         }
         case 2:
             if ((passMask != 4 && passMask != 8) || gObjFuzzPassActive != 0) {
                 ModelDisplayListEntry* dl;
                 u32 w;
-                int pos = bs.pos;
-                u8* pAddr = bs.data + (pos >> 3) + 1;
+                int pos = stream.bit;
+                u8* pAddr = stream.instrs + (pos >> 3) + 1;
                 w = *(pAddr - 1);
                 w |= *pAddr << 8;
                 w |= *(pAddr + 1) << 16;
-                bs.pos = pos + 8;
-                dl = modelFileGetDisplayList(m, (w >> (pos & 7)) & 0xff);
+                stream.bit = pos + 8;
+                dl = modelFileGetDisplayList(modelFile, (w >> (pos & 7)) & 0xff);
                 GXCallDisplayList(dl->dlist, dl->dlistSize);
             } else {
-                bs.pos += 8;
+                stream.bit += 8;
             }
             break;
         case 4:
-            renderOpMatrix((ModelFileHeader*)m, am, &bs, sm, vm, o9, o8, shadowPass);
+            renderOpMatrix(modelFile, activeModel, &stream, scaleMatrix, viewMatrix, usesNormalMatrix,
+                           usesTextureMatrix, shadowPass);
             break;
         case 5:
             done = 1;
@@ -2473,7 +2505,7 @@ void objUpdateHitVolumeTransforms(GameObject* obj) {
     int i;
     base = obj->anim.modelInstance->hitVolumes;
     q = obj->anim.hitVolumeTransforms;
-    if (!(*(u8*)&obj->anim.resetHitboxFlags & 0x28)) {
+    if (!(*(u8*)&obj->anim.resetHitboxMode & 0x28)) {
         model = (int*)Obj_GetActiveModel(obj);
         i = 0;
         p = base;
@@ -2558,7 +2590,7 @@ void objRenderFuzzShells(GameObject* obj) {
     gObjFuzzPhaseLatched = gObjFuzzPhase;
     ObjModel_SetRenderCallback((u8*)model, objFuzzShellRenderCb);
     for (gObjFuzzLayerIndex = 0; gObjFuzzLayerIndex < 16; gObjFuzzLayerIndex += gObjFuzzStep) {
-        modelDoRenderInstrs(obj, obj->ownerObj ? obj->ownerObj : obj, (u8*)((ObjModel*)model)->file, 8);
+        modelDoRenderInstrs(obj, obj->ownerObj ? obj->ownerObj : obj, ((ObjModel*)model)->file, 8);
         curObjMtx = savedMtx;
     }
     curObjMtx = 0;
@@ -2577,7 +2609,7 @@ void objRenderFuzzShadowShells(GameObject* obj) {
     savedMtx = curObjMtx;
     gObjFuzzPhaseLatched = gObjFuzzPhase;
     for (gObjFuzzLayerIndex = 0; gObjFuzzLayerIndex < 16; gObjFuzzLayerIndex += gObjFuzzStep) {
-        modelDoRenderInstrs(obj, obj->ownerObj ? obj->ownerObj : obj, (u8*)((ObjModel*)model)->file, 2);
+        modelDoRenderInstrs(obj, obj->ownerObj ? obj->ownerObj : obj, ((ObjModel*)model)->file, 2);
         curObjMtx = savedMtx;
     }
     curObjMtx = 0;
@@ -2587,9 +2619,11 @@ void objRenderFuzzShadowShells(GameObject* obj) {
     }
 }
 
-#define OBJPRINT_SEQID_FRONT_FOX   0x77d
-#define OBJPRINT_SEQID_DIE_FOX     0x882
-#define OBJPRINT_SEQID_DIE_KRYSTAL 0x887
+/* seqIds that always get the strong, high-segment-count fuzz (retail
+   OBJECTS.bin names) */
+#define OBJPRINT_SEQID_FRONT_FOX   0x77d /* "FrontFox" (DLL 0x2C0) */
+#define OBJPRINT_SEQID_DIE_FOX     0x882 /* "DieFox" (DLL 0x10E) */
+#define OBJPRINT_SEQID_DIE_KRYSTAL 0x887 /* "DieKrystal" (DLL 0x10E) */
 
 void objRenderFuzz(GameObject* obj) {
     int n;
@@ -2603,7 +2637,7 @@ void objRenderFuzz(GameObject* obj) {
     if ((obj->objectFlags & OBJECT_OBJFLAG_PARENT_SLACK) || obj->anim.mapEventSlot == 0x3f ||
         obj->anim.romDefNo == OBJPRINT_SEQID_DIE_FOX || obj->anim.romDefNo == OBJPRINT_SEQID_DIE_KRYSTAL) {
         strong = 1;
-        if (obj->anim.classId == 1 || obj->anim.romDefNo == OBJPRINT_SEQID_FRONT_FOX ||
+        if (obj->anim.classId == OBJECT_CLASS_PLAYER || obj->anim.romDefNo == OBJPRINT_SEQID_FRONT_FOX ||
             obj->anim.romDefNo == OBJPRINT_SEQID_DIE_FOX || obj->anim.romDefNo == OBJPRINT_SEQID_DIE_KRYSTAL) {
             maxN = 0xf;
         } else {
@@ -2642,7 +2676,7 @@ void objRenderFuzz(GameObject* obj) {
         savedMtx = curObjMtx;
         ObjModel_SetRenderCallback((u8*)model, objFuzzRenderCb);
         for (gObjFuzzLayerIndex = 0; gObjFuzzLayerIndex < n; gObjFuzzLayerIndex++) {
-            modelDoRenderInstrs(obj, obj->ownerObj ? obj->ownerObj : obj, (u8*)((ObjModel*)model)->file, 4);
+            modelDoRenderInstrs(obj, obj->ownerObj ? obj->ownerObj : obj, ((ObjModel*)model)->file, 4);
             curObjMtx = savedMtx;
         }
         curObjMtx = 0;
@@ -2660,10 +2694,10 @@ void objRenderShadow(GameObject* obj) {
         if (m->shadowDisplayListCount != 0) {
             objRenderShadowModel(obj, obj, (u8*)m, 1);
         } else {
-            modelDoRenderInstrs(obj, obj, (u8*)m, 1);
+            modelDoRenderInstrs(obj, obj, m, 1);
         }
     }
-    if (obj->anim.classId == 1) {
+    if (obj->anim.classId == OBJECT_CLASS_PLAYER) {
         int i = 0;
         for (; i < obj->childCount; i++) {
             GameObject* child = obj->childObjs[i];
@@ -2771,7 +2805,7 @@ static void objRenderChild(GameObject* child, GameObject* parent, u8 isShadow) {
  *   3 = vertex descriptor block: 1-bit pos/nrm/clr/tex size selectors
  *   4 = load matrices: 4-bit count, then 8-bit joint-matrix indices
  *   5 = end of stream
- * The stream is walked through a MtxBitStream (data at +0, cursor at +0x10).
+ * The stream is walked through a ModelRenderInstrsState (data at +0, cursor at +0x10).
  */
 
 void objRenderModel(GameObject* obj) {
@@ -2796,7 +2830,7 @@ void objRenderModel(GameObject* obj) {
         if (m0->flags & 0x8000) {
             modelDoAltRenderInstrs(obj, obj->ownerObj ? obj->ownerObj : obj, (u8*)m0, 0);
         } else {
-            modelDoRenderInstrs(obj, obj->ownerObj ? obj->ownerObj : obj, (u8*)m0, 0);
+            modelDoRenderInstrs(obj, obj->ownerObj ? obj->ownerObj : obj, m0, 0);
         }
     }
     {
@@ -2864,13 +2898,3 @@ void objRenderModel(GameObject* obj) {
 void objSetRenderingShadowPass(u8 x) {
     gObjRenderingShadowPass = x;
 }
-
-u8 gObjGxPosMtxIdTable[12] = {0x00, 0x03, 0x06, 0x09, 0x0C, 0x0F, 0x12, 0x15, 0x18, 0x1B, 0x00, 0x00};
-u8 gObjGxTexMtxIdTable[12] = {0x1E, 0x21, 0x24, 0x27, 0x2A, 0x2D, 0x30, 0x33, 0x36, 0x39, 0x00, 0x00};
-
-f32 gObjJointMtxTemp[24] ALIGN_DECL(32) = {
-    1.0f,         0.0f,           0.0f,           0.0f,           0.0f,           1.0f,
-    0.0f,         0.0f,           0.0f,           0.0f,           1.0f,           0.0f,
-    0.014794691f, 1.6930165e+22f, 2.5424896e+29f, 4.6243438e+30f, 1.6713787e-19f, 3.5253297e+09f,
-    13.204376f,   1.8988991e+28f, 2.818281e+20f,  4.2326e+21f,    0.03909816f,    6.162976e-33f,
-};

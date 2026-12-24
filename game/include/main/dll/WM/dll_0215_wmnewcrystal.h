@@ -1,6 +1,8 @@
 #ifndef MAIN_DLL_WM_DLL_0215_WMNEWCRYSTAL_H_
 #define MAIN_DLL_WM_DLL_0215_WMNEWCRYSTAL_H_
 
+#include "main/dll/partfx_interface.h"
+
 #include "global.h"
 #include "game/objects/object.h"
 #include "dlls/object_descriptor.h"

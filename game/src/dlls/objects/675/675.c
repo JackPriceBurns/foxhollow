@@ -42,7 +42,7 @@ int dll_2A3_getObjectTypeId(void) {
 }
 
 void dll_2A3_free(void) {
-    gDll2A3InstanceCount--;
+    gDll2A3InstanceCount -= 1;
 }
 
 void dll_2A3_render(GameObject* obj, int p2, int p3, int p4, int p5) {
@@ -85,13 +85,13 @@ void dll_2A3_update(GameObject* obj) {
 void dll_2A3_init(GameObject* obj) {
     Dll2A3State* state = obj->extra;
     obj->anim.alpha = 0;
-    obj->anim.rotX = randomGetRange(0, 65535);
-    obj->anim.rotY = randomGetRange(0, 65535);
-    obj->anim.rotZ = randomGetRange(0, 65535);
-    state->spinRateX = randomGetRange(-50, 50);
-    state->spinRateY = randomGetRange(-50, 50);
-    state->spinRateZ = randomGetRange(-50, 50);
-    gDll2A3InstanceCount++;
+    obj->anim.rotX = randomGetRange(0, 0xffff);
+    obj->anim.rotY = randomGetRange(0, 0xffff);
+    obj->anim.rotZ = randomGetRange(0, 0xffff);
+    state->spinRateX = randomGetRange(-0x32, 0x32);
+    state->spinRateY = randomGetRange(-0x32, 0x32);
+    state->spinRateZ = randomGetRange(-0x32, 0x32);
+    gDll2A3InstanceCount += 1;
 }
 
 void dll_2A3_release_nop(void) {

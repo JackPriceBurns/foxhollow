@@ -9,6 +9,8 @@ enum AppleOnTreeObjectId {
     APPLE_ON_TREE_OBJECT_ID = 0x210,
 };
 
+#define APPLE_ON_TREE_PLACEMENT_SIZE 0x28
+
 typedef struct AppleOnTreePlacement {
     ObjPlacement base;           /* 0x00 */
     u32 unk18;                   /* 0x18 */

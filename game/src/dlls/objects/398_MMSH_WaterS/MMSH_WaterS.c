@@ -18,70 +18,96 @@
 #include "main/vecmath.h"
 #include "sys/objects.h"
 
-typedef struct MmshWaterSpikePlacement {
+#define MMSH_WATER_SPIKE_HIT_VOLUME_SLOT 9
+#define MMSH_WATER_SPIKE_HIT_SOURCE_SLOT 0
+
+#define MMSH_WATER_SPIKE_MIN_SURFACE_DELTA -9999.0f
+
+#define MMSH_WATER_SPIKE_RIPPLE_DELAY_MIN 0x3C
+#define MMSH_WATER_SPIKE_RIPPLE_DELAY_MAX 0xF0
+#define MMSH_WATER_SPIKE_RIPPLE_YAW       0
+#define MMSH_WATER_SPIKE_RIPPLE_RADIUS    0.5f
+#define MMSH_WATER_SPIKE_RIPPLE_INTENSITY 3
+
+#define MMSH_WATER_SPIKE_GROUND_QUERY_MODE    0
+#define MMSH_WATER_SPIKE_GROUND_QUERY_SUBMODE 0
+
+#define MMSH_WATER_SPIKE_RIPPLE_TIMER(obj)    ((obj)->userData1)
+#define MMSH_WATER_SPIKE_XYZ_ANIMATOR_ID(obj) ((obj)->userData2)
+
+typedef struct MMSHWaterSpikePlacement {
     ObjPlacement base;
-    u8 pad18[2];
+    u8 unknown18[0x1A - 0x18];
     s16 xyzAnimatorObjectIdLow;
     s16 xyzAnimatorObjectIdHigh;
-    u8 pad1E[6];
-} MmshWaterSpikePlacement;
+    u8 unknown1E[0x24 - 0x1E];
+} MMSHWaterSpikePlacement;
 
-STATIC_ASSERT(sizeof(MmshWaterSpikePlacement) == 0x24);
-STATIC_ASSERT(offsetof(MmshWaterSpikePlacement, xyzAnimatorObjectIdLow) == 0x1A);
-STATIC_ASSERT(offsetof(MmshWaterSpikePlacement, xyzAnimatorObjectIdHigh) == 0x1C);
+STATIC_ASSERT(sizeof(MMSHWaterSpikePlacement) == 0x24);
+STATIC_ASSERT(offsetof(MMSHWaterSpikePlacement, base) == 0x00);
+STATIC_ASSERT(offsetof(MMSHWaterSpikePlacement, unknown18) == 0x18);
+STATIC_ASSERT(offsetof(MMSHWaterSpikePlacement, xyzAnimatorObjectIdLow) == 0x1A);
+STATIC_ASSERT(offsetof(MMSHWaterSpikePlacement, xyzAnimatorObjectIdHigh) == 0x1C);
+STATIC_ASSERT(offsetof(MMSHWaterSpikePlacement, unknown1E) == 0x1E);
 
-static char sMmshWaterSpikeInvalidXyzAnimatorIdWarning[] = "WARNING Water Spike [%d] as invalid xyzAnim ID\n";
+extern char sMMSHWaterSpikeInvalidXyzAnimatorIdWarning[];
 
-static int mmshWaterSpike_getExtraSize(void) {
+int mmshWaterSpike_getExtraSize(void) {
     return 0;
 }
 
-static int mmshWaterSpike_getObjectTypeId(void) {
+int mmshWaterSpike_getObjectTypeId(void) {
     return 0;
 }
 
-static void mmshWaterSpike_free(GameObject* obj) {
+void mmshWaterSpike_free(GameObject* obj) {
 }
 
-static void mmshWaterSpike_render(GameObject* obj, int renderArg2, int renderArg3, int renderArg4, int renderArg5,
-                                  s8 visible) {
+void mmshWaterSpike_render(GameObject* obj, int renderArg2, int renderArg3, int renderArg4, int renderArg5,
+                           s8 visible) {
     if (visible == 0) {
         return;
     }
 }
 
-static void mmshWaterSpike_hitDetect(void) {
+void mmshWaterSpike_hitDetect(void) {
 }
 
-static void mmshWaterSpike_update(GameObject* obj) {
+void mmshWaterSpike_update(GameObject* obj) {
     GameObject* xyzAnimator;
+    TrackGroundHit** hitCursor;
+    TrackGroundHit* hit;
     int hitCount;
+    int hitIndex;
     f32 surfaceDelta;
     f32 targetY;
     f32 maxHeight;
     f32 riseDelta;
     TrackGroundHit** hitList;
-    const MmshWaterSpikePlacement* placement;
+    const MMSHWaterSpikePlacement* placement;
 
-    placement = (const MmshWaterSpikePlacement*)obj->anim.placementData;
-    ObjHits_SetHitVolumeSlot(&obj->anim, 9, OBJHITS_ACTIVE_HITBOX_MODE, 0);
-    xyzAnimator = ObjList_FindObjectById((u32)obj->userData2);
+    placement = (const MMSHWaterSpikePlacement*)obj->anim.placementData;
+    ObjHits_SetHitVolumeSlot(&obj->anim, MMSH_WATER_SPIKE_HIT_VOLUME_SLOT, OBJHITS_ACTIVE_HITBOX_MODE,
+                             MMSH_WATER_SPIKE_HIT_SOURCE_SLOT);
+    xyzAnimator = ObjList_FindObjectById((u32)MMSH_WATER_SPIKE_XYZ_ANIMATOR_ID(obj));
     if (xyzAnimator != NULL) {
         riseDelta = XyzAnimator_getCoordinate(xyzAnimator, XYZ_ANIMATOR_COORD_WORLD_Y) - obj->anim.localPosY;
     } else {
-        logPrintf(sMmshWaterSpikeInvalidXyzAnimatorIdWarning, placement->base.ident);
-        hitCount = trackGetHeight(obj, obj->anim.localPosX, obj->anim.localPosY, obj->anim.localPosZ, &hitList, 0, 0);
+        logPrintf(sMMSHWaterSpikeInvalidXyzAnimatorIdWarning, placement->base.ident);
+        hitCount = trackGetHeight(obj, obj->anim.localPosX, obj->anim.localPosY, obj->anim.localPosZ, &hitList,
+                                        MMSH_WATER_SPIKE_GROUND_QUERY_MODE, MMSH_WATER_SPIKE_GROUND_QUERY_SUBMODE);
         if (hitCount != 0) {
-            riseDelta = -9999.0f;
-            for (int hitIndex = 0; hitIndex < hitCount; hitIndex++) {
-                TrackGroundHit* hit = hitList[hitIndex];
-
+            riseDelta = MMSH_WATER_SPIKE_MIN_SURFACE_DELTA;
+            hitCursor = hitList;
+            for (hitIndex = 0; hitIndex < hitCount; hitIndex++) {
+                hit = *hitCursor;
                 if ((s8)hit->surfaceType == SURFACE_WATER) {
                     surfaceDelta = hit->height - obj->anim.localPosY;
                     if (surfaceDelta > riseDelta) {
                         riseDelta = surfaceDelta;
                     }
                 }
+                hitCursor++;
             }
         }
     }
@@ -91,32 +117,36 @@ static void mmshWaterSpike_update(GameObject* obj) {
         obj->anim.localPosY = maxHeight;
     } else {
         obj->anim.localPosY = targetY;
-        obj->userData1 -= framesThisStep;
-        if (obj->userData1 <= 0) {
-            obj->userData1 = randomGetRange(0x3C, 0xF0);
+        MMSH_WATER_SPIKE_RIPPLE_TIMER(obj) -= framesThisStep;
+        if (MMSH_WATER_SPIKE_RIPPLE_TIMER(obj) <= 0) {
+            MMSH_WATER_SPIKE_RIPPLE_TIMER(obj) =
+                randomGetRange(MMSH_WATER_SPIKE_RIPPLE_DELAY_MIN, MMSH_WATER_SPIKE_RIPPLE_DELAY_MAX);
             if (riseDelta == 0.0f) {
                 (*gWaterfxInterface)
-                    ->spawnRipple(obj->anim.localPosX, obj->anim.localPosY, obj->anim.localPosZ, 0, 0.5f, 3);
+                    ->spawnCircularRipple(obj->anim.localPosX, obj->anim.localPosY, obj->anim.localPosZ,
+                                          MMSH_WATER_SPIKE_RIPPLE_YAW, MMSH_WATER_SPIKE_RIPPLE_RADIUS,
+                                          MMSH_WATER_SPIKE_RIPPLE_INTENSITY);
             }
         }
     }
 }
 
-static void mmshWaterSpike_init(GameObject* obj, const MmshWaterSpikePlacement* placement) {
-    u32 xyzAnimatorObjectIdHigh;
-    u32 xyzAnimatorObjectIdLow;
+void mmshWaterSpike_init(GameObject* obj, const MMSHWaterSpikePlacement* placement) {
+    register u32 packedXyzAnimatorObjectId;
+    register u32 lowXyzAnimatorObjectId;
 
     ObjHits_EnableObject(obj);
-    obj->userData1 = 0;
-    xyzAnimatorObjectIdHigh = (u16)ObjAnim_ReadPlacementS16(&obj->anim, &placement->xyzAnimatorObjectIdHigh);
-    xyzAnimatorObjectIdLow = (u16)ObjAnim_ReadPlacementS16(&obj->anim, &placement->xyzAnimatorObjectIdLow);
-    obj->userData2 = (xyzAnimatorObjectIdHigh << 16) | xyzAnimatorObjectIdLow;
+    MMSH_WATER_SPIKE_RIPPLE_TIMER(obj) = 0;
+    packedXyzAnimatorObjectId = (u32)(u16)ObjAnim_ReadPlacementS16(&obj->anim, &placement->xyzAnimatorObjectIdHigh) << 16;
+    lowXyzAnimatorObjectId = (u32)(u16)ObjAnim_ReadPlacementS16(&obj->anim, &placement->xyzAnimatorObjectIdLow);
+    packedXyzAnimatorObjectId |= lowXyzAnimatorObjectId;
+    MMSH_WATER_SPIKE_XYZ_ANIMATOR_ID(obj) = packedXyzAnimatorObjectId;
 }
 
-static void mmshWaterSpike_release(void) {
+void mmshWaterSpike_release(void) {
 }
 
-static void mmshWaterSpike_initialise(void) {
+void mmshWaterSpike_initialise(void) {
 }
 
 OBJECT_INIT_ADAPTER(gMMSHWaterSpikeObjDescriptorInitAdapter, mmshWaterSpike_init, obj, placement)
@@ -142,4 +172,5 @@ ObjectDescriptor gMMSHWaterSpikeObjDescriptor = {
     .getObjectTypeId = gMMSHWaterSpikeObjDescriptorTypeIdAdapter,
     .getExtraSize = gMMSHWaterSpikeObjDescriptorExtraSizeAdapter,
 };
-;
+
+char sMMSHWaterSpikeInvalidXyzAnimatorIdWarning[] = "WARNING Water Spike [%d] as invalid xyzAnim ID\n";

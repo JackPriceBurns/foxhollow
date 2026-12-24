@@ -57,12 +57,12 @@ typedef enum WmGeneralScalesSequenceEvent {
  * generated for WM_GeneralScales_sequenceCallback().
  */
 
-int WM_GeneralScales_sequenceCallback(GameObject* obj, int unusedArg2, ObjSeqState* animUpdate) {
+int WM_GeneralScales_sequenceCallback(GameObject* objectHandle, int unusedArg2, ObjSeqState* animUpdate) {
     WmGeneralScalesState* state;
     int eventIndex;
     u8 partfxOutput[WM_GENERAL_SCALES_PARTFX_OUTPUT_SIZE];
 
-    state = obj->extra;
+    state = objectHandle->extra;
     if (state->fadeAlpha != 0) {
         int alpha = state->fadeAlpha + framesThisStep;
         if (alpha < 0) {
@@ -71,9 +71,9 @@ int WM_GeneralScales_sequenceCallback(GameObject* obj, int unusedArg2, ObjSeqSta
             alpha = WM_GENERAL_SCALES_MAX_ALPHA;
         }
         state->fadeAlpha = alpha;
-        Obj_SetModelRenderOpAlpha(obj, (u8)alpha);
+        Obj_SetModelRenderOpAlpha(objectHandle, (u8)alpha);
     } else {
-        Obj_SetModelRenderOpAlpha(obj, 0);
+        Obj_SetModelRenderOpAlpha(objectHandle, 0);
     }
 
     for (eventIndex = 0; eventIndex < animUpdate->eventCount; eventIndex++) {
@@ -84,59 +84,59 @@ int WM_GeneralScales_sequenceCallback(GameObject* obj, int unusedArg2, ObjSeqSta
         case WM_GENERAL_SCALES_SEQUENCE_EVENT_SLAM_A:
             state->phase = WM_GENERAL_SCALES_PHASE_SLAM_A;
             (*gPartfxInterface)
-                ->spawnObject(obj, WM_GENERAL_SCALES_PARTFX_ID, NULL, WM_GENERAL_SCALES_PARTFX_MODE,
+                ->spawnEffect(objectHandle, WM_GENERAL_SCALES_PARTFX_ID, NULL, WM_GENERAL_SCALES_PARTFX_MODE,
                               WM_GENERAL_SCALES_PARTFX_MODEL_NONE, partfxOutput);
-            Sfx_PlayFromObject(obj, SFXTRIG_id_7b);
-            Sfx_PlayFromObject(obj, SFXTRIG_id_7c);
+            Sfx_PlayFromObject(objectHandle, SFXTRIG_id_7b);
+            Sfx_PlayFromObject(objectHandle, SFXTRIG_id_7c);
             state->unknown00 = WM_GENERAL_SCALES_SLAM_A_VALUE;
             break;
         case WM_GENERAL_SCALES_SEQUENCE_EVENT_SLAM_B:
             state->phase = WM_GENERAL_SCALES_PHASE_SLAM_B;
             (*gPartfxInterface)
-                ->spawnObject(obj, WM_GENERAL_SCALES_PARTFX_ID, NULL, WM_GENERAL_SCALES_PARTFX_MODE,
+                ->spawnEffect(objectHandle, WM_GENERAL_SCALES_PARTFX_ID, NULL, WM_GENERAL_SCALES_PARTFX_MODE,
                               WM_GENERAL_SCALES_PARTFX_MODEL_NONE, NULL);
-            Sfx_PlayFromObject(obj, SFXTRIG_id_7b);
-            Sfx_PlayFromObject(obj, SFXTRIG_id_7c);
+            Sfx_PlayFromObject(objectHandle, SFXTRIG_id_7b);
+            Sfx_PlayFromObject(objectHandle, SFXTRIG_id_7c);
             state->unknown00 = WM_GENERAL_SCALES_SLAM_B_VALUE;
             break;
         case WM_GENERAL_SCALES_SEQUENCE_EVENT_IDLE:
             state->phase = WM_GENERAL_SCALES_PHASE_IDLE;
             break;
         case WM_GENERAL_SCALES_SEQUENCE_EVENT_DRAW_SWORD:
-            if (obj->childObjs[0] == NULL && Obj_IsLoadingLocked() != 0) {
+            if (objectHandle->childObjs[0] == NULL && (u8)Obj_CanSetupObject() != 0) {
                 CFCratePlacement* setup =
                     (CFCratePlacement*)Obj_AllocObjectSetup(sizeof(CFCratePlacement), CFCRATE_OBJ_SCALESSWORD);
-                setup->base.posX = obj->anim.localPosX;
-                setup->base.posY = obj->anim.localPosY;
-                setup->base.posZ = obj->anim.localPosZ;
+                setup->base.posX = objectHandle->anim.localPosX;
+                setup->base.posY = objectHandle->anim.localPosY;
+                setup->base.posZ = objectHandle->anim.localPosZ;
                 setup->base.color[0] = WM_GENERAL_SCALES_SWORD_COLOR_RED;
                 setup->base.color[1] = WM_GENERAL_SCALES_SWORD_COLOR_GREEN;
                 setup->base.color[3] = WM_GENERAL_SCALES_SWORD_COLOR_ALPHA;
-                ObjLink_AttachChild(obj,
+                ObjLink_AttachChild(objectHandle,
                                     objSetupObject(&setup->base, WM_GENERAL_SCALES_SWORD_SETUP_FLAGS,
                                                    WM_GENERAL_SCALES_SWORD_MAP_LAYER_NONE,
                                                    WM_GENERAL_SCALES_SWORD_OBJECT_NONE, NULL),
                                     0);
-                ((GameObject*)obj->childObjs[0])->anim.rootMotionScale *= WM_GENERAL_SCALES_SWORD_SCALE;
+                ((GameObject*)objectHandle->childObjs[0])->anim.rootMotionScale *= WM_GENERAL_SCALES_SWORD_SCALE;
             }
             break;
         case WM_GENERAL_SCALES_SEQUENCE_EVENT_SHEATHE_SWORD: {
-            GameObject* child = obj->childObjs[0];
+            GameObject* child = objectHandle->childObjs[0];
             if (child != NULL) {
-                ObjLink_DetachChild(obj, child);
+                ObjLink_DetachChild(objectHandle, child);
             }
             break;
         }
         case WM_GENERAL_SCALES_SEQUENCE_EVENT_BEGIN_FADE: {
-            ObjDef* model = obj->anim.modelInstance;
+            ObjDef* model = objectHandle->anim.modelInstance;
             model->renderFlags |= OBJDEF_RENDERFLAG_DEFERRED_RENDER;
             state->fadeAlpha = WM_GENERAL_SCALES_FADE_START_ALPHA;
             break;
         }
         case WM_GENERAL_SCALES_SEQUENCE_EVENT_END_FADE: {
-            ObjDef* model = obj->anim.modelInstance;
+            ObjDef* model = objectHandle->anim.modelInstance;
             model->renderFlags &= ~OBJDEF_RENDERFLAG_DEFERRED_RENDER;
-            Obj_SetModelRenderOpAlpha(obj, 0);
+            Obj_SetModelRenderOpAlpha(objectHandle, 0);
             state->fadeAlpha = 0;
             break;
         }

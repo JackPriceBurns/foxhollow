@@ -56,36 +56,31 @@ void ARWBlocker_hitDetect(void) {
 void ARWBlocker_update(GameObject* obj) {
     ObjAnimComponent* objAnim = &obj->anim;
     ARWBlockerState* state = obj->extra;
-    GameObject* arwing = getArwing();
+    GameObject* arwing = (GameObject*)getArwing();
 
     if (arwing == NULL) {
         arwing = Obj_GetPlayerObject();
     }
-
-    if (Vec_distance(&objAnim->worldPosX, &arwing->anim.worldPosX) >= 5120.0f) {
-        return;
-    }
-
-    int alpha = 3.0f * timeDelta + objAnim->alpha;
-    if (alpha > 0xff) {
-        alpha = 0xff;
-    }
-
-    objAnim->alpha = alpha;
-    obj->anim.flags &= ~OBJANIM_FLAG_HIDDEN;
-    ObjHits_EnableObject(obj);
-
-    if (obj->userData1 == 0) {
-        switch (state->sequenceMode) {
-        case ARWBLOCKER_SEQMODE_ARMED:
-            (*gObjectTriggerInterface)->runSequence(1, obj, -1);
-            break;
-        case ARWBLOCKER_SEQMODE_DEFAULT:
-        default:
-            (*gObjectTriggerInterface)->runSequence(0, obj, -1);
-            break;
+    if (Vec_distance(&objAnim->worldPosX, &arwing->anim.worldPosX) < 5120.0f) {
+        int alpha = (int)(3.0f * timeDelta + (f32)(u32)objAnim->alpha);
+        if (alpha > 0xff) {
+            alpha = 0xff;
         }
-        obj->userData1 = 1;
+        objAnim->alpha = alpha;
+        obj->anim.flags &= ~OBJANIM_FLAG_HIDDEN;
+        ObjHits_EnableObject(obj);
+        if (obj->userData1 == 0) {
+            switch (state->sequenceMode) {
+            case ARWBLOCKER_SEQMODE_ARMED:
+                (*gObjectTriggerInterface)->runSequence(1, obj, -1);
+                break;
+            case ARWBLOCKER_SEQMODE_DEFAULT:
+            default:
+                (*gObjectTriggerInterface)->runSequence(0, obj, -1);
+                break;
+            }
+            obj->userData1 = 1;
+        }
     }
 }
 
@@ -95,7 +90,7 @@ void ARWBlocker_init(GameObject* obj, ARWBlockerSetup* setup) {
     ARWBlockerSetup* mapData = setup;
 
     obj->anim.rotX = -0x8000;
-    obj->anim.rotZ = mapData->rotZ << 8;
+    obj->anim.rotZ = (s16)(mapData->rotZ << 8);
     obj->animEventCallback = ARWBlocker_SeqFn;
     state->sequenceMode = mapData->sequenceMode;
     obj->anim.flags |= OBJANIM_FLAG_HIDDEN;

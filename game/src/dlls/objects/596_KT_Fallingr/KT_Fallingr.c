@@ -7,7 +7,7 @@
  * scattered within +/-200 units, plays the rockfall sfx, then clears the
  * bit so the burst only fires once per trigger.
  */
-#include "dlls/object_descriptor.h"
+#include "main/dll/DR/dll_0254_ktfallingrocks.h"
 #include "main/audio/sfx.h"
 #include "main/dll/partfx_interface.h"
 #include "main/dll/expgfx_interface.h"
@@ -16,7 +16,6 @@
 #include "main/vecmath.h"
 
 #include "main/audio/sfx_trigger_ids.h"
-#include "main/dll/DR/dll_0254_ktfallingrocks.h"
 
 int ktfallingrocks_getExtraSize(void) {
     return 0x0;
@@ -27,7 +26,7 @@ int ktfallingrocks_getObjectTypeId(void) {
 }
 
 void ktfallingrocks_free(GameObject* obj) {
-    (*gExpgfxInterface)->freeSource2((uintptr_t)obj);
+    (*gExpgfxInterface)->freeSource2(obj);
 }
 
 void ktfallingrocks_render(void* obj, u32 p2, u32 p3, u32 p4, u32 p5, char visible) {
@@ -52,11 +51,11 @@ void ktfallingrocks_update(GameObject* obj) {
     obj->anim.localPosZ = player->anim.localPosZ;
 
     for (int i = 0; i < 10; i++) {
-        params.x = obj->anim.localPosX + (f32)randomGetRange(-200, 200);
+        params.x = obj->anim.localPosX + randomGetRange(-200, 200);
         params.y = obj->anim.localPosY;
-        params.z = obj->anim.localPosZ + (f32)randomGetRange(-200, 200);
+        params.z = obj->anim.localPosZ + randomGetRange(-200, 200);
         (*gPartfxInterface)
-            ->spawnObject(obj, ObjAnim_ReadPlacementU16(&obj->anim, &placement->effectId), &params, 0x200001, -1, NULL);
+            ->spawnEffect(obj, ObjAnim_ReadPlacementU16(&obj->anim, &placement->effectId), &params, 0x200001, -1, NULL);
     }
 
     Sfx_PlayFromObject(obj, SFXTRIG_en_birdynight11);

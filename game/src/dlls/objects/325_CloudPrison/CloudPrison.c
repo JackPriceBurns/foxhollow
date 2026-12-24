@@ -77,7 +77,7 @@ void CloudPrisonControl_hitDetect(void) {
 
 void CloudPrisonControl_update(GameObject* obj) {
     GameObject* sender;
-    int data;
+    void* data;
     int message[2];
     int targetIndex;
     int targetCount;
@@ -93,14 +93,14 @@ void CloudPrisonControl_update(GameObject* obj) {
         gCloudPrisonControlNeedsCurveLookup = 0;
     }
     gCloudPrisonDeferredMessageCount = 0;
-    while (ObjMsg_Pop(obj, (u32*)message, (uintptr_t*)&sender, (u32*)&data) != 0) {
+    while (ObjMsg_Pop(obj, (u32*)message, &sender, &data) != 0) {
         messageId = message[0];
         switch (messageId) {
         case CLOUD_PRISON_CONTROL_MESSAGE_REGISTER:
             if (sender->anim.mapEventSlot == obj->anim.mapEventSlot) {
                 targetFound = 0;
                 targetEntry[0] = gCloudPrisonTargets;
-                targetValue = data;
+                targetValue = (int)(intptr_t)data;
                 targetCount = gCloudPrisonTargetCount;
                 for (targetIndex = 0; targetIndex < targetCount; targetIndex++) {
                     if (targetEntry[0]->object == sender) {
@@ -110,9 +110,9 @@ void CloudPrisonControl_update(GameObject* obj) {
                     targetEntry[0]++;
                 }
                 if (!targetFound) {
-                    gCloudPrisonTargets[gCloudPrisonTargetCount].object = (GameObject*)sender;
+                    gCloudPrisonTargets[gCloudPrisonTargetCount].object = sender;
                     gCloudPrisonTargets[gCloudPrisonTargetCount].flags = 0;
-                    gCloudPrisonTargets[gCloudPrisonTargetCount++].value = data;
+                    gCloudPrisonTargets[gCloudPrisonTargetCount++].value = (int)(intptr_t)data;
                 }
                 ObjMsg_SendToObject((void*)sender, CLOUD_PRISON_CONTROL_MESSAGE_REGISTERED, obj, 0);
             }
@@ -124,7 +124,7 @@ void CloudPrisonControl_update(GameObject* obj) {
         case CLOUD_PRISON_CONTROL_MESSAGE_UNREGISTER:
             targetIndex = 0;
             targetSearch[0] = gCloudPrisonTargets;
-            while (targetIndex < gCloudPrisonTargetCount && targetSearch[0]->object != (GameObject*)sender) {
+            while (targetIndex < gCloudPrisonTargetCount && targetSearch[0]->object != sender) {
                 targetSearch[0]++;
                 targetIndex++;
             }
@@ -140,11 +140,10 @@ void CloudPrisonControl_update(GameObject* obj) {
             }
             break;
         default:
-            gCloudPrisonDeferredMessageStorage[gCloudPrisonDeferredMessageCount].sender =
-                (GameObject*)sender;
+            gCloudPrisonDeferredMessageStorage[gCloudPrisonDeferredMessageCount].sender = sender;
             gCloudPrisonDeferredMessageStorage[gCloudPrisonDeferredMessageCount].messageId =
                 messageId;
-            gCloudPrisonDeferredMessageStorage[gCloudPrisonDeferredMessageCount].data = data;
+            gCloudPrisonDeferredMessageStorage[gCloudPrisonDeferredMessageCount].data = (int)(intptr_t)data;
             gCloudPrisonDeferredMessageCount++;
             break;
         }

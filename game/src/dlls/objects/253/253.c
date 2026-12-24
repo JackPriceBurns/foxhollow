@@ -94,7 +94,7 @@ void dll_FD_update(GameObject* obj) {
     case DLL_FD_MODE_RUN_INITIAL_SEQUENCE:
         state->target->anim.resetHitboxFlags &= ~DLL_FD_TARGET_INTERACT_FLAG;
         obj->anim.resetHitboxFlags |= INTERACT_FLAG_DISABLED;
-        (*gObjectTriggerInterface)->preempt((uintptr_t)obj, preemptSequenceId);
+        (*gObjectTriggerInterface)->preempt(obj, preemptSequenceId);
         (*gObjectTriggerInterface)->runSequence(placement->sequenceId, obj, placement->sequenceArg);
         state->mode = DLL_FD_MODE_FINISHED;
         break;

@@ -5,31 +5,40 @@
 #include "main/dll/expgfx_interface.h"
 #include "dlls/object_descriptor.h"
 #include "main/dll/expgfx_resource.h"
+#include "main/dll/effectspawnconfig_struct.h"
 
-RESOURCE_DESCRIPTOR_TYPE(ExpgfxDllInterface, ExpgfxInterface);
+typedef struct ExpgfxDescriptor {
+    u32 reserved[3];
+    u32 slotCountAndFlags;
+    ResourceAcquireCallback initialise;
+    void (*release)(void);
+    ExpgfxInterface interface;
+} ExpgfxDescriptor;
 
-extern ExpgfxDllInterface expgfx_funcs;
+STATIC_ASSERT(sizeof(ExpgfxDescriptor) == 0x48);
+STATIC_ASSERT(offsetof(ExpgfxDescriptor, interface) == 0x18);
+extern ExpgfxDescriptor gExpgfxDescriptor;
 
-void expgfxRemove(uintptr_t slotPoolBase, int poolIndex, int slotIndex, int skipTextureFree, int flushSlot);
+void expgfxRemove(void* slotPoolBase, int poolIndex, int slotIndex, int skipTextureFree, int flushSlot);
 void expgfxRemoveAll(void);
-int expgfxGetSlot(short* poolIndexOut, short* slotIndexOut, short slotType, int preferredPoolIndex, uintptr_t sourceId);
+int expgfxGetSlot(short* poolIndexOut, short* slotIndexOut, short slotType, int preferredPoolIndex,
+                  GameObject* sourceObject);
 void expgfx_initSlotQuad(void* slot);
-void expgfx_updateActivePools(u8 sourceMode, uintptr_t sourceId, int resetSourceFrameState);
-int expgfx_addToTable(void* resourceHandle, uintptr_t sourceId, uintptr_t attachedTableKey, s16 resourceId);
-int expgfx_updateSourceFrameFlags(void* sourceObject);
-void expgfx_ownerFree3(uintptr_t sourceId);
+void expgfx_updateActivePools(u8 sourceMode, int frameCount, int resetSourceFrameState);
+int expgfx_addToTable(void* resourceHandle, GameObject* sourceObject, GameObject* sourceParent, s16 resourceId);
+int expgfx_updateSourceFrameFlags(GameObject* sourceObject);
+void expgfx_ownerFree3(GameObject* sourceObject);
 void expgfx_func0B_nop(void);
 void expgfx_func0A_nop(void);
 int expgfx_func09(void);
-void expgfx_renderSourcePools(uintptr_t sourceId, int sourceMode);
-void drawGlow(uintptr_t slotPoolBase, int poolIndex);
+void expgfx_renderSourcePools(GameObject* sourceObject, int sourceMode);
+void drawGlow(void* slotPoolBase, int poolIndex);
 void renderParticles(void);
-void expgfx_free2(uintptr_t sourceId);
-void expgfx_free(uintptr_t sourceId);
+void expgfx_free2(GameObject* sourceObject);
+void expgfx_free(GameObject* sourceObject);
 void expgfx_resetAllPools(void);
-void expgfx_updateFrameState(int sourceMode, uintptr_t sourceId);
-struct ExpgfxSpawnConfig;
-int expgfx_addremove(struct ExpgfxSpawnConfig* config, int preferredPoolIndex, int slotType, int planeOffsetSetId);
+void expgfx_updateFrameState(int sourceMode, int frameCount, int unused0, int unused1);
+int expgfx_addremove(EffectSpawnConfig* config, int preferredPoolIndex, int slotType, int planeOffsetSetId);
 void expgfx_onMapSetup(void);
 void expgfx_release(void);
 void expgfx_initialise(void);

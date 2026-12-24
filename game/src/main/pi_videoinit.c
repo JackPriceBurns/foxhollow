@@ -1,3 +1,6 @@
+#include "main/video_flip.h"
+#include "main/video_viewport.h"
+#include "main/gpu_hang.h"
 #include "dolphin/os/OSReport.h"
 #include "dolphin/PPCArch.h"
 #include "dolphin/mtx.h"
@@ -5,7 +8,7 @@
 #include "main/shader.h"
 #include "dolphin/gx/GXStruct.h"
 #include "main/dll/rom_curve_interface.h"
-#include "main/dll/dll_80136a40.h"
+#include "main/debug_display.h"
 #include "main/gamebits.h"
 #include "game/objects/object.h"
 #include "sys/objects.h"
@@ -74,6 +77,32 @@ void videoSwapFrameBuffers(u32 retraceCount);
 void gpuErrorHandler(u32 retraceCount);
 void videoBreakPointCallback(void);
 
+static inline void videoConfigureProcessor(void) {
+    PPCMtmsr(PPCMfmsr() | MSR_PM);
+    PPCMthid0(PPCMfhid0() | HID0_SPD);
+}
+
+static void videoClampTimeDelta(void) {
+    if (gDvdErrorPauseActive != 0) {
+        timeDelta = 0.0f;
+    }
+    if (timeDelta > 6.0f) {
+        timeDelta = 6.0f;
+    }
+}
+
+static void videoUpdateInverseTimeDelta(f32 dt) {
+    if (dt > 0.1f) {
+        oneOverTimeDelta = 1.0f / dt;
+    } else {
+        oneOverTimeDelta = 1.0f;
+    }
+}
+
+static void videoUpdateFrameRemainder(f32 dt, u32 frames) {
+    gFrameStepRemainder = (dt + gFrameStepRemainder) - (f32)frames;
+}
+
 void initViewport(void) {
     C_MTXOrtho(hudMatrix, 0.0f, 480.0f, 0.0f, 640.0f, 1.0f, 100.0f);
 }
@@ -112,12 +141,12 @@ void videoInit(void* unusedRenderMode, int unusedArg) {
     GXInitFifoLimits(gGxFifoObj, gGxFifoSize - 0x4000, (gGxFifoSize * 3) >> 2);
     GXSetCPUFifo(gGxFifoObj);
     GXSetGPFifo(gGxFifoObj);
-    Queue_Init(&gVideoFlipQueue, gVideoFlipQueueBuffer, 10, 3 * sizeof(void*));
-    OSInitThreadQueue((OSThreadQueue*)&gVideoFlipWaitQueue);
+    Queue_Init(&gVideoFlipQueue, gVideoFlipQueueBuffer, VIDEO_FLIP_QUEUE_CAPACITY, sizeof(VideoFlipToken));
+    OSInitThreadQueue(&gVideoFlipWaitQueue);
     VISetPreRetraceCallback(videoSwapFrameBuffers);
     VISetPostRetraceCallback(gpuErrorHandler);
     GXSetBreakPtCallback(videoBreakPointCallback);
-    GXSetViewport(0.0f, 0.0f, gRenderModeObj->fbWidth, gRenderModeObj->xfbHeight, 0.0f, 1.0f);
+    GXSetViewport(0.0f, 0.0f, gRenderModeObj->fbWidth, VIDEO_VIEWPORT_HEIGHT(gRenderModeObj), 0.0f, 1.0f);
     GXSetFieldMode(gRenderModeObj->field_rendering, gRenderModeObj->xfbHeight < gRenderModeObj->viHeight);
     GXSetScissor(0, 0, gRenderModeObj->fbWidth, gRenderModeObj->efbHeight);
     GXSetDispCopyDst(gRenderModeObj->fbWidth, gDispCopyYScaleLines);
@@ -204,8 +233,7 @@ void videoInit(void* unusedRenderMode, int unusedArg) {
     C_MTXOrtho(hudMatrix, -23.0f, 502.0f, 0.0f, 640.0f, 1.0f, 100.0f);
     GXSetMisc(GX_MT_XF_FLUSH, 8);
     /* Mark performance-monitor events and disable speculative cache access. */
-    PPCMtmsr(PPCMfmsr() | MSR_PM);
-    PPCMthid0(PPCMfhid0() | HID0_SPD);
+    videoConfigureProcessor();
 
     if (fhConfigScreenStyleIsForced()) {
         setWidescreen((u8)fhConfigScreenStyleIsWide());
@@ -220,28 +248,32 @@ void videoSetEfbCopyClearColor(u8 r, u8 g, u8 b) {
 
 void setDisplayCopyFilter(void) {
     GXRenderModeObj* renderMode = gRenderModeObj;
+#if defined(VERSION_GSAP01) || defined(VERSION_GSAP01_rev1)
+    GXSetCopyFilter(renderMode->aa, renderMode->sample_pattern, GX_TRUE, gDispCopyFilterWeights);
+#else
     if (renderMode == &GXNtsc480Prog || renderMode->field_rendering != 0) {
         GXSetCopyFilter(renderMode->aa, renderMode->sample_pattern, GX_FALSE, renderMode->vfilter);
     } else {
         GXSetCopyFilter(renderMode->aa, renderMode->sample_pattern, GX_TRUE, gDispCopyFilterWeights);
     }
+#endif
 }
 
 int GXFlush_(u8 visible, int unused) {
     void* fifo_get;
     void* fifo_put;
-    void* item[3];
+    VideoFlipToken token;
     int s;
     void* next;
     gxSetZMode_(1, GX_LEQUAL, 1);
     GXSetAlphaUpdate(GX_TRUE);
     GXFlush();
     GXGetFifoPtrs(gGxFifoObj, &fifo_get, &fifo_put);
-    item[0] = fifo_put;
-    item[1] = 0;
-    item[2] = renderFrameBuffer;
+    token.fifoWritePointer = fifo_put;
+    token.reserved = 0;
+    token.frameBuffer = renderFrameBuffer;
     s = OSDisableInterrupts();
-    Queue_Push(&gVideoFlipQueue, item);
+    Queue_Push(&gVideoFlipQueue, &token);
     if (gGxBreakPtEnabled == 0) {
         GXEnableBreakPt(fifo_put);
         gGxBreakPtEnabled = 1;
@@ -284,43 +316,43 @@ char lbl_8030C6A0[0x1B8] = "Suspected graphics hang or infinite loop\0\0\0\0"
                            "GP appears to be not hung (waiting for input).\n\0"
                            "GP is in unknown state.\n\0\0\0";
 
-void logGpuHang(void);
-void gxSetGPMetricsEnabled(int enabled);
-
 void logGpuHang(void) {
-    u32 topClks, topPerf0, topClks2, topPerf1;
-    u32 botClks, botPerf0, botClks2, botPerf1;
-    u32 xfStuck;
-    u32 cmdStuck;
-    u32 rdIdle;
-    u32 cmdIdle;
-    u8 cmdRdy;
-    u8 readIdle;
-    u8 fifoErr;
-    u8 readIdleVal;
+    u32 xfTopBefore, xfBottomBefore, setupReadyBefore, rasterReadyBefore;
+    u32 xfTopAfter, xfBottomAfter, setupReadyAfter, rasterReadyAfter;
+    u32 xfTopUnchanged;
+    u32 xfBottomUnchanged;
+    u32 setupReadyAdvanced;
+    u32 rasterReadyAdvanced;
+    GXBool fifoReadIdle;
+    GXBool commandIdle;
+    GXBool unusedStatus;
+    GXBool commandIdleSnapshot;
 
-    GXReadXfRasMetric(&topPerf0, &topClks, &topPerf1, &topClks2);
-    GXReadXfRasMetric(&botPerf0, &botClks, &botPerf1, &botClks2);
-    xfStuck = (botClks - topClks) == 0;
-    cmdStuck = (botPerf0 - topPerf0) == 0;
-    rdIdle = (botClks2 - topClks2) != 0;
-    cmdIdle = (botPerf1 - topPerf1) != 0;
-    GXGetGPStatus(&fifoErr, &fifoErr, &cmdRdy, &readIdle, &fifoErr);
-    OSReport(lbl_8030C6A0 + 0x2c, cmdRdy, readIdle, xfStuck, cmdStuck, rdIdle, cmdIdle);
-    if (cmdStuck == 0 && rdIdle != 0) {
+    GXReadXfRasMetric(&xfBottomBefore, &xfTopBefore, &rasterReadyBefore, &setupReadyBefore);
+    GXReadXfRasMetric(&xfBottomAfter, &xfTopAfter, &rasterReadyAfter, &setupReadyAfter);
+    xfTopUnchanged = (xfTopAfter - xfTopBefore) == 0;
+    xfBottomUnchanged = (xfBottomAfter - xfBottomBefore) == 0;
+    setupReadyAdvanced = (setupReadyAfter - setupReadyBefore) != 0;
+    rasterReadyAdvanced = (rasterReadyAfter - rasterReadyBefore) != 0;
+    GXGetGPStatus(&unusedStatus, &unusedStatus, &fifoReadIdle, &commandIdle, &unusedStatus);
+    OSReport(lbl_8030C6A0 + 0x2c, fifoReadIdle, commandIdle, xfTopUnchanged, xfBottomUnchanged, setupReadyAdvanced,
+             rasterReadyAdvanced);
+    if (xfBottomUnchanged == 0 && setupReadyAdvanced != 0) {
         OSReport(lbl_8030C6A0 + 0xfc);
-    } else if (xfStuck == 0 && cmdStuck != 0 && rdIdle != 0) {
+    } else if (xfTopUnchanged == 0 && xfBottomUnchanged != 0 && setupReadyAdvanced != 0) {
         OSReport(lbl_8030C6A0 + 0x11c);
-    } else if ((readIdleVal = readIdle) == 0 && xfStuck != 0 && cmdStuck != 0 && rdIdle != 0) {
+    } else if ((commandIdleSnapshot = commandIdle) == 0 && xfTopUnchanged != 0 && xfBottomUnchanged != 0 &&
+               setupReadyAdvanced != 0) {
         OSReport(lbl_8030C6A0 + 0x144);
-    } else if (cmdRdy != 0 && readIdleVal != 0 && xfStuck != 0 && cmdStuck != 0 && rdIdle != 0 && cmdIdle != 0) {
+    } else if (fifoReadIdle != 0 && commandIdleSnapshot != 0 && xfTopUnchanged != 0 && xfBottomUnchanged != 0 &&
+               setupReadyAdvanced != 0 && rasterReadyAdvanced != 0) {
         OSReport(lbl_8030C6A0 + 0x16c);
     } else {
         OSReport(lbl_8030C6A0 + 0x19c);
     }
 }
 
-void gxSetGPMetricsEnabled(int enabled) {
+void videoSetGpuHangMetricsEnabled(int enabled) {
     if ((u8)enabled != 0) {
         GXSetGPMetric(GX_PERF0_NONE, GX_PERF1_NONE);
     } else {
@@ -328,7 +360,7 @@ void gxSetGPMetricsEnabled(int enabled) {
 }
 void gxDisableGpuHangRecovery(void) {
     gGpuHangRecoveryEnabled = 0;
-    gxSetGPMetricsEnabled(0);
+    videoSetGpuHangMetricsEnabled(0);
 }
 
 char sThreadStateAttrSuspendFormat[] = "thread: state=%d attr=%d suspend=%d\n";
@@ -345,26 +377,17 @@ void waitNextFrame(void) {
     OSStartStopwatch(&gFrameStopwatch);
     VIGetRetraceCount();
     timeDelta = 60.0f * (0.001f * gFrameElapsedMs);
-    if (gDvdErrorPauseActive != 0) {
-        timeDelta = 0.0f;
-    }
-    if (timeDelta > 6.0f) {
-        timeDelta = 6.0f;
-    }
+    videoClampTimeDelta();
     {
         extern void fhDumpNearbyObjects(void);
         fhDumpNearbyObjects();
     }
     dt = timeDelta;
-    if (dt > 0.1f) {
-        oneOverTimeDelta = 1.0f / dt;
-    } else {
-        oneOverTimeDelta = 1.0f;
-    }
+    videoUpdateInverseTimeDelta(dt);
     step = (int)(dt + gFrameStepRemainder);
     framesThisStep = step;
     frames = step & 0xff;
-    gFrameStepRemainder = (dt + gFrameStepRemainder) - (f32)frames;
+    videoUpdateFrameRemainder(dt, frames);
     framesThisStepUnclamped = step;
     if (frames < 1) {
         framesThisStep = 1;
@@ -377,7 +400,7 @@ void waitNextFrame(void) {
     }
     if ((u32)Queue_GetCount(&gVideoFlipQueue) > 1) {
         gGpuStallRetraceCount = 0;
-        OSSleepThread((OSThreadQueue*)&gVideoFlipWaitQueue);
+        OSSleepThread(&gVideoFlipWaitQueue);
     }
     OSRestoreInterrupts(lvl);
     Camera_ApplyFullViewport();

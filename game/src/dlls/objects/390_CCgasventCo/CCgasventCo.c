@@ -137,7 +137,7 @@ static void ccGasVentControl_update(GameObject* obj) {
         break;
     }
     case CC_GAS_VENT_CONTROL_PHASE_WAIT_FOR_INTRO:
-        if (mainGetBit(GAMEBIT_CC_GasVentIntroTriggered) != 0) {
+        if (mainGetBit(GAMEBIT_CC_GasVentControlIntroTrigger) != 0) {
             (*gObjectTriggerInterface)->runSequence(CC_GAS_VENT_SEQUENCE_INTRO, obj, -1);
             state->phase = CC_GAS_VENT_CONTROL_PHASE_INIT_METER;
         }
@@ -185,7 +185,7 @@ static void ccGasVentControl_update(GameObject* obj) {
             Sfx_PlayFromObject(0, SFXTRIG_mpick1_b);
             (*gGameUIInterface)->airMeterShutdown();
             mainSetBits(GAMEBIT_CC_GasVentPuzzleComplete, 1);
-            mainSetBits(GAMEBIT_CC_GasVentPuzzleState, 0);
+            mainSetBits(GAMEBIT_CC_GasVentControlPuzzleState, 0);
             state->phase = CC_GAS_VENT_CONTROL_PHASE_SAVE_POINT;
         }
         break;

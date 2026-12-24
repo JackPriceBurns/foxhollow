@@ -4,6 +4,7 @@
 #include "main/dll/dll_0017_savegame.h"
 #include "main/dll/player_state.h"
 #include "main/dll/savegame_load.h"
+#include "main/dll/savegame_state.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -18,7 +19,6 @@
 #define FH_AUTOSAVE_SLOT_SIZE 0x6ec
 #define FH_AUTOSAVE_LIVE_COPY_SIZE 0x564
 #define FH_AUTOSAVE_NEW_FILE_FLAG_OFFSET 0x21
-#define FH_AUTOSAVE_SAVE_LOCK_OFFSET 0x22
 #define FH_AUTOSAVE_SLOT_COUNT 3
 
 static const char sMagic[8] = {'F', 'H', 'A', 'U', 'T', 'O', 'S', 'V'};
@@ -41,8 +41,8 @@ static void compose_slot_image(u8* image) {
   PlayerStatus* status = (PlayerStatus*)image;
 
   memcpy(image, gSaveGameWorkBuffer, FH_AUTOSAVE_SLOT_SIZE);
-  if (gSaveGameData[FH_AUTOSAVE_SAVE_LOCK_OFFSET] == 0) {
-    memcpy(image, gSaveGameData, FH_AUTOSAVE_LIVE_COPY_SIZE);
+  if (gSaveGameState.save.savePointLocked == 0) {
+    memcpy(image, &gSaveGameState.save, FH_AUTOSAVE_LIVE_COPY_SIZE);
   }
   if (status[0].health < 1) {
     status[0].health = 1;

@@ -91,7 +91,8 @@ void dll_115_update(GameObject* obj) {
 
     switch (state->step) {
     case DLL_115_STEP_FINISH:
-        (*gObjectTriggerInterface)->preempt((uintptr_t)obj, ObjAnim_ReadPlacementS16(&obj->anim, &(placement->finishPreemptId)));
+        (*gObjectTriggerInterface)
+            ->preempt(obj, ObjAnim_ReadPlacementS16(&obj->anim, &(placement->finishPreemptId)));
         (*gObjectTriggerInterface)->runSequence(placement->finishSequenceId, obj, placement->finishSequenceParam);
         break;
     case DLL_115_STEP_IDLE:
@@ -111,6 +112,7 @@ void dll_115_update(GameObject* obj) {
         break;
     }
 
+    /* Retail also walks into activeGameBits for the FINISH and DONE states. */
     previousStep = state->step - 1;
     while (previousStep >= 0) {
         gameBit = ObjAnim_ReadPlacementS16(&obj->anim, &placement->completionGameBits[previousStep]);

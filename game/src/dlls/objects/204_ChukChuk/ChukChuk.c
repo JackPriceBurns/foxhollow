@@ -52,9 +52,11 @@ void chukChuk_spawnAimedIceBall(GameObject* obj) {
     GameObject* projectile;
     GameObject* player;
     f32 travelTime;
+    u8 canSetupObject;
 
     state = obj->extra;
-    if (Obj_IsLoadingLocked() != 0) {
+    canSetupObject = Obj_CanSetupObject();
+    if (canSetupObject > 0) {
         projectilePlacement = Obj_AllocObjectSetup(CHUKCHUK_ICEBALL_SETUP_SIZE, CHUKCHUK_CHILD_OBJ_ICEBALL);
         projectilePlacement->posX = obj->anim.localPosX;
         projectilePlacement->posY = 5.0f + obj->anim.localPosY;
@@ -132,19 +134,19 @@ void ChukChuk_update(GameObject* obj) {
             if ((int)state->glowPhase == CHUKCHUK_GLOW_PRIMED_PHASE) {
                 state->flags |= CHUKCHUK_FLAG_PRIMED;
             }
-            texture->textureId = gChukChukGlowTextureRamp[(int)state->glowPhase] << 8;
+            texture->frameFixed = gChukChukGlowTextureRamp[(int)state->glowPhase] << 8;
             phaseLimit = CHUKCHUK_GLOW_RAMP_COUNT;
             nextPhase = (state->glowPhase += 1.0f);
             if (phaseLimit == nextPhase) {
-                state->glowPhase = (f32)randomGetRange(CHUKCHUK_GLOW_RAMP_COUNT, 245);
+                state->glowPhase = randomGetRange(CHUKCHUK_GLOW_RAMP_COUNT, 245);
             }
         } else {
             if (255.0f - state->glowPhase >= timeDelta) {
-                state->glowPhase = state->glowPhase + timeDelta;
+                state->glowPhase += timeDelta;
             } else {
                 state->glowPhase = 0.0f;
             }
-            texture->textureId = 0;
+            texture->frameFixed = 0;
         }
         player = Obj_GetPlayerObject();
         playerDeltaX = player->anim.localPosX - obj->anim.localPosX;

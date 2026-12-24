@@ -11,7 +11,7 @@
  * also provides mcupgradema_SeqFn to the following MCUpgradeMa DLL; that
  * callback shows the HUD, displays NPC dialogue 0x468, then hides the HUD.
  */
-#include "main/dll/dll_02B6_cnthitobjec.h"
+#include "dlls/objects/694_CNThitObjec.h"
 #include "main/dll/mcupgrade_state.h"
 #include "main/dll/player.h"
 #include "main/gamebits.h"
@@ -30,16 +30,12 @@ void mcupgrade_update(GameObject* obj) {
 
     if (mainGetBit(ObjAnim_ReadPlacementS16(&obj->anim, &setup->collectedGameBit)) != 0) {
         gameObj->anim.resetHitboxFlags |= INTERACT_FLAG_DISABLED;
-        return;
-    }
-
-    if (ObjTrigger_IsSet(obj) != 0) {
+    } else if (ObjTrigger_IsSet(obj) != 0) {
         mainSetBits(ObjAnim_ReadPlacementS16(&obj->anim, &setup->collectedGameBit), 1);
         (*gObjectTriggerInterface)->runSequence(0, obj, -1);
-        return;
+    } else {
+        objUpdateHitVolumeTransforms(obj);
     }
-
-    objUpdateHitVolumeTransforms(obj);
 }
 
 void mcupgrade_init(GameObject* obj) {
@@ -47,7 +43,9 @@ void mcupgrade_init(GameObject* obj) {
 }
 
 int mcupgradema_SeqFn(GameObject* obj, int unused, ObjSeqState* animUpdate) {
-    for (int i = 0; i < animUpdate->eventCount; i++) {
+    int i;
+
+    for (i = 0; i < animUpdate->eventCount; i++) {
         switch (animUpdate->eventIds[i]) {
         case MCUPGRADEMA_EVENT_SHOW_HUD:
             setHudForceShowMask(1);

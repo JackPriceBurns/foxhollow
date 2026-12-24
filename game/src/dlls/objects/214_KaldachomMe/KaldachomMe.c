@@ -49,6 +49,10 @@ static s32 kaldachomme_getLinkedMouthId(s32 ident) {
     }
 }
 
+#define KALDACHOMME_ONE               1.0f
+#define KALDACHOMME_ZERO              0.0f
+#define KALDACHOMME_LINKED_MOUTH_STEP 0.025f
+
 void kaldachomme_setLinkedMouthMode(GameObject* obj, KaldachomMeLinkedMode mode) {
     if (obj == NULL) {
         return;
@@ -72,9 +76,9 @@ void kaldachomme_setLinkedMouthMode(GameObject* obj, KaldachomMeLinkedMode mode)
     default:
         return;
     }
-    state->targetProgress = 1.0f;
-    state->progress = 0.0f;
-    state->step = 0.025f;
+    state->targetProgress = KALDACHOMME_ONE;
+    state->progress = KALDACHOMME_ZERO;
+    state->step = KALDACHOMME_LINKED_MOUTH_STEP;
 }
 
 int KaldachomMe_getExtraSize(void) {
@@ -91,7 +95,7 @@ void KaldachomMe_free(GameObject* obj) {
 
 void KaldachomMe_render(GameObject* obj, int fwdArg2, int fwdArg3, int fwdArg4, int fwdArg5, s8 visible) {
     if (visible != 0) {
-        objRenderModelAndHitVolumes(obj, fwdArg2, fwdArg3, fwdArg4, fwdArg5, 1.0f);
+        objRenderModelAndHitVolumes(obj, fwdArg2, fwdArg3, fwdArg4, fwdArg5, KALDACHOMME_ONE);
     }
 }
 
@@ -105,7 +109,7 @@ void KaldachomMe_update(GameObject* obj) {
     f32 target = state->targetProgress;
     if (current != target) {
         f32 step = state->step;
-        if (step > 0.0f) {
+        if (step > KALDACHOMME_ZERO) {
             if (current < target) {
                 state->progress = current + step * timeDelta;
             } else {
@@ -127,7 +131,7 @@ void KaldachomMe_init(GameObject* obj, KaldachomMePlacement* placement) {
     obj->anim.rotY = (s16)(placement->rotYByte << 8);
     obj->anim.rotX = (s16)(placement->rotXByte << 8);
     obj->objectFlags |= OBJECT_OBJFLAG_HITDETECT_DISABLED;
-    ObjAnim_SetCurrentMove(obj, 0, 0.0f, 0);
+    ObjAnim_SetCurrentMove(obj, 0, KALDACHOMME_ZERO, 0);
 }
 
 void KaldachomMe_release(void) {

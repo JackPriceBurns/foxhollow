@@ -2,7 +2,7 @@
 #include "dlls/objects/267_FireFlyLant.h"
 
 #include "dlls/objects/268_LanternFire.h"
-#include "main/dll/dll_80136a40.h"
+#include "dlls/objects/196_Tricky.h"
 #include "main/gamebit_ids.h"
 #include "main/gamebits.h"
 #include "main/gameloop_gamebit.h"
@@ -36,8 +36,10 @@ static const f32 sFireFlyLanternModelScale = 1.0f;
 
 static GameObject* FireFlyLantern_spawnFireFly(GameObject* obj) {
     LanternFireFlyPlacement* setup;
+    u8 canSetupObject;
 
-    if (Obj_IsLoadingLocked() == 0) {
+    canSetupObject = Obj_CanSetupObject();
+    if (canSetupObject == 0) {
         return NULL;
     }
     setup = (LanternFireFlyPlacement*)Obj_AllocObjectSetup(sizeof(LanternFireFlyPlacement), LANTERN_FIRE_OBJECT_ID);
@@ -119,7 +121,6 @@ void FireFlyLantern_render(GameObject* obj, int renderArg2, int renderArg3, int 
 }
 
 void FireFlyLantern_update(GameObject* obj) {
-    GameObject** childSlot;
     FireFlyLanternState* state;
     FireFlyLanternPlacement* placement;
     GameObject* child;
@@ -140,12 +141,8 @@ void FireFlyLantern_update(GameObject* obj) {
         }
         shouldFree = 1;
     } else if (state->flags.sequenceFinished != 0) {
-        childIndex = 0;
-        childSlot = state->fireflies;
-        while (childIndex < state->fireflyCount) {
-            Obj_FreeObject(*childSlot);
-            childSlot++;
-            childIndex++;
+        for (childIndex = 0; childIndex < state->fireflyCount; childIndex++) {
+            Obj_FreeObject(state->fireflies[childIndex]);
         }
         shouldFree = 1;
     }
@@ -157,7 +154,6 @@ void FireFlyLantern_update(GameObject* obj) {
 
 void FireFlyLantern_init(GameObject* obj, FireFlyLanternPlacement* placement) {
     GameObject* player;
-    GameObject** childSlot;
     FireFlyLanternState* state;
     int childIndex;
 
@@ -183,12 +179,8 @@ void FireFlyLantern_init(GameObject* obj, FireFlyLanternPlacement* placement) {
         state->fireflyCount = (state->remainingCount < FIREFLY_LANTERN_CHILD_CAPACITY) ? state->remainingCount
                                                                                        : FIREFLY_LANTERN_CHILD_CAPACITY;
 
-        childIndex = 0;
-        childSlot = state->fireflies;
-        while (childIndex < state->fireflyCount) {
-            *childSlot = FireFlyLantern_spawnFireFly(obj);
-            childSlot++;
-            childIndex++;
+        for (childIndex = 0; childIndex < state->fireflyCount; childIndex++) {
+            state->fireflies[childIndex] = FireFlyLantern_spawnFireFly(obj);
         }
     }
 }

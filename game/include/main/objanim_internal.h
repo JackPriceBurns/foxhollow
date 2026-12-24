@@ -1,6 +1,7 @@
 #ifndef MAIN_OBJANIM_INTERNAL_H_
 #define MAIN_OBJANIM_INTERNAL_H_
 
+#include "game/objects/object_class.h"
 #include "game/objects/object_interface.h"
 #include "global.h"
 #include "main/vec_types.h"
@@ -9,25 +10,26 @@
 #include "main/objhits_types.h"
 #include "main/model.h"
 
+struct ObjJointBinding;
 typedef struct ObjHitReactState ObjHitReactState;
 typedef struct ObjHitReactMoveEntry ObjHitReactMoveEntry;
 typedef struct ProjectedShadowTexture ProjectedShadowTexture;
 typedef struct Texture Texture;
 
-typedef struct ObjAnimHitReactRow {
-    u8 pad00[0x16];
-    s8 entryIndex;
-    u8 pad17;
-} ObjAnimHitReactRow;
+struct IntersectLine;
+struct TrackModelLineRange;
 
-typedef struct ObjAnimFrameCommand {
-    u8 opcode;
-    u8 frameLength;
-} ObjAnimFrameCommand;
+/* Fixed frame header followed by variable-length packed track descriptors. */
+typedef struct ObjAnimFrameHeader {
+    u8 jointCount;
+    u8 frameCount;
+    u8 frameStride;
+    u8 pad03;
+    u16 trackDescriptors[];
+} ObjAnimFrameHeader;
 
 typedef s16 ObjAnimPackedEvent;
 
-#define OBJANIM_DEF_FLAG_CACHED_MOVES      0x40
 #define OBJANIM_DEF_FLAG_SKELETON_HITBOXES 0x1000
 /* Object allocated & owns its own placementData copy (must free it). Set after
    mmAlloc+memcpy into placementData; gates the placementData mm_free in Obj_FreeObject. */
@@ -40,7 +42,6 @@ typedef s16 ObjAnimPackedEvent;
 #define OBJANIM_MOVE_CACHE_SLOT_COUNT             2
 #define OBJANIM_MISSING_MOVE_ID                   -1
 #define OBJANIM_BLEND_MOVE_INDEX_INVALID          -1
-#define OBJANIM_CACHED_MOVE_DATA_OFFSET           0x80
 #define OBJANIM_MOVE_ROOT_CURVE_OFFSET            4
 #define OBJANIM_FRAME_COMMANDS_OFFSET             6
 #define OBJANIM_FRAME_TYPE_CLAMPED                0
@@ -60,21 +61,18 @@ typedef s16 ObjAnimPackedEvent;
 #define OBJANIM_MOVE_GROUP_SHIFT                  8
 #define OBJANIM_MOVE_INDEX_MASK                   0xFF
 #define OBJANIM_MOVE_GROUP_BASE_COUNT             0x3E
-#define OBJANIM_ROOT_CURVE_AXIS_DATA_OFFSET       6
 #define OBJANIM_ROOT_CURVE_Z_AXIS_OFFSET          10
 #define OBJANIM_ROOT_CURVE_AXIS_COUNT             6
 #define OBJANIM_ROOT_CURVE_TRANSLATION_AXIS_COUNT 3
+#define OBJANIM_ROOT_CURVE_ROTATION_AXIS_COUNT    3
 #define OBJANIM_ROOT_CURVE_AXIS_X                 0
 #define OBJANIM_ROOT_CURVE_AXIS_Y                 1
 #define OBJANIM_ROOT_CURVE_AXIS_Z                 2
-#define OBJANIM_ROOT_CURVE_AXIS_YAW               3
-#define OBJANIM_ROOT_CURVE_AXIS_PITCH             4
-#define OBJANIM_ROOT_CURVE_AXIS_ROLL              5
+#define OBJANIM_ROOT_ROTATION_YAW                 1
 #define OBJANIM_DOUBLE_CONVERSION_HIGH_WORD       0x43300000
 #define OBJANIM_S32_DOUBLE_BIAS_XOR               0x80000000
 #define OBJANIM_U32_DOUBLE(value)                                                                                      \
     ((double)((u64)(((u64)(u32)(OBJANIM_DOUBLE_CONVERSION_HIGH_WORD) << 32) | (u32)((value)))))
-
 /*
  * ObjModelState.flags -- per-object shadow state, retail offset 0x30.
  *
@@ -171,10 +169,10 @@ typedef struct ObjAnimState {
     };
     union {
         struct {
-            u8* moveCache[OBJANIM_MOVE_CACHE_SLOT_COUNT];
-            u8* blendMoveCache[OBJANIM_MOVE_CACHE_SLOT_COUNT];
+            ObjAnimCachedMove* moveCache[OBJANIM_MOVE_CACHE_SLOT_COUNT];
+            ObjAnimCachedMove* blendMoveCache[OBJANIM_MOVE_CACHE_SLOT_COUNT];
         };
-        u8* cachedMoves[OBJANIM_MOVE_CACHE_SLOT_COUNT * 2];
+        ObjAnimCachedMove* cachedMoves[OBJANIM_MOVE_CACHE_SLOT_COUNT * 2];
     };
     /* 0x2c: cursor into the current frame's packed bitstream, written by
      ObjModel_SampleJointTransform and consumed by modelRenderInterpolateRootTransform. */
@@ -187,12 +185,12 @@ typedef struct ObjAnimState {
     };
     union {
         struct {
-            ObjAnimFrameCommand* moveFrameData;
-            ObjAnimFrameCommand* prevMoveFrameData;
-            ObjAnimFrameCommand* blendFrameData;
-            ObjAnimFrameCommand* prevBlendFrameData;
+            ObjAnimFrameHeader* moveFrameData;
+            ObjAnimFrameHeader* prevMoveFrameData;
+            ObjAnimFrameHeader* blendFrameData;
+            ObjAnimFrameHeader* prevBlendFrameData;
         };
-        ObjAnimFrameCommand* frameData[4];
+        ObjAnimFrameHeader* frameData[4];
     };
     union {
         struct {
@@ -234,21 +232,27 @@ typedef struct ObjAnimState {
 } ObjAnimState;
 
 typedef struct ObjAnimRootCurveAxis {
-    s16 firstSample;
-    s16 samples[1];
+    s16 hasSamples;
+    s16 samples[];
 } ObjAnimRootCurveAxis;
 
 /*
  * Root curves are packed by axis after the scale/sample-count header.  An axis
- * with firstSample == 0 occupies only that first s16; otherwise it is followed
+ * with hasSamples == 0 occupies only that marker; otherwise it is followed
  * by sampleCount additional s16 samples. Translation axes emit scaled floats,
  * while rotation axes emit raw s16 deltas into ObjAnimEventList.
  */
 typedef struct ObjAnimRootCurve {
     f32 scale;
     s16 sampleCount;
-    ObjAnimRootCurveAxis axes[1];
+    s16 axisData[];
 } ObjAnimRootCurve;
+
+STATIC_ASSERT(offsetof(ObjAnimRootCurveAxis, hasSamples) == 0);
+STATIC_ASSERT(offsetof(ObjAnimRootCurveAxis, samples) == 2);
+STATIC_ASSERT(offsetof(ObjAnimRootCurve, scale) == 0);
+STATIC_ASSERT(offsetof(ObjAnimRootCurve, sampleCount) == 4);
+STATIC_ASSERT(offsetof(ObjAnimRootCurve, axisData) == 6);
 
 typedef struct ObjDefHitVolume {
     s16 jointOffsetX;
@@ -259,7 +263,10 @@ typedef struct ObjDefHitVolume {
     s16 posZ;
     u8 bounds[4];
     u8 flags;
-    u8 priority;
+    union {
+        s8 priority;
+        u8 priorityUnsigned;
+    };
     s8 jointIndices[2];
     u8 pad14[0x18 - 0x14];
 } ObjDefHitVolume;
@@ -293,7 +300,7 @@ typedef struct ObjAttachPoint {
 } ObjAttachPoint;
 
 typedef struct ObjTextureRuntimeSlot {
-    s32 textureId;
+    s32 frameFixed; /* Texture animation frame with eight fractional bits. */
     u8 pad04[4];
     s16 offsetS;
     s16 offsetT;
@@ -313,42 +320,73 @@ enum ObjShadowType {
 };
 
 /*
- * Minimal recovered shape of the model pointer carried by ObjAnimComponent.
- * The named fields below are shared by root-motion sampling and hit-reaction
- * table loading; the rest of the object/model layout is still being mapped.
+ * Shared OBJECTS.bin definition cached by loadObjectFile. Each offset/pointer
+ * union is a resource-relative byte offset on disk and a pointer after loading.
+ * Collision lines are separately allocated; their derived views share storage.
  */
 typedef struct ObjDef {
     f32 shadowScaleBase;
     f32 rootMotionScaleBase;
-    s32* modelFileIds; /* 0x08: table of per-model file ids (negated -> ObjModel_Load), modelCount entries */
-    ObjTextureSlotDef* textureSlotDefs;
-    s8* jointData;
+    union {
+        u32 modelFileIdsOffset;
+        s32* modelFileIds;
+    }; /* modelCount file IDs, negated for ObjModel_Load. */
+    union {
+        u32 textureSlotDefsOffset;
+        ObjTextureSlotDef* textureSlotDefs;
+    };
+    union {
+        u32 jointBindingsOffset;
+        struct ObjJointBinding* jointBindings;
+        u8* jointBindingBytes; /* Packed variable-width records. */
+    };
     u8 pad14[0x18 - 0x14];
-    u8* extraSetupData;
-    s16* sequenceMap;
-    s16* eventMoveTable;
-    ObjHitReactMoveEntry* hitReactMoveTable;
-    s16* weaponDaTable;
-    ObjAttachPoint* attachPoints;
+    union {
+        u32 extraSetupDataOffset;
+        u8* extraSetupData;
+    };
+    union {
+        u32 sequenceMapOffset;
+        s16* sequenceMap;
+    };
+    union {
+        u32 eventMoveTableOffset;
+        s16* eventMoveTable;
+    };
+    union {
+        u32 hitReactMoveTableOffset;
+        ObjHitReactMoveEntry* hitReactMoveTable;
+    };
+    union {
+        u32 weaponDaTableOffset;
+        s16* weaponDaTable;
+    };
+    union {
+        u32 attachPointsOffset;
+        ObjAttachPoint* attachPoints;
+    };
     struct MapHitLine* modLines;
-    void* intersectionLines;
-    u8* intersectionSegmentRanges;
+    struct IntersectLine* intersectionLines;
+    struct TrackModelLineRange* intersectionSegmentRanges;
     f32* intersectionPoints;
-    ObjDefHitVolume* hitVolumes;
+    union {
+        u32 hitVolumesOffset;
+        ObjDefHitVolume* hitVolumes;
+    };
     u32 flags;
     s16 shadowType;
     s16 shadowTextureId;
     u8 pad4C[0x4E - 0x4C];
     s16 hitboxFlags;
     s16 dllId;
-    s16 category;
+    s16 category; /* ObjectClassId */
     u8 pad54;
     s8 modelCount;
     s8 group8RegistrationCount;
     u8 unk57;
     u8 attachPointCount;
     u8 textureSlotCount;
-    u8 jointCount;
+    u8 jointBindingCount;
     u8 pad5B;
     u8 modLineCount;
     s8 modLineIndex;
@@ -377,8 +415,8 @@ typedef struct ObjDef {
     s16 mapLoadObjectId;
     s16 npcDialogueTextId;
     s16 helpTextIds[4];
-    u16 avoidRadiusX; /* 0x84: lateral extent of the side-step avoidance ellipse (scaled by 0.1); 0 disables avoidance for the object */
-    u16 avoidRadiusZ; /* 0x86: axial extent of the same ellipse */
+    u16 avoidMinDistance;  /* 0x84: Tricky's minimum path clearance, scaled by 0.1; 0 disables avoidance */
+    u16 avoidMoveDistance; /* 0x86: radial distance for the redirected step, scaled by 0.1 */
     f32 shadowModelScaleBase;
     u8 maxLights;
     u8 modelLightMaskIndex;
@@ -390,18 +428,34 @@ typedef struct ObjDef {
 
 typedef ObjDef ObjModelInstance;
 
+/* Six-byte move prefix; frameCommands starts with an ObjAnimFrameHeader. */
 typedef struct ObjAnimMoveData {
-    u8 pad00;
+    u8 refCount; /* Shared-resource references; unused for a private cached move. */
     s8 frameControl;
-    u8 pad02[OBJANIM_MOVE_ROOT_CURVE_OFFSET - 2];
+    s16 frameStreamOffset;
     s16 rootCurveOffset;
-    u8 frameCommands[1];
+    u8 frameCommands[];
 } ObjAnimMoveData;
 
+/* Fixed joint-slot prefix followed by a variable-length move resource. */
+struct ObjAnimCachedMove {
+    u8 jointMatrixSlots[0x80];
+    ObjAnimMoveData moveData;
+};
+
+STATIC_ASSERT(offsetof(ObjAnimCachedMove, jointMatrixSlots) == 0);
+STATIC_ASSERT(offsetof(ObjAnimCachedMove, moveData) == 0x80);
+
+typedef ObjModel ObjAnimBank;
+
 typedef struct ObjectShadowMesh {
-    Vec3s* vertices;
+    s16* coordinates; /* Packed XYZ components, three per vertex. */
     u32 vertexCount;
 } ObjectShadowMesh;
+
+STATIC_ASSERT(sizeof(ObjectShadowMesh) == 0x08);
+STATIC_ASSERT(offsetof(ObjectShadowMesh, coordinates) == 0x00);
+STATIC_ASSERT(offsetof(ObjectShadowMesh, vertexCount) == 0x04);
 
 #define OBJECT_SHADOW_MESH_UNCACHED ((ObjectShadowMesh*)-1)
 
@@ -414,9 +468,14 @@ typedef struct ObjModelState {
     f32 shadowOffsetX;
     f32 shadowOffsetY;
     f32 shadowOffsetZ;
-    f32 overrideWorldPosX;
-    f32 overrideWorldPosY;
-    f32 overrideWorldPosZ;
+    union {
+        struct {
+            f32 overrideWorldPosX;
+            f32 overrideWorldPosY;
+            f32 overrideWorldPosZ;
+        };
+        Vec3f overrideWorldPos;
+    };
     f32 shadowModelScale;
     u32 flags;
     u8 pad34[0x36 - 0x34];
@@ -429,24 +488,48 @@ typedef struct ObjModelState {
     u8 pad41[0x44 - 0x41];
 } ObjModelState;
 
+STATIC_ASSERT(sizeof(ObjModelState) == 0x44);
 STATIC_ASSERT(offsetof(ObjModelState, flags) == 0x30);
 
 typedef struct ObjAnimComponent {
-    s16 rotX;
-    s16 rotY;
-    s16 rotZ;
+    union {
+        struct {
+            s16 rotX;
+            s16 rotY;
+            s16 rotZ;
+        };
+        Vec3s rotation;
+    };
     s16 flags;
     f32 rootMotionScale;
-    f32 localPosX;
-    f32 localPosY;
-    f32 localPosZ;
-    f32 worldPosX;
-    f32 worldPosY;
-    f32 worldPosZ;
-    f32 velocityX;
-    f32 velocityY;
-    f32 velocityZ;
-    GameObject* parent;
+    union {
+        struct {
+            f32 localPosX;
+            f32 localPosY;
+            f32 localPosZ;
+        };
+        Vec3f localPos;
+    };
+    union {
+        struct {
+            f32 worldPosX;
+            f32 worldPosY;
+            f32 worldPosZ;
+        };
+        Vec3f worldPos;
+    };
+    union {
+        struct {
+            f32 velocityX;
+            f32 velocityY;
+            f32 velocityZ;
+        };
+        Vec3f velocity;
+    };
+    union {
+        void* parent;
+        struct ObjAnimComponent* parentAnim;
+    };
     u8 hostedMapSlot; /* 0x34: romlist page slot this object hosts - taken
                        from the extended 0x50..0x77 band by
                        mapLoadForObject when the object definition names
@@ -455,10 +538,10 @@ typedef struct ObjAnimComponent {
     s8 transformMatrixIndex;
     u8 alpha;
     u8 renderAlpha;
-    void* next;        /* 0x38: intrusive object-list link (wiki ObjInstance.next); list not ordered */
+    void* next;        /* 0x38: intrusive object-update list link, sorted by activeHitboxMode */
     f32 loadDistance;  /* 0x3C: wiki ObjInstance.loadDistance (same value as cullDistance2) */
     f32 cullDistance2; /* 0x40: wiki ObjInstance.cullDistance2 - camera-distance opacity term */
-    s16 classId;
+    s16 classId; /* ObjectClassId */
     s16 romDefNo;
     s16 defId;
     u8 pad4A[0x4C - 0x4A];
@@ -468,17 +551,23 @@ typedef struct ObjAnimComponent {
         struct ObjPlacement* placement; /* typed view of the common head */
     };
     ObjDef* modelInstance;
-    ObjHitReactState* hitReactState;
+    union {
+        ObjHitReactState* hitReactState;
+        struct ObjAnimComponent* linkedAnim;
+    };
     ObjHitboxTransformState* hitboxTransformState;
     struct ObjWeaponDaTable* weaponDaTable;
     struct ObjAnimEventTable* eventTable;
     ObjModelState* modelState;
     ObjectInterfaceHandle dll;
-    u8* jointPoseData;
+    u8* jointPoseData; /* ObjJointPose array, one record per modelInstance joint binding */
     ObjTextureRuntimeSlot* textureSlots;
     ObjHitVolumeRuntimeTransform* hitVolumeTransforms;
     ObjHitVolumeRuntimeBounds* hitVolumeBounds;
-    struct ObjModel** modelBanks;
+    union {
+        ObjAnimBank** banks;
+        struct ObjModel** modelBanks;
+    };
     f32 previousLocalPosX;
     f32 previousLocalPosY;
     f32 previousLocalPosZ;
@@ -489,9 +578,10 @@ typedef struct ObjAnimComponent {
     f32 activeMoveProgress;
     s16 currentMove;
     s16 activeMove;
-    void* targetObj; /* attention/track target (GameObject*): camera focus/track
-                     sites across CAM TUs + baddieControl.c 0xA4-as-pointer
-                     census - general object field, not camera-specific */
+    union {
+        void* targetObj; /* attention/track target, including camera focus */
+        f32 renderViewZ; /* view-space Z, or the fixed render-sort override */
+    };
     f32 hitboxScale;
     s8 mapEventSlot; /* 0xAC: map-event slot the object belongs to - the
                       mapLayer argument of loadCharacter; for objects
@@ -499,7 +589,12 @@ typedef struct ObjAnimComponent {
                       that host's hostedMapSlot */
     s8 bankIndex;
     s8 activeHitboxMode;
-    u8 resetHitboxFlags;
+    union {
+        s8 resetHitboxMode;
+        u8 resetHitboxFlags; /* unsigned view - INTERACT_FLAG_* bits; matched
+                            code reads lbz/stb here where the s8 view would
+                            emit extsb */
+    };
 } ObjAnimComponent;
 
 /*
@@ -528,17 +623,25 @@ typedef struct ObjAnimEventList {
     f32 rootDeltaX;
     f32 rootDeltaY;
     f32 rootDeltaZ;
-    s16 rootYaw;
-    s16 rootPitch;
-    s16 rootRoll;
+    s16 rootRotation[OBJANIM_ROOT_CURVE_ROTATION_AXIS_COUNT]; /* Second channel drives object yaw. */
     u8 rootCurveValid;
     s8 triggeredIds[OBJANIM_EVENT_TRIGGER_CAPACITY];
     s8 triggerCount;
 } ObjAnimEventList;
 
-STATIC_ASSERT(sizeof(ObjAnimHitReactRow) == 0x18);
-STATIC_ASSERT(offsetof(ObjAnimHitReactRow, entryIndex) == 0x16);
-STATIC_ASSERT(offsetof(ObjAnimFrameCommand, frameLength) == 0x01);
+STATIC_ASSERT(sizeof(ObjAnimFrameHeader) == 0x04);
+STATIC_ASSERT(offsetof(ObjAnimFrameHeader, jointCount) == 0x00);
+STATIC_ASSERT(offsetof(ObjAnimFrameHeader, frameCount) == 0x01);
+STATIC_ASSERT(offsetof(ObjAnimFrameHeader, frameStride) == 0x02);
+STATIC_ASSERT(offsetof(ObjAnimFrameHeader, trackDescriptors) == 0x04);
+
+STATIC_ASSERT(offsetof(ObjAnimDef, flags) == 0x02);
+STATIC_ASSERT(offsetof(ObjAnimDef, modNo) == 0x04);
+STATIC_ASSERT(offsetof(ObjAnimDef, hitReactTable) == 0x58);
+STATIC_ASSERT(offsetof(ObjAnimDef, moveData) == 0x64);
+STATIC_ASSERT(offsetof(ObjAnimDef, cachedAnimIds) == 0x6C);
+STATIC_ASSERT(offsetof(ObjAnimDef, moveGroupBaseIndices) == 0x70);
+STATIC_ASSERT(offsetof(ObjAnimDef, moveCount) == 0xEC);
 
 STATIC_ASSERT(sizeof(ObjAnimState) == 0x68);
 STATIC_ASSERT(offsetof(ObjAnimState, framePhase) == 0x04);
@@ -550,10 +653,12 @@ STATIC_ASSERT(offsetof(ObjAnimState, prevFrameLength) == 0x18);
 STATIC_ASSERT(offsetof(ObjAnimState, moveCache) == 0x1C);
 STATIC_ASSERT(offsetof(ObjAnimState, blendMoveCache) == 0x24);
 STATIC_ASSERT(offsetof(ObjAnimState, frameStreamCursor) == 0x2C);
+STATIC_ASSERT(offsetof(ObjAnimState, frameData) == 0x34);
 STATIC_ASSERT(offsetof(ObjAnimState, moveFrameData) == 0x34);
 STATIC_ASSERT(offsetof(ObjAnimState, prevMoveFrameData) == 0x38);
 STATIC_ASSERT(offsetof(ObjAnimState, blendFrameData) == 0x3C);
 STATIC_ASSERT(offsetof(ObjAnimState, prevBlendFrameData) == 0x40);
+STATIC_ASSERT(offsetof(ObjAnimState, cacheSlots) == 0x44);
 STATIC_ASSERT(offsetof(ObjAnimState, moveCacheSlot) == 0x44);
 STATIC_ASSERT(offsetof(ObjAnimState, prevMoveCacheSlot) == 0x46);
 STATIC_ASSERT(offsetof(ObjAnimState, blendCacheSlot) == 0x48);
@@ -572,32 +677,48 @@ STATIC_ASSERT(sizeof(ObjDefHitVolume) == 0x18);
 STATIC_ASSERT(offsetof(ObjDefHitVolume, bounds) == 0x0C);
 STATIC_ASSERT(offsetof(ObjDefHitVolume, flags) == 0x10);
 STATIC_ASSERT(offsetof(ObjDefHitVolume, priority) == 0x11);
+STATIC_ASSERT(offsetof(ObjDefHitVolume, priorityUnsigned) == 0x11);
 STATIC_ASSERT(offsetof(ObjDefHitVolume, jointIndices) == 0x12);
 STATIC_ASSERT(sizeof(ObjHitVolumeRuntimeTransform) == 0x18);
 STATIC_ASSERT(sizeof(ObjHitVolumeRuntimeBounds) == 0x05);
 STATIC_ASSERT(sizeof(ObjTextureSlotDef) == 0x02);
 STATIC_ASSERT(sizeof(ObjTextureRuntimeSlot) == 0x10);
+STATIC_ASSERT(offsetof(ObjTextureRuntimeSlot, frameFixed) == 0x00);
 
 STATIC_ASSERT(sizeof(ObjDef) == 0x9C);
-STATIC_ASSERT(offsetof(ObjDef, avoidRadiusX) == 0x84);
-STATIC_ASSERT(offsetof(ObjDef, avoidRadiusZ) == 0x86);
+STATIC_ASSERT(offsetof(ObjDef, avoidMinDistance) == 0x84);
+STATIC_ASSERT(offsetof(ObjDef, avoidMoveDistance) == 0x86);
 STATIC_ASSERT(offsetof(ObjDef, name) == 0x91);
 STATIC_ASSERT(offsetof(ObjDef, shadowScaleBase) == 0x00);
 STATIC_ASSERT(offsetof(ObjDef, rootMotionScaleBase) == 0x04);
+STATIC_ASSERT(offsetof(ObjDef, modelFileIdsOffset) == 0x08);
 STATIC_ASSERT(offsetof(ObjDef, modelFileIds) == 0x08);
+STATIC_ASSERT(offsetof(ObjDef, textureSlotDefsOffset) == 0x0C);
 STATIC_ASSERT(offsetof(ObjDef, textureSlotDefs) == 0x0C);
-STATIC_ASSERT(offsetof(ObjDef, jointData) == 0x10);
+STATIC_ASSERT(offsetof(ObjDef, jointBindingsOffset) == 0x10);
+STATIC_ASSERT(offsetof(ObjDef, jointBindings) == 0x10);
+STATIC_ASSERT(offsetof(ObjDef, jointBindingBytes) == 0x10);
+STATIC_ASSERT(offsetof(ObjDef, extraSetupDataOffset) == 0x18);
 STATIC_ASSERT(offsetof(ObjDef, extraSetupData) == 0x18);
+STATIC_ASSERT(offsetof(ObjDef, sequenceMapOffset) == 0x1C);
 STATIC_ASSERT(offsetof(ObjDef, sequenceMap) == 0x1C);
+STATIC_ASSERT(offsetof(ObjDef, eventMoveTableOffset) == 0x20);
 STATIC_ASSERT(offsetof(ObjDef, eventMoveTable) == 0x20);
+STATIC_ASSERT(offsetof(ObjDef, hitReactMoveTableOffset) == 0x24);
 STATIC_ASSERT(offsetof(ObjDef, hitReactMoveTable) == 0x24);
+STATIC_ASSERT(offsetof(ObjDef, weaponDaTableOffset) == 0x28);
 STATIC_ASSERT(offsetof(ObjDef, weaponDaTable) == 0x28);
+STATIC_ASSERT(offsetof(ObjDef, attachPointsOffset) == 0x2C);
 STATIC_ASSERT(offsetof(ObjDef, attachPoints) == 0x2C);
 STATIC_ASSERT(offsetof(ObjDef, attachPointCount) == 0x58);
 STATIC_ASSERT(offsetof(ObjDef, modLines) == 0x30);
+STATIC_ASSERT(offsetof(ObjDef, intersectionLines) == 0x34);
+STATIC_ASSERT(offsetof(ObjDef, intersectionSegmentRanges) == 0x38);
+STATIC_ASSERT(offsetof(ObjDef, intersectionPoints) == 0x3C);
 STATIC_ASSERT(offsetof(ObjDef, modLineCount) == 0x5C);
 STATIC_ASSERT(offsetof(ObjDef, modLineIndex) == 0x5D);
 STATIC_ASSERT(sizeof(ObjAttachPoint) == 0x18);
+STATIC_ASSERT(offsetof(ObjDef, hitVolumesOffset) == 0x40);
 STATIC_ASSERT(offsetof(ObjDef, hitVolumes) == 0x40);
 STATIC_ASSERT(offsetof(ObjDef, flags) == 0x44);
 STATIC_ASSERT(offsetof(ObjDef, shadowType) == 0x48);
@@ -608,7 +729,7 @@ STATIC_ASSERT(offsetof(ObjDef, category) == 0x52);
 STATIC_ASSERT(offsetof(ObjDef, modelCount) == 0x55);
 STATIC_ASSERT(offsetof(ObjDef, group8RegistrationCount) == 0x56);
 STATIC_ASSERT(offsetof(ObjDef, textureSlotCount) == 0x59);
-STATIC_ASSERT(offsetof(ObjDef, jointCount) == 0x5A);
+STATIC_ASSERT(offsetof(ObjDef, jointBindingCount) == 0x5A);
 STATIC_ASSERT(offsetof(ObjDef, sequenceCount) == 0x5E);
 STATIC_ASSERT(offsetof(ObjDef, renderFlags) == 0x5F);
 
@@ -618,7 +739,7 @@ STATIC_ASSERT(offsetof(ObjDef, renderFlags) == 0x5F);
  * paths; the roles are the cross-file consensus from how each bit gates
  * behavior. Field is u8, so a bare int constant folds identically for & tests.
  *  - 0x4 PROJECTED_SHADOW: the model's shadow is a dynamically rendered
- *    projected shadow (own 512 render target, textureAlloc512 in
+ *    projected shadow (own 512 render target, newshadows_allocTexture512 in
  *    track_dolphin; freed via mm_free not textureFree in object.c; forces the
  *    front-cull z-write shadow pass in objprint_dolphin; shadow-slot mode 2 in
  *    newshadows). Consensus across object.c/newshadows.c/track_dolphin.c/
@@ -661,7 +782,7 @@ typedef enum ObjDefFlag {
     OBJDEF_FLAG_RELATED_TO_MODELS = 0x00000020,
 
     /* The object lives in OBJECT_OBJGROUP_HITBOX: Obj_RegisterObject adds it to
-   * that group and forces activeHitboxMode to 0x5a, objFreeObjDef removes it,
+   * that group and forces activeHitboxMode to 0x5a, objFreeObjectInternal removes it,
    * objSetSlot refuses mode 0x5a without it, and ObjHitReact_UpdateResetObjects
    * skips it in the per-frame reset pass. Several DLLs use
    * "HITBOX_GROUP set and CAN_HOLD_PLAYER clear" as the test for an object the
@@ -749,16 +870,24 @@ STATIC_ASSERT(offsetof(ObjDef, modelLightMaskIndex) == 0x8D);
 STATIC_ASSERT(offsetof(ObjDef, fallbackHitSphereRadius) == 0x8F);
 STATIC_ASSERT(offsetof(ObjDef, secondaryHitboxShapeFlags) == 0x90);
 
-STATIC_ASSERT(sizeof(ObjAnimMoveData) == 0x08);
+STATIC_ASSERT(sizeof(ObjAnimMoveData) == OBJANIM_FRAME_COMMANDS_OFFSET);
+STATIC_ASSERT(offsetof(ObjAnimMoveData, refCount) == 0x00);
 STATIC_ASSERT(offsetof(ObjAnimMoveData, frameControl) == 0x01);
 STATIC_ASSERT(offsetof(ObjAnimMoveData, rootCurveOffset) == 0x04);
+STATIC_ASSERT(offsetof(ObjAnimMoveData, frameStreamOffset) == 0x02);
 STATIC_ASSERT(offsetof(ObjAnimMoveData, frameCommands) == OBJANIM_FRAME_COMMANDS_OFFSET);
+
+STATIC_ASSERT(sizeof(ObjAnimBank) == 0x64);
+STATIC_ASSERT(offsetof(ObjAnimBank, animDef) == 0x00);
+STATIC_ASSERT(offsetof(ObjAnimBank, currentState) == 0x2C);
+STATIC_ASSERT(offsetof(ObjAnimBank, activeState) == 0x30);
 
 STATIC_ASSERT(sizeof(ObjAnimComponent) == 0xB0);
 STATIC_ASSERT(offsetof(ObjAnimComponent, textureSlots) == 0x70);
 STATIC_ASSERT(offsetof(ObjAnimComponent, hitVolumeTransforms) == 0x74);
 STATIC_ASSERT(offsetof(ObjAnimComponent, hitVolumeBounds) == 0x78);
 STATIC_ASSERT(offsetof(ObjAnimComponent, targetObj) == 0xA4);
+STATIC_ASSERT(offsetof(ObjAnimComponent, renderViewZ) == 0xA4);
 STATIC_ASSERT(offsetof(ObjAnimComponent, mapEventSlot) == 0xAC);
 STATIC_ASSERT(offsetof(ObjAnimComponent, rotX) == 0x00);
 STATIC_ASSERT(offsetof(ObjAnimComponent, rotY) == 0x02);
@@ -802,7 +931,7 @@ STATIC_ASSERT(offsetof(ObjAnimComponent, activeMove) == 0xA2);
 STATIC_ASSERT(offsetof(ObjAnimComponent, hitboxScale) == 0xA8);
 STATIC_ASSERT(offsetof(ObjAnimComponent, bankIndex) == 0xAD);
 STATIC_ASSERT(offsetof(ObjAnimComponent, activeHitboxMode) == 0xAE);
-STATIC_ASSERT(offsetof(ObjAnimComponent, resetHitboxFlags) == 0xAF);
+STATIC_ASSERT(offsetof(ObjAnimComponent, resetHitboxMode) == 0xAF);
 STATIC_ASSERT(offsetof(ObjAnimComponent, resetHitboxFlags) == 0xAF);
 
 STATIC_ASSERT(sizeof(ObjAnimEventTable) == 0x08);
@@ -815,13 +944,15 @@ STATIC_ASSERT(offsetof(ObjWeaponDaTable, entries) == 0x04);
 
 STATIC_ASSERT(sizeof(ObjAnimEventList) == 0x1C);
 STATIC_ASSERT(offsetof(ObjAnimEventList, rootDeltaX) == 0x00);
-STATIC_ASSERT(offsetof(ObjAnimEventList, rootYaw) == 0x0C);
+STATIC_ASSERT(offsetof(ObjAnimEventList, rootRotation) == 0x0C);
+STATIC_ASSERT(sizeof(((ObjAnimEventList*)0)->rootRotation) == 0x06);
+STATIC_ASSERT(offsetof(ObjAnimEventList, rootRotation[OBJANIM_ROOT_ROTATION_YAW]) == 0x0E);
 STATIC_ASSERT(offsetof(ObjAnimEventList, rootCurveValid) == 0x12);
 STATIC_ASSERT(offsetof(ObjAnimEventList, triggeredIds) == 0x13);
 STATIC_ASSERT(offsetof(ObjAnimEventList, triggerCount) == 0x1B);
 
-static inline ObjModel* ObjAnim_GetActiveModel(ObjAnimComponent* objAnim) {
-    return objAnim->modelBanks[objAnim->bankIndex];
+static inline ObjAnimBank* ObjAnim_GetActiveBank(ObjAnimComponent* objAnim) {
+    return objAnim->banks[objAnim->bankIndex];
 }
 
 static inline ObjHitsPriorityState* ObjAnim_GetPriorityHitState(ObjAnimComponent* objAnim) {
@@ -839,10 +970,10 @@ static inline f64 ObjAnim_S32AsDouble(s32 value) {
 
 static inline s32 ObjAnim_ResolveMoveIndex(ObjAnimDef* animDef, u32 moveId) {
     s32 moveIndex =
-        animDef->animGroupBaseIndices[(s32)moveId >> OBJANIM_MOVE_GROUP_SHIFT] + (moveId & OBJANIM_MOVE_INDEX_MASK);
+        animDef->moveGroupBaseIndices[(s32)moveId >> OBJANIM_MOVE_GROUP_SHIFT] + (moveId & OBJANIM_MOVE_INDEX_MASK);
 
-    if (moveIndex >= animDef->animationCount) {
-        moveIndex = animDef->animationCount - 1;
+    if (moveIndex >= animDef->moveCount) {
+        moveIndex = animDef->moveCount - 1;
     }
     if (moveIndex < 0) {
         moveIndex = 0;
@@ -851,26 +982,26 @@ static inline s32 ObjAnim_ResolveMoveIndex(ObjAnimDef* animDef, u32 moveId) {
 }
 
 static inline ObjAnimDef* ObjAnim_GetAnimDef(ObjAnimComponent* objAnim) {
-    return ObjAnim_GetActiveModel(objAnim)->file;
+    return ObjAnim_GetActiveBank(objAnim)->animDef;
 }
 
 static inline ObjAnimState* ObjAnim_GetActiveState(ObjAnimComponent* objAnim) {
-    return ObjAnim_GetActiveModel(objAnim)->animStateB;
+    return ObjAnim_GetActiveBank(objAnim)->activeState;
 }
 
 static inline ObjAnimState* ObjAnim_GetCurrentState(ObjAnimComponent* objAnim) {
-    return ObjAnim_GetActiveModel(objAnim)->animStateA;
+    return ObjAnim_GetActiveBank(objAnim)->currentState;
 }
 
 static inline s32 ObjAnim_GetHitReactEntryIndex(ObjAnimDef* animDef, s32 sphereIndex) {
-    return ((ObjAnimHitReactRow*)animDef->hitVolumes)[sphereIndex].entryIndex;
+    return ((ModelHitSphereDef*)animDef->hitReactTable)[sphereIndex].sphereIndex;
 }
 
 static inline ObjAnimMoveData* ObjAnim_GetMoveData(ObjAnimDef* animDef, ObjAnimState* state, u16 slot) {
-    if ((animDef->flags & OBJANIM_DEF_FLAG_CACHED_MOVES) != 0) {
-        return (ObjAnimMoveData*)(state->moveCache[slot] + OBJANIM_CACHED_MOVE_DATA_OFFSET);
+    if ((animDef->flags & MODEL_FLAG_CACHED_ANIMATIONS) != 0) {
+        return &state->moveCache[slot]->moveData;
     }
-    return (ObjAnimMoveData*)animDef->moveData[slot];
+    return animDef->moveData[slot];
 }
 
 static inline ObjAnimMoveData* ObjAnim_GetCurrentMoveData(ObjAnimDef* animDef, ObjAnimState* state) {
@@ -878,10 +1009,10 @@ static inline ObjAnimMoveData* ObjAnim_GetCurrentMoveData(ObjAnimDef* animDef, O
 }
 
 static inline ObjAnimMoveData* ObjAnim_GetBlendMoveData(ObjAnimDef* animDef, ObjAnimState* state, u16 slot) {
-    if ((animDef->flags & OBJANIM_DEF_FLAG_CACHED_MOVES) != 0) {
-        return (ObjAnimMoveData*)(state->blendMoveCache[slot] + OBJANIM_CACHED_MOVE_DATA_OFFSET);
+    if ((animDef->flags & MODEL_FLAG_CACHED_ANIMATIONS) != 0) {
+        return &state->blendMoveCache[slot]->moveData;
     }
-    return (ObjAnimMoveData*)animDef->moveData[slot];
+    return animDef->moveData[slot];
 }
 
 static inline ObjAnimMoveData* ObjAnim_GetCurrentBlendMoveData(ObjAnimDef* animDef, ObjAnimState* state) {
@@ -950,7 +1081,7 @@ static inline ObjAnimRootCurve* ObjAnim_GetMoveDataRootCurve(ObjAnimMoveData* mo
 }
 
 static inline s16* ObjAnim_GetRootCurveAxisData(ObjAnimRootCurve* curve) {
-    return &curve->axes[0].firstSample;
+    return curve->axisData;
 }
 
 static inline f32 ObjAnim_GetRootCurveScale(ObjAnimRootCurve* curve) {

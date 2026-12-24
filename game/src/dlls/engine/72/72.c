@@ -3,7 +3,7 @@
  */
 #include "main/dll/dll_0048_cameramodestatic.h"
 
-#include "dolphin/math.h"
+#include "MSL_C/PPCEABI/bare/H/math_api.h"
 #include "main/camera_interface.h"
 #include "main/dll/CAM/dll_0001_camcontrol.h"
 #include "main/dll/dll_025A_staticcamera.h"
@@ -16,7 +16,6 @@
 CameraModeStaticState* gCameraModeStaticState;
 
 GameObject* camStaticFindNearestAnchor(f32 x, f32 y, f32 z, int anchorId, int classId) {
-    GameObject** cursor;
     int i;
     GameObject* nearest;
     f32 nearestDistance;
@@ -32,8 +31,8 @@ GameObject* camStaticFindNearestAnchor(f32 x, f32 y, f32 z, int anchorId, int cl
     nearestDistance = 100000.0f;
     nearest = NULL;
     objects = (GameObject**)objGetAllOfType(STATIC_CAMERA_OBJECT_GROUP, &count);
-    for (i = 0, cursor = objects; i < count; i++) {
-        candidate = *cursor;
+    for (i = 0; i < count; i++) {
+        candidate = objects[i];
         if (candidate->anim.classId == classId &&
             ((StaticCameraPlacement*)candidate->anim.placementData)->anchorId == anchorId) {
             dx = x - candidate->anim.worldPosX;
@@ -46,7 +45,6 @@ GameObject* camStaticFindNearestAnchor(f32 x, f32 y, f32 z, int anchorId, int cl
                 nearest = candidate;
             }
         }
-        cursor++;
     }
     return nearest;
 }
@@ -75,7 +73,7 @@ void CameraModeStatic_update(CameraObject* camera) {
     if (gCameraModeStaticState->missingAnchor != 0) {
         (*gCameraInterface)->setMode(CAMCONTROL_ACTION_DEFAULT, 0, 1, 0, NULL, 0, 0xff);
     } else {
-        target = (GameObject*)camera->anim.targetObj;
+        target = (GameObject*)camera->focusObject;
         placement = (StaticCameraPlacement*)gCameraModeStaticState->anchor->anim.placementData;
         placementYaw = ObjAnim_ReadPlacementS16(
             &gCameraModeStaticState->anchor->anim, &placement->rotX);
@@ -95,7 +93,7 @@ void CameraModeStatic_update(CameraObject* camera) {
         camera->anim.worldPosX = gCameraModeStaticState->anchor->anim.worldPosX;
         camera->anim.worldPosY = gCameraModeStaticState->anchor->anim.worldPosY;
         camera->anim.worldPosZ = gCameraModeStaticState->anchor->anim.worldPosZ;
-        camera->fov = (f32)(u32)placement->fov;
+        camera->fovY = (f32)(u32)placement->fov;
         dx = camera->anim.worldPosX - target->anim.worldPosX;
         dy = camera->anim.worldPosY - target->anim.worldPosY;
         dz = camera->anim.worldPosZ - target->anim.worldPosZ;
@@ -107,20 +105,20 @@ void CameraModeStatic_update(CameraObject* camera) {
             pitch = getAngle(dy, sqrtf(dx * dx + dz * dz)) & 0xffff;
             angle = (pitch - (int)placementPitch) - (u32)(u16)camera->anim.rotY;
             if (angle > 0x8000) {
-                angle = angle + -0xffff;
+                angle += -0xffff;
             }
             if (angle < -0x8000) {
-                angle = angle + 0xffff;
+                angle += 0xffff;
             }
             camera->anim.rotY += (int)(angle * framesThisStep) >> 3;
         }
         if ((placement->modeFlags & CAMERA_MODE_STATIC_TRACK_ROLL) != 0) {
             rollDelta = camera->anim.rotZ - (u32)(u16)target->anim.rotZ;
             if (rollDelta > 0x8000) {
-                rollDelta = rollDelta + -0xffff;
+                rollDelta += -0xffff;
             }
             if (rollDelta < -0x8000) {
-                rollDelta = rollDelta + 0xffff;
+                rollDelta += 0xffff;
             }
             camera->anim.rotZ += (int)(rollDelta * framesThisStep) >> 3;
         }
@@ -145,7 +143,7 @@ void CameraModeStatic_init(CameraObject* camera, int unused, const int* anchorId
     s16 placementPitch;
     s16 placementRoll;
 
-    target = (GameObject*)camera->anim.targetObj;
+    target = (GameObject*)camera->focusObject;
     if (gCameraModeStaticState == NULL) {
         gCameraModeStaticState = (CameraModeStaticState*)mmAlloc(sizeof(CameraModeStaticState), 0xF, 0);
     }
@@ -192,7 +190,7 @@ void CameraModeStatic_init(CameraObject* camera, int unused, const int* anchorId
         camera->anim.rotX = yaw;
         camera->anim.rotY = pitch;
         camera->anim.rotZ = roll;
-        camera->fov = fov;
+        camera->fovY = fov;
     }
     Obj_TransformWorldPointToLocal(camera->anim.worldPosX, camera->anim.worldPosY, camera->anim.worldPosZ,
                                    &camera->anim.localPosX, &camera->anim.localPosY, &camera->anim.localPosZ,

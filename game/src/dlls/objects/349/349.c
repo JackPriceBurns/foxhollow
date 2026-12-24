@@ -128,7 +128,7 @@ void slidingDoor_update(GameObject* obj) {
         if (preemptTriggerId != SLIDING_DOOR_PREEMPT_TRIGGER_NONE) {
             u32 mode = state->mode;
             if (mode != SLIDING_DOOR_MODE_CLOSED) {
-                (*gObjectTriggerInterface)->preempt((uintptr_t)obj, preemptTriggerId);
+                (*gObjectTriggerInterface)->preempt(obj, preemptTriggerId);
             }
         }
     }
@@ -150,7 +150,7 @@ void slidingDoor_init(GameObject* obj, SlidingDoorPlacement* placement) {
     obj->animEventCallback = slidingDoor_sequenceCallback;
     scale = (f32)(u32)placement->scaleByte / SLIDING_DOOR_SCALE_DIVISOR;
     obj->anim.rootMotionScale = scale;
-    obj->anim.rootMotionScale = obj->anim.rootMotionScale * obj->anim.modelInstance->rootMotionScaleBase;
+    obj->anim.rootMotionScale *= obj->anim.modelInstance->rootMotionScaleBase;
     state = obj->extra;
     state->mode = doorState;
 }

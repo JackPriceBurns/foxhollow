@@ -30,7 +30,7 @@ STATIC_ASSERT(sizeof(PlayerStatus) == 12);
  * engine-wide BaddieState actor-control record (baddie_state.h); the
  * 0x35C+ tail is the player-private extension. Field widths mirror the
  * deref widths observed in player.c; unobserved ranges are padded.
- * 0x8E0 covers every observed access - the true allocation may be larger.
+ * loadCharacter reserves 0x8E0 bytes for this state for Sabre and Krystal.
  */
 /* PlayerState.flags360 bit names. */
 #define PLAYER_FLAG_AIM_READY                                                                                          \
@@ -40,15 +40,15 @@ STATIC_ASSERT(sizeof(PlayerStatus) == 12);
 #define PLAYER_FLAG_WATER_SPLASH_PENDING                                                                               \
     0x20000LL /* queued water-entry FX: set on water-entry, gates spawnSplashBurst/spawnRipple then self-clears */
 #define PLAYER_FLAG_WORLDPOS_OVERRIDE                                                                                  \
-    0x8000000LL /* anim.modelState overrideWorldPos active: gates the localPos<->overrideWorldPos swap during render */
+    0x8000000 /* anim.modelState overrideWorldPos active: gates the localPos<->overrideWorldPos swap during render */
 #define PLAYER_FLAG_LOCKED                                                                                             \
     0x200000LL /* player controls locked (set/cleared by playerLock; gates pad-input processing) */
 #define PLAYER_FLAG_HITDETECT                                                                                          \
-    0x2LL /* attack hit-detection active: set after ObjHitDetect setup, gates the objHitDetectFn sweep; cleared on state entry */
+    0x2 /* attack hit-detection active: set after ObjHitDetect setup, gates the objHitDetectFn sweep; cleared on state entry */
 #define PLAYER_FLAG_NO_POS_VELOCITY                                                                                    \
-    0x2000LL /* suppress position-derived velocity: when set, velocityY is NOT recomputed from (worldPos-previousWorldPos)/dt; set on scripted-move state entry */
+    0x2000 /* suppress position-derived velocity: when set, velocityY is NOT recomputed from (worldPos-previousWorldPos)/dt; set on scripted-move state entry */
 #define PLAYER_FLAG_LEDGE_DETECTED                                                                                     \
-    0x100LL /* nearby wall/ledge found: cleared at sweep start, set when the proximity sweep detects a blocking surface (records surfaceNormal); read via playerGetStateValue case 11 */
+    0x100 /* nearby wall/ledge found: cleared at sweep start, set when the proximity sweep detects a blocking surface (records surfaceNormal); read via playerGetStateValue case 11 */
 #define PLAYER_FLAG_TELEPORTED                                                                                         \
     0x800000LL /* position/yaw hard-set: set after any teleport/pos/yaw override, gates the snap-facing-to-heading branch then consumed */
 #define PLAYER_FLAG_HEADING_LOCK                                                                                       \
@@ -91,17 +91,25 @@ typedef struct PlayerState {
     u8 maxMoneyAddAmount;
     u8 pad3E9[0x3EC - 0x3E9];
     f32 randomTimer3EC;
-    ByteFlags flags3F0;
-    ByteFlags flags3F1;
+    union {
+        u8 flagByte3F0;     /* whole-byte view: loaded once where several bits are tested together */
+        ByteFlags flags3F0; /* bit4/5 move-mode gates, bit6/7 etc. */
+    };
+    union {
+        u8 flagByte3F1;     /* whole-byte view: loaded once where several bits are tested together */
+        ByteFlags flags3F1; /* bit0/bit4/bit5 gate locomotion/yaw-arc paths */
+    };
     ByteFlags flags3F2;
     ByteFlags flags3F3;
     ByteFlags flags3F4;
     u8 pad3F5[0x3F6 - 0x3F5];
     ByteFlags flags3F6;
     u8 fallSeverity; /* fall/landing severity tier (0-3) set from the fall height-difference (hdiff vs lbl_803E8104/8108/810C thresholds); selects the landing move/sfx (move 0xa/0x90) and at >=2 fires camera shake + a ground-impact ObjHits; reset to 0 on state change */
-    s16* moveAnimIds;
-    s16* prevMoveAnimIds;
-    f32* moveParamValues;
+    s16* moveAnimIds; /* anim/move-id table fed to ObjAnim_SetCurrentMove */
+    s16*
+        prevMoveAnimIds; /* moveAnimIds as of the previous playerSetMovingAnims call; compared against moveAnimIds to detect a locomotion-table switch */
+    f32*
+        moveParamValues; /* 0x60 locomotion-parameter block (gPlayerDefaultMoveParams): speed thresholds/limits at [1]/[3]/[4]/[5]/[6]/[7] */
     f32 maxSpeed;
     f32 currentSpeed; /* player current movement speed; clamped to [0, maxSpeed], scaled by friction */
     u8 fallFrames; /* frames spent in the falling/airborne path (gravity applied to velocityY each tick); ++ per frame clamped to 10, reset to 0 on landing/state-entry; >5 (with flag 0x3f1:b01) fires the landing rumble + footstep sfx */
@@ -200,7 +208,7 @@ typedef struct PlayerState {
     s8 footstepSurface; /* footstep surface/material selector; switched to pick the footstep sfx variant (case 4 -> foot_33a, default -> foot_var) on anim foot events */
     ByteFlags flags547;
     u8 pad548[0x549 - 0x548];
-    s8 climbMoveVariant; /* 0x549: climb-move variant flag (set in another TU); when nonzero selects the alternate climb move table (lbl_803DC69C vs 698), the faster baddie.moveSpeed (lbl_803E7EF8 vs 8008) and the 0x40 blend flag */
+    s8 climbMoveVariant; /* 0x549: climb-move variant flag (set in another TU); when nonzero selects gPlayerClimbOntoWallAltMoves, the faster baddie.moveSpeed (lbl_803E7EF8 vs 8008) and the 0x40 blend flag */
     s8 wallSurfaceType;
     u8 pad54B;
     f32 spanTopY; /* upper Y bound of the collision span (interpolated from SweepHit.g* at hit.gt); localPosY is clamped/checked against [spanBottomY, spanTopY] */
@@ -244,7 +252,7 @@ typedef struct PlayerState {
     f32 moveEnd2X; /* secondary local-space target position, also lerped from moveStart */
     f32 moveEnd2Y;
     f32 moveEnd2Z;
-    s16 secondaryBlendAmount; /* clamped (s16) blend amount derived from the leapSpeed normalization; passed to Object_ObjAnimSetSecondaryBlendMove for the paired jump/climb move */
+    s16 secondaryBlendAmount; /* clamped (s16) blend amount derived from the leapSpeed normalization; passed to ObjAnim_SetCurrentBlendMove for the paired jump/climb move */
     u8 unk606;
     u8 unk607;
     u8 unk608;
@@ -280,7 +288,7 @@ typedef struct PlayerState {
         contactObject; /* collision hit object the player is anchored to; local-space contact point stored at 0x664/0x668/0x66C, 0 when in free space */
     u8 pad680[0x681 - 0x680];
     s8 stickEdgeLatch; /* 0x681: latched flag set to 1 when the stick/collision edge-probe vtable returns result 5 (the case with no latchedStickDir code), reset to 0 when a valid collision surface is captured (with hitObj) and on state resets; read to allow the stick-driven move to proceed even when the 0x100 button is not held */
-    u8 surfaceDir; /* dominant surface-normal axis+sign (0=+X,1=-X,2=+Z,3=-Z); picks the wall slide/climb anim variant */
+    u8 pushDirection; /* PlayerPushDirection returned by playerIsPushingObject */
     u8 pad683[0x684 - 0x683];
     GameObject*
         interactObject; /* object the player is interacting with; ObjMsg_SendToObject recipient, cleared after */
@@ -306,7 +314,7 @@ typedef struct PlayerState {
     u16 buttonsJustPressed;
     u16 buttonsJustPressedIfNotBusy;
     u8 pad6E6[0x6E8 - 0x6E6];
-    s16* moveSequence;    /* the active s16 move/anim descriptor (entries at +2/+8/+a) */
+    s16* moveSequence;    /* the active s16 move/anim descriptor (entries at [1]/[4]/[5]) */
     u8 moveSequenceFlags; /* behavior bits 0x1/0x4/0x8 selecting blend/progress handling */
     u8 pad6ED[0x6F0 - 0x6ED];
     f32 orientationAxes[9]; /* 0x6F0: the actor's world orientation axes, refreshed

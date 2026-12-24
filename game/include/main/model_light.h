@@ -7,27 +7,37 @@
 #include "main/modellight.h"
 
 typedef struct GameObject GameObject;
+typedef struct Texture Texture;
 
 typedef struct ModelLightStruct {
-    void* owner;
-    f32 localX;
-    f32 localY;
-    f32 localZ;
-    f32 worldX;
-    f32 worldY;
-    f32 worldZ;
-    f32 viewX;
-    f32 viewY;
-    f32 viewZ;
-    f32 localDirX;
-    f32 localDirY;
-    f32 localDirZ;
-    f32 worldDirX;
-    f32 worldDirY;
-    f32 worldDirZ;
-    f32 viewDirX;
-    f32 viewDirY;
-    f32 viewDirZ;
+    GameObject* owner;
+    union {
+        struct {
+            f32 localX;
+            f32 localY;
+            f32 localZ;
+        };
+        Vec3f localPos;
+    };
+    union {
+        struct {
+            f32 worldX;
+            f32 worldY;
+            f32 worldZ;
+        };
+        Vec3f worldPos;
+    };
+    union {
+        struct {
+            f32 viewX;
+            f32 viewY;
+            f32 viewZ;
+        };
+        Vec3f viewPos;
+    };
+    Vec3f localDirection;
+    Vec3f worldDirection;
+    Vec3f viewDirection;
     u8 enabled;
     u8 field4D;
     u8 pad4e[0x50 - 0x4e];
@@ -39,17 +49,17 @@ typedef struct ModelLightStruct {
     u8 objectLightMask;
     u8 pad65[3];
     GXLightObj diffuseLightObj;
-    u8 diffuseColor[4];
-    u8 diffuseFadeStartColor[4];
-    u8 diffuseFadeTargetColor[4];
+    GXColor diffuseColor;
+    GXColor diffuseFadeStartColor;
+    GXColor diffuseFadeTargetColor;
     f32 spotCutoff;
     int spotFunction;
     u8 fieldBC;
     u8 padBD[3];
     GXLightObj specularLightObj;
-    u8 specularColor[4];
-    u8 specularFadeStartColor[4];
-    u8 specularFadeTargetColor[4];
+    GXColor specularColor;
+    GXColor specularFadeStartColor;
+    GXColor specularFadeTargetColor;
     f32 specularAttenuationScale;
     f32 specularBrightness;
     u8 field114;
@@ -72,7 +82,7 @@ typedef struct ModelLightStruct {
     f32 projectionNearZ;
     f32 projectionFarZ;
     int projectionType;
-    void* projectionTexture;
+    Texture* projectionTexture;
     f32 inverseWorldProjectionMtx[16];
     f32 lightProjectionTexMtx[16];
     f32 lightProjectionClipMtx[16];
@@ -84,8 +94,8 @@ typedef struct ModelLightStruct {
     f32 colorFadeStep;
     f32 colorFadeProgress;
     f32 colorFadeTimer;
-    void* glowTexture;
-    u8 glowColor[4];
+    Texture* glowTexture;
+    GXColor glowColor;
     f32 glowScale;
     f32 glowProjectionRadius;
     u8 glowType;
@@ -96,6 +106,15 @@ typedef struct ModelLightStruct {
     u8 pad2fd[0x300 - 0x2fd];
 } ModelLightStruct;
 
+STATIC_ASSERT(offsetof(ModelLightStruct, owner) == 0x00);
+STATIC_ASSERT(offsetof(ModelLightStruct, diffuseColor) == 0xA8);
+STATIC_ASSERT(offsetof(ModelLightStruct, specularColor) == 0x100);
+STATIC_ASSERT(offsetof(ModelLightStruct, projectionTexture) == 0x16C);
+STATIC_ASSERT(offsetof(ModelLightStruct, glowTexture) == 0x2E8);
+STATIC_ASSERT(offsetof(ModelLightStruct, glowColor) == 0x2EC);
+STATIC_ASSERT(offsetof(ModelLightStruct, localDirection) == 0x28);
+STATIC_ASSERT(offsetof(ModelLightStruct, worldDirection) == 0x34);
+STATIC_ASSERT(offsetof(ModelLightStruct, viewDirection) == 0x40);
 STATIC_ASSERT(offsetof(ModelLightStruct, diffuseLightObj) == 0x68);
 STATIC_ASSERT(offsetof(ModelLightStruct, specularLightObj) == 0xc0);
 STATIC_ASSERT(sizeof(ModelLightStruct) == 0x300);
@@ -108,8 +127,8 @@ enum ModelLightKind {
     MODEL_LIGHT_KIND_PROJECTED = 8
 };
 
-ModelLightStruct* objCreateLight(void* owner, u8 addToList);
-ModelLightStruct* modelLightStruct_createPointLight(void* owner, u8 red, u8 green, u8 blue, u8 setFlag);
+ModelLightStruct* objCreateLight(GameObject* owner, u8 addToList);
+ModelLightStruct* modelLightStruct_createPointLight(GameObject* owner, u8 red, u8 green, u8 blue, u8 setFlag);
 void lightSetColor(int index, u8 red, u8 green, u8 blue);
 void modelLightStruct_freeSlot(ModelLightStruct** lightSlot);
 void modelLightStruct_setTransformMode(ModelLightStruct* light, int mode);
@@ -123,8 +142,8 @@ void modelLightStruct_setEnabled(ModelLightStruct* light, u8 enabled, f32 durati
 void modelLightStruct_setLightKind(ModelLightStruct* light, int lightKind);
 void modelLightStruct_setObjectLightMaskIndex(ModelLightStruct* light, int objectLightMaskIndex);
 void modelLightStruct_setDistanceAttenuation(ModelLightStruct* light, f32 near, f32 far);
-void modelLightStruct_setDiffuseTargetColor(ModelLightStruct* light, int red, int green, int blue, int alpha);
-void modelLightStruct_setDiffuseColor(ModelLightStruct* light, int red, int green, int blue, int alpha);
+void modelLightStruct_setDiffuseTargetColor(ModelLightStruct* light, u8 red, u8 green, u8 blue, u8 alpha);
+void modelLightStruct_setDiffuseColor(ModelLightStruct* light, u8 red, u8 green, u8 blue, u8 alpha);
 void modelLightStruct_setSpecularColor(ModelLightStruct* light, u8 red, u8 green, u8 blue, u8 alpha);
 void modelLightStruct_setSpotAttenuation(ModelLightStruct* light, f32 cutoff, int spotFunction);
 void modelLightStruct_setPosition(ModelLightStruct* light, f32 x, f32 y, f32 z);
@@ -141,8 +160,8 @@ int modelLightStruct_getProjectedLightChannelPreference(ModelLightStruct* light)
 void modelLightStruct_setProjectedLightChannelPreference(ModelLightStruct* light, int preference);
 void modelLightStruct_setSelectionPriority(ModelLightStruct* light, u8 priority);
 f32* modelLightStruct_getProjectionTexMtx(ModelLightStruct* light);
-void* modelLightStruct_getProjectionTexture(ModelLightStruct* light);
-void modelLightStruct_setProjectionTexture(ModelLightStruct* light, void* texture);
+Texture* modelLightStruct_getProjectionTexture(ModelLightStruct* light);
+void modelLightStruct_setProjectionTexture(ModelLightStruct* light, Texture* texture);
 void modelLightStruct_getProjectionTevModes(ModelLightStruct* light, int* colorMode, int* alphaMode);
 void modelLightStruct_setProjectionTevModes(ModelLightStruct* light, int colorMode, int alphaMode);
 void modelLightStruct_setProjectionNearZ(ModelLightStruct* light, f32 nearZ);

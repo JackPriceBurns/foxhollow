@@ -1,10 +1,10 @@
 #ifndef MAIN_DLL_DLL_0299_H
 #define MAIN_DLL_DLL_0299_H
 
-#include "main/dll/dll_00A6_modgfx.h"
 #include "game/objects/object.h"
 #include "dlls/object_descriptor.h"
 #include "game/objects/object_setup.h"
+#include "main/dll/dll_00A6_modgfx.h"
 
 typedef struct Dll299State {
     s16 id;

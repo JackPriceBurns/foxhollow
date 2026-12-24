@@ -12,7 +12,7 @@
 #include "dolphin/pad.h"
 #include "main/audio/sfx_trigger_ids.h"
 #include "main/debug.h"
-#include "main/dll/path_control_interface.h"
+#include "main/dll/obj_collision.h"
 #include "main/dll/player_state.h"
 #include "main/frame_timing.h"
 #include "main/gamebit_ids.h"
@@ -81,12 +81,12 @@ static inline void sidekickBall_throw(GameObject* obj, f32 velocityX, f32 veloci
     obj->anim.velocityZ = velocityZ;
     ObjHits_EnableObject(obj);
     ObjHits_SyncObjectPositionIfDirty(obj);
-    state->path.subtype = 1;
+    state->pathControl.subtype = 1;
     state->previousPosX = obj->anim.localPosX;
     state->previousPosY = obj->anim.localPosY;
     state->previousPosZ = obj->anim.localPosZ;
     if (fhConfigRevision() == 1) {
-        (*gPathControlInterface)->attachObject(obj, &state->path);
+        (*gObjCollisionInterface)->reset(obj, &state->pathControl);
     }
 }
 
@@ -198,7 +198,7 @@ void sidekickBall_setIdle(GameObject* obj, GameObject* source) {
     state->fadeTimer = 0.0f;
     state->ballMode = SIDEKICK_BALL_IDLE;
     ObjHits_DisableObject(obj);
-    state->path.subtype = 0;
+    state->pathControl.subtype = 0;
 }
 
 void sidekickBall_launch(GameObject* obj, GameObject* source, f32 velocityX, f32 velocityY, f32 velocityZ) {
@@ -210,12 +210,12 @@ void sidekickBall_launch(GameObject* obj, GameObject* source, f32 velocityX, f32
     obj->anim.velocityZ = velocityZ;
     ObjHits_EnableObject(obj);
     ObjHits_SyncObjectPositionIfDirty(obj);
-    state->path.subtype = 1;
+    state->pathControl.subtype = 1;
     state->previousPosX = obj->anim.localPosX;
     state->previousPosY = obj->anim.localPosY;
     state->previousPosZ = obj->anim.localPosZ;
     if (fhConfigRevision() == 1) {
-        (*gPathControlInterface)->attachObject(obj, &state->path);
+        (*gObjCollisionInterface)->reset(obj, &state->pathControl);
     }
 }
 
@@ -242,7 +242,7 @@ void SidekickBall_update(GameObject* obj) {
     int triggered;
 
     state = (SidekickBallState*)obj->extra;
-    obj->anim.resetHitboxFlags = obj->anim.resetHitboxFlags | INTERACT_FLAG_DISABLED;
+    obj->anim.resetHitboxFlags |= INTERACT_FLAG_DISABLED;
     state->onPathPoint = 0;
 
     player = Obj_GetPlayerObject();
@@ -257,7 +257,7 @@ void SidekickBall_update(GameObject* obj) {
 
     if (state->ballMode == SIDEKICK_BALL_THROWN || state->ballMode == SIDEKICK_BALL_HELD ||
         state->ballMode == SIDEKICK_BALL_MOVING) {
-        state->fadeTimer = state->fadeTimer + timeDelta;
+        state->fadeTimer += timeDelta;
         if (state->fadeTimer >= SIDEKICKBALL_ACTIVE_TIMEOUT) {
             state->fadeTimer = 0.0f;
             state->ballMode = SIDEKICK_BALL_FADING;
@@ -272,7 +272,7 @@ void SidekickBall_update(GameObject* obj) {
         trickyBallMove(obj);
         /* Fall through to process player interaction triggers. */
     case SIDEKICK_BALL_HELD:
-        obj->anim.resetHitboxFlags = obj->anim.resetHitboxFlags & ~INTERACT_FLAG_DISABLED;
+        obj->anim.resetHitboxFlags &= ~INTERACT_FLAG_DISABLED;
         triggered = 0;
         if ((buttonGetDisabled(0) & PAD_BUTTON_A) == 0u && obj->userData2 == 0 && ObjTrigger_IsSet(obj) != 0) {
             ObjHits_DisableObject(obj);
@@ -286,7 +286,7 @@ void SidekickBall_update(GameObject* obj) {
         }
         break;
     case SIDEKICK_BALL_FADING:
-        state->fadeTimer = state->fadeTimer + timeDelta;
+        state->fadeTimer += timeDelta;
         if (state->fadeTimer >= SIDEKICKBALL_FADE_DURATION) {
             Obj_FreeObject(obj);
             return;
@@ -303,19 +303,19 @@ void SidekickBall_update(GameObject* obj) {
         break;
     }
 
-    if (fhConfigRevision() == 0 || state->path.subtype == 1) {
-        (*gPathControlInterface)->update(obj, &state->path, timeDelta);
-        (*gPathControlInterface)->apply(obj, &state->path);
-        (*gPathControlInterface)->advance(obj, &state->path, timeDelta);
+    if (fhConfigRevision() == 0 || state->pathControl.subtype == 1) {
+        (*gObjCollisionInterface)->updateQueryBounds(obj, &state->pathControl, timeDelta);
+        (*gObjCollisionInterface)->gatherTrackTriangles(obj, &state->pathControl);
+        (*gObjCollisionInterface)->resolve(obj, &state->pathControl, timeDelta);
     } else {
-        (*gPathControlInterface)->attachObject(obj, &state->path);
+        (*gObjCollisionInterface)->reset(obj, &state->pathControl);
     }
 }
 
 static inline int sidekickBall_updateFloorDepth(GameObject* obj, SidekickBallState* state) {
-    if (state->path.resultWaterDepth > 0.0f) {
-        state->floorY = state->path.resultWaterY;
-        state->floorDepth = state->path.resultWaterDepth;
+    if (state->pathControl.resultWaterDepth > 0.0f) {
+        state->floorY = state->pathControl.resultWaterY;
+        state->floorDepth = state->pathControl.resultWaterDepth;
         return 1;
     }
     if (sidekickBall_floatsNotEqual(state->floorY, 0.0f)) {
@@ -330,6 +330,7 @@ static inline int sidekickBall_updateFloorDepth(GameObject* obj, SidekickBallSta
 }
 
 u8 trickyBallMove(GameObject* obj) {
+    SidekickBallState* state;
     int hasCollisionNormal;
     Vec collisionNormal;
     f32 deltaX;
@@ -342,7 +343,6 @@ u8 trickyBallMove(GameObject* obj) {
     f32 reflectedZ;
     f32 dot;
     f32 restitution;
-    SidekickBallState* state;
     int hasMovementDelta;
     int hasFloorDepth;
 
@@ -387,19 +387,19 @@ u8 trickyBallMove(GameObject* obj) {
     }
 
     objMove(obj, obj->anim.velocityX * timeDelta, obj->anim.velocityY * timeDelta, obj->anim.velocityZ * timeDelta);
-    if (fhConfigRevision() == 0 || state->path.subtype == 1) {
-        (*gPathControlInterface)->update(obj, &state->path, timeDelta);
-        (*gPathControlInterface)->apply(obj, &state->path);
-        (*gPathControlInterface)->advance(obj, &state->path, timeDelta);
+    if (fhConfigRevision() == 0 || state->pathControl.subtype == 1) {
+        (*gObjCollisionInterface)->updateQueryBounds(obj, &state->pathControl, timeDelta);
+        (*gObjCollisionInterface)->gatherTrackTriangles(obj, &state->pathControl);
+        (*gObjCollisionInterface)->resolve(obj, &state->pathControl, timeDelta);
     } else {
-        (*gPathControlInterface)->attachObject(obj, &state->path);
+        (*gObjCollisionInterface)->reset(obj, &state->pathControl);
     }
 
-    if (state->path.surfaceCounter != 0) {
+    if (state->pathControl.surfaceCounter != 0) {
         hasCollisionNormal = 1;
-        collisionNormal.x = state->path.segmentHits.planes[0][0];
-        collisionNormal.y = state->path.segmentHits.planes[0][1];
-        collisionNormal.z = state->path.segmentHits.planes[0][2];
+        collisionNormal.x = state->pathControl.segmentHits.planes[0][0];
+        collisionNormal.y = state->pathControl.segmentHits.planes[0][1];
+        collisionNormal.z = state->pathControl.segmentHits.planes[0][2];
     }
 
     if (hasCollisionNormal != 0) {
@@ -428,7 +428,7 @@ u8 trickyBallMove(GameObject* obj) {
             obj->anim.velocityY -= reflectedY;
             obj->anim.velocityZ -= reflectedZ;
             if (sidekickBall_floatsEqual(state->floorY, 0.0f) && (speed < SIDEKICKBALL_STOP_BOUNCING_SPEED) &&
-                (state->path.surfaceCounter != 0)) {
+                (state->pathControl.surfaceCounter != 0)) {
                 return 2;
             }
             PSVECScale((Vec*)&obj->anim.velocityX, (Vec*)&obj->anim.velocityX, speed * restitution);
@@ -447,7 +447,7 @@ u8 trickyBallMove(GameObject* obj) {
 }
 
 void SidekickBall_init(GameObject* obj) {
-    u8 pathFlag;
+    s8 pathFlag;
     SidekickBallState* state;
     ObjHitsPriorityState* hitState;
 
@@ -460,13 +460,14 @@ void SidekickBall_init(GameObject* obj) {
     obj->objectFlags |= OBJECT_OBJFLAG_HITDETECT_DISABLED;
     hitState = (ObjHitsPriorityState*)obj->anim.hitReactState;
     state->primaryRadius = hitState->primaryRadius;
-    (*gPathControlInterface)->init(&state->path, 0, SIDEKICKBALL_PATH_CONFIG, 1);
-    (*gPathControlInterface)
-        ->setLocalPointCollision(&state->path, 1, gSidekickBallPathPointData, &state->primaryRadius, 1);
-    (*gPathControlInterface)->setup(&state->path, 1, gSidekickBallPathPointData, &state->primaryRadius, &pathFlag);
-    (*gPathControlInterface)->attachObject((void*)obj, &state->path);
+    (*gObjCollisionInterface)->init(&state->pathControl, 0, SIDEKICKBALL_PATH_CONFIG, 1);
+    (*gObjCollisionInterface)
+        ->setLocalPoints(&state->pathControl, 1, gSidekickBallPathPointData, &state->primaryRadius, 1);
+    (*gObjCollisionInterface)
+        ->setSegments(&state->pathControl, 1, gSidekickBallPathPointData, &state->primaryRadius, &pathFlag);
+    (*gObjCollisionInterface)->reset(obj, &state->pathControl);
     ObjHits_DisableObject(obj);
-    state->path.subtype = 0;
+    state->pathControl.subtype = 0;
     ObjMsg_AllocQueue((void*)obj, SIDEKICKBALL_MESSAGE_CAPACITY);
     mainSetBits(GAMEBIT_ITEM_TrickyBall_Usable, 0);
 }

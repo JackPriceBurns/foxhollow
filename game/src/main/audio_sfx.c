@@ -296,7 +296,7 @@ void Sfx_UpdateObjectSounds(void) {
         globalCtrl = 0xC;
     } else if (mainGetBit(GAMEBIT_PlayerInShop) != 0) {
         globalCtrl = 0xC;
-    } else if (mainGetBit(0xDCF) != 0) {
+    } else if (mainGetBit(GAMEBIT_VFP_MusicLatch) != 0) {
         globalCtrl = 0xB;
     } else if (Music_GetActivePriority() <= 0x28) {
         globalCtrl = 0xC;
@@ -321,7 +321,7 @@ void Sfx_UpdateObjectSounds(void) {
     while (i-- != 0) {
         if (ch->handle != (u32)-1 && ch->hasPosition != 0) {
             if (ch->tracksObjectPosition != 0) {
-                if ((ch->object->objectFlags & SFX_LOOPED_OBJECT_STOP_FLAG) != 0) {
+                if ((ch->object->objectFlags & OBJECT_OBJFLAG_FREED) != 0) {
                     ch->tracksObjectPosition = 0;
                 } else {
                     ch->pos.x = ch->object->anim.worldPosX;
@@ -715,20 +715,20 @@ static void Sfx_RotateVectorByAngles(s16 angX, s16 angY, s16 angZ, Vec* v) {
     t1 = z * ca;
     A = x * sa;
     p = z * sa;
-    A = A + t1;
-    p = p - t0;
+    A += t1;
+    p -= t0;
     t0 = y * cb;
     t1 = p * cb;
     B = y * sb;
-    p = p * sb;
-    B = B - t1;
-    p = p + t0;
+    p *= sb;
+    B -= t1;
+    p += t0;
     t0 = A * cc;
     t1 = B * cc;
-    A = A * sc;
-    B = B * sc;
-    A = A - t1;
-    B = B + t0;
+    A *= sc;
+    B *= sc;
+    A -= t1;
+    B += t0;
 
     v->x = A;
     v->y = B;

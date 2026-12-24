@@ -1,25 +1,43 @@
-#include "main/dfppowersl.h"
+/* DFP_PowerSl effect controller (DLL 572). It starts its
+ * sequence at a configured frame, emits the configured particle effect while
+ * its disable bit is clear, and emits a twenty-particle burst on priority hits.
+ */
+#include "dlls/objects/572_DFP_PowerSl.h"
+
 #include "main/dll/partfx_interface.h"
 #include "main/dll_000A_expgfx.h"
 #include "main/gamebits.h"
 #include "main/objhits.h"
 #include "main/objseq.h"
 
-void dfppowersl_spawnSeqObjectsOnHit(GameObject* obj) {
-    if (obj == NULL) {
-        return;
-    }
+#define DFPPOWERSL_DEFAULT_START_FRAME 1
+#define DFPPOWERSL_DEFAULT_EFFECT_ID   1
+#define DFPPOWERSL_ROTATION_BYTE_SHIFT 8
+#define DFPPOWERSL_HIT_PRIORITY        0x13
+#define DFPPOWERSL_HIT_VOLUME_ID       1
+#define DFPPOWERSL_HIT_EFFECT_ID       0x39e
+#define DFPPOWERSL_HIT_EFFECT_COUNT    0x14
 
-    GameObject* outObj = NULL;
-    int hitPriority = ObjHits_GetPriorityHit(obj, &outObj, 0, 0);
-    if (outObj == NULL || hitPriority == 0) {
-        return;
-    }
+static inline DfpPowerSlState* dfppowersl_getState(GameObject* obj) {
+    return obj->extra;
+}
 
-    for (int i = 0; i < 20; i++) {
-        (*gPartfxInterface)
-            ->spawnObject(obj, DFPPOWERSL_SPAWN_OBJECT_ID, 0, 1, 0xffffffff, 0);
+int dfppowersl_spawnHitEffects(GameObject* obj) {
+    int i;
+    GameObject* outObj;
+
+    outObj = NULL;
+    if (obj == 0) {
+        return 0;
     }
+    i = ObjHits_GetPriorityHit(obj, &outObj, 0, 0);
+    if ((outObj != NULL) && (i != 0)) {
+        i = 1;
+        do {
+            (*gPartfxInterface)->spawnEffect(obj, DFPPOWERSL_HIT_EFFECT_ID, 0, PARTFXFLAG_1, 0xffffffff, 0);
+        } while (i++ < DFPPOWERSL_HIT_EFFECT_COUNT);
+    }
+    return 0;
 }
 
 int dfppowersl_getExtraSize(void) {
@@ -27,57 +45,63 @@ int dfppowersl_getExtraSize(void) {
 }
 
 void dfppowersl_free(GameObject* obj) {
-    if (obj == NULL) {
-        return;
+    if (obj != 0) {
+        (*gExpgfxInterface)->freeSource2(obj);
     }
-
-    (*gExpgfxInterface)->freeSource2((uintptr_t)obj);
+    return;
 }
 
 void dfppowersl_render(GameObject* obj) {
-    if (obj == NULL) {
-        return;
-    }
+    GameObject* powerSl;
+    DfpPowerSlState* state;
 
-    DfpPowerSlState* state = obj->extra;
-    if (mainGetBit(state->eventId) == 0) {
-        (*gPartfxInterface)->spawnObject(obj, state->spawnObjectId, 0, 4, 0xffffffff, 0);
-        (*gPartfxInterface)->spawnObject(obj, state->spawnObjectId, 0, 1, 0xffffffff, 0);
+    powerSl = obj;
+    if (powerSl != NULL) {
+        state = dfppowersl_getState(powerSl);
+        if (mainGetBit(state->disableEffectGameBit) == 0) {
+            (*gPartfxInterface)->spawnEffect(powerSl, state->effectId, 0, PARTFXFLAG_4, 0xffffffff, 0);
+            (*gPartfxInterface)->spawnEffect(powerSl, state->effectId, 0, PARTFXFLAG_1, 0xffffffff, 0);
+        }
     }
+    return;
 }
 
 void dfppowersl_update(GameObject* obj) {
-    if (obj == NULL) {
-        return;
-    }
+    GameObject* powerSl;
+    DfpPowerSlState* state;
 
-    DfpPowerSlState* state = obj->extra;
-    (*gObjectTriggerInterface)->preempt((uintptr_t)obj, state->activateObjectId);
-    (*gObjectTriggerInterface)->runSequence(0, obj, 0xffffffff);
+    powerSl = obj;
+    if (powerSl != NULL) {
+        state = dfppowersl_getState(powerSl);
+        (*gObjectTriggerInterface)->preempt(powerSl, state->sequenceStartFrame);
+        (*gObjectTriggerInterface)->runSequence(0, powerSl, 0xffffffff);
+    }
+    return;
 }
 
-void dfppowersl_init(GameObject* obj, DfpPowerSlMapData* mapData) {
-    if (obj == NULL) {
-        return;
-    }
+void dfppowersl_init(GameObject* obj, DfpPowerSlPlacementPrefix* mapData) {
+    DfpPowerSlState* state;
+    s16 sequenceStartFrame;
+    s16 effectId;
 
-    DfpPowerSlState* state = obj->extra;
-    s16 activateObjectId = ObjAnim_ReadPlacementS16(&obj->anim, &mapData->activateObjectId);
-    if (activateObjectId <= 0) {
-        activateObjectId = DFPPOWERSL_DEFAULT_PARAM_OBJECT_ID;
+    if (obj != 0) {
+        state = dfppowersl_getState(obj);
+        sequenceStartFrame = ObjAnim_ReadPlacementS16(&obj->anim, &mapData->sequenceStartFrame);
+        if (sequenceStartFrame <= 0) {
+            sequenceStartFrame = DFPPOWERSL_DEFAULT_START_FRAME;
+        }
+        effectId = ObjAnim_ReadPlacementS16(&obj->anim, &mapData->effectId);
+        if (effectId <= 0) {
+            effectId = DFPPOWERSL_DEFAULT_EFFECT_ID;
+        }
+        obj->animEventCallback = dfppowersl_spawnHitEffects;
+        state->sequenceStartFrame = sequenceStartFrame;
+        state->effectId = effectId;
+        state->disableEffectGameBit = ObjAnim_ReadPlacementS16(&obj->anim, &mapData->disableEffectGameBit);
+        obj->anim.rotX = mapData->rotationXByte << DFPPOWERSL_ROTATION_BYTE_SHIFT;
+        ObjHits_SetHitVolumeSlot(&obj->anim, DFPPOWERSL_HIT_PRIORITY, DFPPOWERSL_HIT_VOLUME_ID, 0);
     }
-
-    s16 spawnObjectId = ObjAnim_ReadPlacementS16(&obj->anim, &mapData->spawnObjectId);
-    if (spawnObjectId <= 0) {
-        spawnObjectId = DFPPOWERSL_DEFAULT_PARAM_OBJECT_ID;
-    }
-
-    obj->animEventCallback = dfppowersl_spawnSeqObjectsOnHit;
-    state->activateObjectId = activateObjectId;
-    state->spawnObjectId = spawnObjectId;
-    state->eventId = ObjAnim_ReadPlacementS16(&obj->anim, &mapData->eventId);
-    obj->anim.rotX = mapData->mode << DFPPOWERSL_MODE_WORD_SHIFT;
-    ObjHits_SetHitVolumeSlot(&obj->anim, DFPPOWERSL_HIT_VOLUME_SLOT, DFPPOWERSL_HIT_VOLUME_ENABLED, 0);
+    return;
 }
 
 OBJECT_INIT_ADAPTER(gDfppowerslObjDescriptorInitAdapter, dfppowersl_init, obj, placement)

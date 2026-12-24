@@ -1,3 +1,6 @@
+#include "main/dll/savegame.h"
+#include "main/dll/dll_0015_save_settings.h"
+#include "main/gametext_internal.h"
 #include "dlls/object_descriptor.h"
 #include "game/objects/object.h"
 #include "main/frame_timing.h"
@@ -11,7 +14,6 @@
 #include "sys/objects.h"
 #include "main/map_load.h"
 #include "main/mm.h"
-#include "main/dll/savegame.h"
 #include "main/dll/savegame_env.h"
 #include "main/dll/player_state.h"
 #include "main/dll/player_status.h"
@@ -27,74 +29,23 @@
 #include "main/dll/savegame_load.h"
 #include "main/dll/FRONT/frontend_control.h"
 
-void* pRestartPoint;
-u8* gSaveGameWorkBuffer;
+SaveGameData* pRestartPoint;
+SaveGameData* gSaveGameWorkBuffer;
 s8 gSaveGameMapActCacheIdx[2];
 int gSaveGameObjGroupCacheIdx[2];
 u8 saveGameLoadStatus;
 
 s8 gSaveGameCurrentSlot = -1;
+#if defined(VERSION_GSAP01) || defined(VERSION_GSAP01_rev1)
+u8 gSaveGameLanguageMap[5] = {LANGUAGE_ENGLISH, LANGUAGE_FRENCH, LANGUAGE_ITALIAN, LANGUAGE_SPANISH, LANGUAGE_GERMAN};
+#endif
 char sGameplayFoxName[] = "FOX";
 
-typedef struct SaveGameTimeEntry
-{
-    int objId;
-    f32 time;
-} SaveGameTimeEntry;
-
-typedef struct SaveGameData
-{
-    PlayerStatus characterStatus[2];
-    TrickyStats trickyStats;
-    char playerName[4];
-    u8 currentCharacter;
-    u8 newFileFlag;
-    u8 pad22[0x168 - 0x22];
-    SaveGameObjectPosition positions[SAVEGAME_OBJECT_POSITION_COUNT];
-    /* 5 gametext phrase ids for the "last saved game" task hints shown on the
-     * file-select card; engine/21 getLastSavedGameTexts() hands out the same
-     * block, and each id is offset by 0xf4 before gameTextGetPhrase. */
-    u8 taskHintIds[5];
-    /* completion score out of SAVEGAME_COMPLETION_SCORE_MAX; drives the
-     * file-select percentage and the two rank digits. A new file starts at 1. */
-    u8 completionScore;
-    u8 taskCount;
-    u8 pad55F[0x560 - 0x55F];
-    f32 playTime;
-    u8 pad564[0x684 - 0x564];
-    SaveGameCharacterPosition characterPositions[2];
-    s16 camActionNo;
-    u8 pad6A6[0x6A8 - 0x6A6];
-    SaveGameEnvState env;
-    s16 timeEntryCount; /* 0x6ec: number of valid entries in timeEntries */
-    u8 pad6EE[0x6F0 - 0x6EE];
-    SaveGameTimeEntry timeEntries[(0xF70 - 0x6F0) / 8]; /* 0x6f0: time-attack record table */
-} SaveGameData;
-
-STATIC_ASSERT(offsetof(SaveGameData, playerName) == 0x1C);
-STATIC_ASSERT(sizeof(((SaveGameData*)0)->characterStatus) == 0x18);
-STATIC_ASSERT(offsetof(SaveGameData, trickyStats) == 0x18);
-STATIC_ASSERT(offsetof(SaveGameData, currentCharacter) == 0x20);
-STATIC_ASSERT(offsetof(SaveGameData, positions) == 0x168);
-STATIC_ASSERT(offsetof(SaveGameData, taskHintIds) == 0x558);
-STATIC_ASSERT(offsetof(SaveGameData, completionScore) == 0x55D);
-STATIC_ASSERT(offsetof(SaveGameData, taskCount) == 0x55E);
-STATIC_ASSERT(offsetof(SaveGameData, playTime) == 0x560);
-STATIC_ASSERT(offsetof(SaveGameData, characterPositions) == 0x684);
-STATIC_ASSERT(offsetof(SaveGameData, camActionNo) == 0x6A4);
-STATIC_ASSERT(offsetof(SaveGameData, timeEntryCount) == 0x6EC);
-STATIC_ASSERT(offsetof(SaveGameData, timeEntries) == 0x6F0);
-STATIC_ASSERT(sizeof(SaveGameData) == 0xF70);
-
-#define SAVEGAME_OBJECT_POSITION_DIRTY_OFFSET 0x20158
-#define SAVEGAME_LIVE_BUFFER_SIZE             0xf70
-#define SAVEGAME_ACTIVE_SIZE                  0x6ec
-#define SAVEGAME_CURRENT_CHARACTER_OFFSET     0x20
-#define SAVEGAME_NEW_FILE_FLAG_OFFSET         0x21
-#define SAVEGAME_CHARACTER_POSITION_OFFSET    0x684
-#define SAVEGAME_COMPLETION_SCORE_MAX         0xbb
-#define SAVE_SCORE_FILE_STRIDE                0x28
-#define SAVE_SCORE_TABLE_OFFSET               0x1c
+#define SAVEGAME_OBJECT_POSITION_OVERRUN_OFFSET 0x20158
+#define SAVEGAME_LIVE_BUFFER_SIZE               0xf70
+#define SAVEGAME_ACTIVE_SIZE                    0x6ec
+#define SAVEGAME_COMPLETION_SCORE_MAX           0xbb
+#define SAVE_SCORE_FILE_STRIDE                  0x28
 /* number of on-disk save-game slots */
 #define SAVEGAME_SLOT_COUNT              3
 #define SAVEGAME_MAP_COUNT               0x78
@@ -103,13 +54,11 @@ STATIC_ASSERT(sizeof(SaveGameData) == 0xF70);
 #define SAVEGAME_TRANSIENT_MAP_BIT_COUNT 20
 #define SAVEGAME_TRANSIENT_MAP_BIT_TTL   3
 
-enum
-{
+enum {
     SAVEGAME_DEFAULT_VOLUME = 0x7f,
 };
 
-typedef struct SaveGameRomListPosition
-{
+typedef struct SaveGameRomListPosition {
     u8 pad0[0x8];
     f32 x;
     f32 y;
@@ -117,343 +66,570 @@ typedef struct SaveGameRomListPosition
     u32 objectId;
 } SaveGameRomListPosition;
 
-typedef struct SaveScoreFile
-{
-    u8 pad0[SAVE_SCORE_TABLE_OFFSET];
-    SaveScoreEntry entries[SAVE_SCORE_ENTRY_COUNT];
-} SaveScoreFile;
+#define SAVEGAME_CHARACTER_POSITION(save) (&(save)->characterPositions[(save)->currentCharacter])
 
-#define SAVEGAME_CHARACTER_POSITION(save)                                                                              \
-    (&((SaveGameCharacterPosition*)((save) +                                                                           \
-                                    SAVEGAME_CHARACTER_POSITION_OFFSET))[(save)[SAVEGAME_CURRENT_CHARACTER_OFFSET]])
+typedef struct SaveSelectInfo {
+    u8 name[4];
+    u8 percentComplete;
+    u8 rankA;
+    u8 rankB;
+    u8 pad7;
+    u32 playTime;
+    void* taskTexts[5];
+    u8 valid;
+    u8 chaptersUnlocked;
+    u8 pad22[2];
+} SaveSelectInfo;
 
-typedef struct MapBitTransient
-{
+typedef struct MapBitTransient {
     s8 mapId;
     u8 shift;
     s8 timer;
 } MapBitTransient;
 
+STATIC_ASSERT(offsetof(MapBitTransient, mapId) == 0);
+STATIC_ASSERT(offsetof(MapBitTransient, shift) == 1);
+STATIC_ASSERT(offsetof(MapBitTransient, timer) == 2);
+STATIC_ASSERT(sizeof(MapBitTransient) == 3);
+
 extern u16 gSaveGameMapActBits[];
 extern u16 gSaveGameMapObjGroupBits[];
-const Vec3f gSaveGameDefaultPosition = {
-    570.6483764648438f, -82.0f, 15790.8203125f};
+const Vec3f gSaveGameDefaultPosition = {570.6483764648438f, -82.0f, 15790.8203125f};
 
 void loadMapForCurrentSaveGame(void);
 
+SaveGameState gSaveGameState;
+u8 saveData[SAVE_DATA_SIZE];
+u8 gExtendedMapActLookup[SAVEGAME_EXTENDED_MAP_COUNT];
 u32 gMapObjGroupStatuses[SAVEGAME_MAP_COUNT];
-extern u8 gExtendedMapActLookup[SAVEGAME_EXTENDED_MAP_COUNT];
-
 MapBitTransient gTransientMapBits[SAVEGAME_TRANSIENT_MAP_BIT_COUNT];
 
-static inline s8 saveGame_findTransientMapBitIn(int mapId, int shift)
-{
+static inline s8 saveGame_findTransientMapBit(int mapId, int shift, const MapBitTransient* entries) {
     int i;
 
-    for (i = 0; i < SAVEGAME_TRANSIENT_MAP_BIT_COUNT; i++)
-    {
-        if (mapId == gTransientMapBits[i].mapId && shift == gTransientMapBits[i].shift)
-        {
+    for (i = 0; i < SAVEGAME_TRANSIENT_MAP_BIT_COUNT; i++) {
+        if (mapId == entries[i].mapId && shift == entries[i].shift) {
             return i;
         }
     }
     return -1;
 }
 
-static inline void saveGame_addTransientMapBit(int mapId, int shift)
-{
+static inline void saveGame_addTransientMapBit(int mapId, int shift, MapBitTransient* entries) {
     int i;
-    MapBitTransient* transient;
 
-    for (i = 0; i < SAVEGAME_TRANSIENT_MAP_BIT_COUNT; i++)
-    {
-        if (gTransientMapBits[i].mapId == -1)
-        {
-            (transient = &gTransientMapBits[i])->mapId = mapId;
-            transient->shift = shift;
-            transient->timer = SAVEGAME_TRANSIENT_MAP_BIT_TTL;
+    for (i = 0; i < SAVEGAME_TRANSIENT_MAP_BIT_COUNT; i++) {
+        if (entries[i].mapId == -1) {
+            entries[i].mapId = mapId;
+            entries[i].shift = shift;
+            entries[i].timer = SAVEGAME_TRANSIENT_MAP_BIT_TTL;
             return;
         }
     }
 }
 
-int saveGame_restoreObjectPosToRomList(void* objectData)
-{
-    SaveGameRomListPosition* object = objectData;
-    u8* slot;
+void SaveGame_initialise(void) {
     int i;
-
-    for (i = 0; i < SAVEGAME_OBJECT_POSITION_COUNT; i++)
-    {
-        if (object->objectId == ((SaveGameData*)gSaveGameData)->positions[i].objectId)
-        {
-            slot = gSaveGameData;
-            i = i * sizeof(SaveGameObjectPosition);
-            slot += i;
-            object->x = ((SaveGameObjectPosition*)(slot + SAVEGAME_OBJECT_POSITION_OFFSET))->x;
-            object->y = ((SaveGameObjectPosition*)(slot + SAVEGAME_OBJECT_POSITION_OFFSET))->y;
-            object->z = ((SaveGameObjectPosition*)(slot + SAVEGAME_OBJECT_POSITION_OFFSET))->z;
-            return 1;
-        }
-    }
-
-    return 0;
-}
-
-void saveGame_unsaveObjectPos(GameObject* obj)
-{
-    int i;
-    SaveGameObjectPosition* slot;
-    u32 objectId;
-
-    if ((obj->anim.flags & OBJANIM_FLAG_OWNS_PLACEMENT_DATA) != 0 || (s32)saveGameLoadStatus != 0)
-    {
-        return;
-    }
-
-    for (i = 0; i < SAVEGAME_OBJECT_POSITION_COUNT; i++)
-    {
-        objectId = ((SaveGameRomListPosition*)obj->anim.placementData)->objectId;
-        if (objectId == ((SaveGameData*)gSaveGameData)->positions[i].objectId)
-        {
-            break;
-        }
-    }
-    if (i == SAVEGAME_OBJECT_POSITION_COUNT)
-    {
-        return;
-    }
-
-    slot = (SaveGameObjectPosition*)gSaveGameData + i;
-    for (; i < SAVEGAME_OBJECT_POSITION_COUNT - 1; i++, slot++)
-    {
-        ((SaveGameData*)slot)->positions[0].objectId = ((SaveGameData*)slot)->positions[1].objectId;
-        ((SaveGameData*)slot)->positions[0].x = ((SaveGameData*)slot)->positions[1].x;
-        ((SaveGameData*)slot)->positions[0].y = ((SaveGameData*)slot)->positions[1].y;
-        ((SaveGameData*)slot)->positions[0].z = ((SaveGameData*)slot)->positions[1].z;
-    }
-    *(u32*)(gSaveGameData + SAVEGAME_OBJECT_POSITION_DIRTY_OFFSET) = 0;
-}
-
-void saveGame_saveObjectPos(GameObject* obj)
-{
-    int objectId;
-    int i;
-    SaveGameObjectPosition* position;
-    if ((obj->anim.flags & OBJANIM_FLAG_OWNS_PLACEMENT_DATA) != 0 || (s32)saveGameLoadStatus != 0)
-    {
-        return;
-    }
-    for (i = 0; i < SAVEGAME_OBJECT_POSITION_COUNT; i++)
-    {
-        objectId = ((SaveGameData*)gSaveGameData)->positions[i].objectId;
-        if (objectId == 0)
-            break;
-        if (((SaveGameRomListPosition*)obj->anim.placementData)->objectId == objectId)
-            break;
-    }
-    if (i == SAVEGAME_OBJECT_POSITION_COUNT)
-        return;
-    position = &((SaveGameData*)gSaveGameData)->positions[i];
-    position->objectId = ((SaveGameRomListPosition*)obj->anim.placementData)->objectId;
-    position->x = obj->anim.localPosX;
-    position->y = obj->anim.localPosY;
-    position->z = obj->anim.localPosZ;
-    ((SaveGameRomListPosition*)obj->anim.placementData)->x = obj->anim.localPosX;
-    ((SaveGameRomListPosition*)obj->anim.placementData)->y = obj->anim.localPosY;
-    ((SaveGameRomListPosition*)obj->anim.placementData)->z = obj->anim.localPosZ;
-}
-
-void SaveGame_setCamActionNo(s16 actionNo)
-{
-    ((SaveGameData*)gSaveGameData)->camActionNo = actionNo;
-}
-
-s32 SaveGame_getCamActionNo(void)
-{
-    return ((SaveGameData*)gSaveGameData)->camActionNo;
-}
-SaveGameEnvState* saveGameGetEnvState(void)
-{
-    return (SaveGameEnvState*)(gSaveGameData + 0x6a8);
-}
-
-int loadGameOptions(void)
-{
-    int loadResult;
-
-    loadResult = maybeTryLoadSave(saveData);
-    if ((loadResult == 0) || (((SaveData*)saveData)->optionsValid == 0))
-    {
-        memset(saveData, 0, SAVE_DATA_SIZE);
-        ((SaveData*)saveData)->widescreenEnabled = 0;
-        ((SaveData*)saveData)->subtitlesEnabled = 1;
-        ((SaveData*)saveData)->rumbleEnabled = 1;
-        ((SaveData*)saveData)->optionsValid = 1;
-        ((SaveData*)saveData)->musicVolume = SAVEGAME_DEFAULT_VOLUME;
-        ((SaveData*)saveData)->sfxVolume = SAVEGAME_DEFAULT_VOLUME;
-        ((SaveData*)saveData)->speechVolume = SAVEGAME_DEFAULT_VOLUME;
-    }
-    return loadResult;
-}
-
-void gplaySaveGame(int param)
-{
-    ((SaveGameData*)gSaveGameData)->newFileFlag = 0;
-    gSaveGameCurrentSlot = param;
-    if (gSaveGameData[0x22] == 0)
-    {
-        memcpy(gSaveGameWorkBuffer, gSaveGameData, 0x564);
-        if (pRestartPoint != 0)
-        {
-            memcpy(pRestartPoint, gSaveGameData, 0x564);
-        }
-    }
-    if (gSaveGameCurrentSlot == -1)
-    {
-        gSaveGameCurrentSlot = 0;
-    }
-    if (((SaveGameData*)gSaveGameWorkBuffer)->characterStatus[0].health < 1)
-    {
-        ((SaveGameData*)gSaveGameWorkBuffer)->characterStatus[0].health = 1;
-    }
-    if (((SaveGameData*)gSaveGameWorkBuffer)->characterStatus[1].health < 1)
-    {
-        ((SaveGameData*)gSaveGameWorkBuffer)->characterStatus[1].health = 1;
-    }
-    _saveGame((u8)gSaveGameCurrentSlot, gSaveGameWorkBuffer, saveData);
-}
-
-void titleDoLoadSave(void)
-{
-    OSSetSaveRegion(0, 0);
-    gSaveGameCurrentSlot = (s8)((((SaveGameData*)gSaveGameWorkBuffer)->newFileFlag & 0x60) >> 5);
-    ((SaveGameData*)gSaveGameWorkBuffer)->newFileFlag = ((SaveGameData*)gSaveGameWorkBuffer)->newFileFlag & ~0xE0;
-    (*gMapEventInterface)->gotoSavegame();
-}
-
-void saveGame_save(void)
-{
-    if (gSaveGameData[0x22] == 0)
-    {
-        memcpy(gSaveGameWorkBuffer, gSaveGameData, 0x564);
-        if (pRestartPoint != 0)
-        {
-            memcpy(pRestartPoint, gSaveGameData, 0x564);
-        }
-    }
-    if (gSaveGameCurrentSlot == -1)
-    {
-        gSaveGameCurrentSlot = 0;
-    }
-    if (((SaveGameData*)gSaveGameWorkBuffer)->characterStatus[0].health < 1)
-    {
-        ((SaveGameData*)gSaveGameWorkBuffer)->characterStatus[0].health = 1;
-    }
-    if (((SaveGameData*)gSaveGameWorkBuffer)->characterStatus[1].health < 1)
-    {
-        ((SaveGameData*)gSaveGameWorkBuffer)->characterStatus[1].health = 1;
-    }
-    _saveGame((u8)gSaveGameCurrentSlot, gSaveGameWorkBuffer, saveData);
-}
-
-void clearSaveGameLoadingFlag(void)
-{
-    saveGameLoadStatus = 0x0;
-}
-
-void setSaveGameLoadingFlag(void)
-{
-    if (saveGameLoadStatus == 2)
-        saveGameLoadStatus = 1;
-}
-s32 isSaveGameLoading(void)
-{
-    return saveGameLoadStatus == 2;
-}
-
-int getSaveGameLoadStatus(void)
-{
-    return saveGameLoadStatus;
-}
-
-int trySaveGame(int slot)
-{
-    int loaded;
-
-    gSaveGameCurrentSlot = slot;
-    memset(gSaveGameData, 0, SAVEGAME_LIVE_BUFFER_SIZE);
-    if ((((SaveGameData*)gSaveGameWorkBuffer)->newFileFlag & 0x80) == 0)
-    {
+    memset(&gSaveGameState, 0, sizeof(gSaveGameState));
+    if (!(gSaveGameWorkBuffer->newFileFlag & 0x80)) {
         memset(gSaveGameWorkBuffer, 0, SAVEGAME_ACTIVE_SIZE);
     }
-
-    loaded = loadSaveGame((u8)gSaveGameCurrentSlot, gSaveGameWorkBuffer);
-    if (loaded != 0)
-    {
-        if (((SaveGameData*)gSaveGameWorkBuffer)->newFileFlag == 0)
-        {
-            loaded = gplayNewGame(sGameplayFoxName, (u8)gSaveGameCurrentSlot);
-        }
-        else
-        {
-            memcpy(gSaveGameData, gSaveGameWorkBuffer, SAVEGAME_ACTIVE_SIZE);
-        }
+    pRestartPoint = 0;
+    gSaveGameMapActCacheIdx[0] = -1;
+    gSaveGameObjGroupCacheIdx[0] = -1;
+#if defined(VERSION_GSAP01) || defined(VERSION_GSAP01_rev1)
+    saveFileStruct_resetOptions();
+#else
+    memset(saveData, 0, sizeof(saveData));
+    ((SaveData*)saveData)->widescreenEnabled = 0;
+    ((SaveData*)saveData)->subtitlesEnabled = 1;
+    ((SaveData*)saveData)->rumbleEnabled = 1;
+    ((SaveData*)saveData)->optionsValid = 1;
+    ((SaveData*)saveData)->musicVolume = SAVEGAME_DEFAULT_VOLUME;
+    ((SaveData*)saveData)->sfxVolume = SAVEGAME_DEFAULT_VOLUME;
+    ((SaveData*)saveData)->speechVolume = SAVEGAME_DEFAULT_VOLUME;
+#endif
+    for (i = 0; i < SAVEGAME_TRANSIENT_MAP_BIT_COUNT; i++) {
+        gTransientMapBits[i].mapId = -1;
     }
-    else
-    {
-        gplayNewGame(sGameplayFoxName, -1);
-    }
-    return loaded;
 }
 
-void* getHighScoreEntry(u8 fileIdx, u8 rank)
-{
-    return &((SaveScoreFile*)(saveData + fileIdx * SAVE_SCORE_FILE_STRIDE))->entries[rank];
+void SaveGame_release(void) {
+    if (pRestartPoint != 0) {
+        mm_free(pRestartPoint);
+    }
 }
 
-int insertHighScore(u8 slot, u8 flag, u32 score, u8* initials)
-{
-    int rank;
-    SaveScoreFile* file;
-    int off;
+void SaveGame_func08_nop(void) {
+}
+
+void SaveGame_gplaySavePoint(f32* pos, s16 angle, int flags, int mapLayer) {
+    SaveGameData* base;
+    if (flags & 4) {
+        gSaveGameState.save.savePointLocked = 0;
+    }
+    base = &gSaveGameState.save;
+    if (base->savePointLocked == 0) {
+        if (flags & 1) {
+            memcpy(gSaveGameWorkBuffer, base, 0x5d8);
+            if (pRestartPoint != 0) {
+                memcpy(pRestartPoint, &gSaveGameState.save, 0x5d8);
+            }
+        } else {
+            SAVEGAME_CHARACTER_POSITION(base)->x = pos[0];
+            SAVEGAME_CHARACTER_POSITION(base)->y = pos[1];
+            SAVEGAME_CHARACTER_POSITION(base)->z = pos[2];
+            SAVEGAME_CHARACTER_POSITION(base)->angle = (s8)(angle >> 8);
+            SAVEGAME_CHARACTER_POSITION(base)->mapLayer = mapLayer;
+            memcpy(gSaveGameWorkBuffer, base, SAVEGAME_ACTIVE_SIZE);
+            if (pRestartPoint != 0) {
+                mm_free(pRestartPoint);
+                pRestartPoint = 0;
+            }
+        }
+        if (flags & 2) {
+            base->savePointLocked = 1;
+        }
+    }
+}
+
+void SaveGame_gplayGotoSavegame(void) {
+    if (gSaveGameWorkBuffer->characterStatus[0].health < 1) {
+        gSaveGameWorkBuffer->characterStatus[0].health = 1;
+    }
+    if (gSaveGameWorkBuffer->characterStatus[1].health < 1) {
+        gSaveGameWorkBuffer->characterStatus[1].health = 1;
+    }
+    memcpy(&gSaveGameState.save, gSaveGameWorkBuffer, SAVEGAME_ACTIVE_SIZE);
+    loadMapForCurrentSaveGame();
+}
+
+void SaveGame_gplayRestartPoint(f32* pos, s16 angle, int mapLayer, int bDazed) {
+    int healed = 0;
+    if (pRestartPoint == 0) {
+        pRestartPoint = mmAlloc(SAVEGAME_ACTIVE_SIZE, 0xffff00ff, 0);
+        if (pRestartPoint == 0) {
+            return;
+        }
+    }
+    if (bDazed != 0) {
+        mainSetBits(GAMEBIT_CF_DoStandUpAnim, 1);
+        if (playerGetCurHealth(Obj_GetPlayerObject()) > 1) {
+            playerAddHealth(Obj_GetPlayerObject(), -1);
+            healed = 1;
+        }
+    }
+    memcpy(pRestartPoint, &gSaveGameState.save, SAVEGAME_ACTIVE_SIZE);
+    SAVEGAME_CHARACTER_POSITION(pRestartPoint)->x = pos[0];
+    SAVEGAME_CHARACTER_POSITION(pRestartPoint)->y = pos[1];
+    SAVEGAME_CHARACTER_POSITION(pRestartPoint)->z = pos[2];
+    SAVEGAME_CHARACTER_POSITION(pRestartPoint)->angle = (s8)(angle >> 8);
+    pRestartPoint->characterPositions[gSaveGameState.save.currentCharacter].mapLayer = mapLayer;
+    mainSetBits(GAMEBIT_CF_DoStandUpAnim, 0);
+    if (bDazed != 0 && healed != 0) {
+        playerAddHealth(Obj_GetPlayerObject(), 1);
+    }
+}
+
+void SaveGame_gplayGotoRestartPoint(void) {
+    if (pRestartPoint != 0) {
+        memcpy(&gSaveGameState.save, pRestartPoint, SAVEGAME_ACTIVE_SIZE);
+    } else {
+        memcpy(&gSaveGameState.save, gSaveGameWorkBuffer, SAVEGAME_ACTIVE_SIZE);
+    }
+    loadMapForCurrentSaveGame();
+}
+
+void SaveGame_gplayClearRestartPoint(void) {
+    if (pRestartPoint != 0) {
+        mm_free(pRestartPoint);
+        pRestartPoint = 0;
+    }
+}
+
+s32 SaveGame_gplayGetRestartGameNotCleared(void) {
+    return pRestartPoint != 0;
+}
+
+void loadMapForCurrentSaveGame(void) {
+    int character;
+    gSaveGameMapActCacheIdx[0] = -1;
+    gSaveGameObjGroupCacheIdx[0] = -1;
+    unlockLevel(0, 0, 1);
+    memset(&gSaveGameState.runtime, 0, sizeof(gSaveGameState.runtime));
+    cutsceneExit();
+    audioStopByMask(7);
+    stopRumble2();
+    resetYbutton();
+    character = gSaveGameState.save.currentCharacter;
+    mapLoadByCoords(gSaveGameState.save.characterPositions[character].x,
+                    gSaveGameState.save.characterPositions[character].y,
+                    gSaveGameState.save.characterPositions[character].z,
+                    gSaveGameState.save.characterPositions[character].mapLayer);
+    if (getCurUiDll() != 4) {
+        loadUiDll(1);
+    }
+    screenTransition_holdThenFadeIn(0x1e, 1);
+    saveGameLoadStatus = 2;
+}
+
+void* SaveGame_getState(void) {
+    return &gSaveGameState.save;
+}
+
+u8 SaveGame_getCurChar(void) {
+    return gSaveGameState.save.currentCharacter;
+}
+
+void SaveGame_setCharacter(u8 c) {
+    gSaveGameState.save.currentCharacter = c;
+}
+
+void* SaveGame_getPlayerStats(void) {
+    int idx = gSaveGameState.save.currentCharacter;
+    return &gSaveGameState.save.characterStatus[idx];
+}
+
+void* SaveGame_getCurCharPos(void) {
+    int idx = gSaveGameState.save.currentCharacter;
+    return &gSaveGameState.save.characterPositions[idx];
+}
+
+TrickyStats* SaveGame_getTrickyStats(void) {
+    return &gSaveGameState.save.trickyStats;
+}
+
+void SaveGame_gplayAddTime(int id, f32 time) {
+    SaveGameState* base;
+    s16 count;
+    int i;
+    f32 total;
+    if (id == -1) {
+        return;
+    }
+    base = &gSaveGameState;
+    count = base->runtime.timeEntryCount;
+    if (count == SAVEGAME_TIME_ENTRY_CAPACITY) {
+        return;
+    }
+    total = 2e+01f * time;
+    total += base->save.playTime;
+    i = 0;
+    for (; i < count; i++) {
+        if (base->runtime.timeEntries[i].objId == id) {
+            break;
+        }
+    }
+    if (i == count) {
+        base->runtime.timeEntryCount++;
+    }
+    gSaveGameState.runtime.timeEntries[i].objId = id;
+    gSaveGameState.runtime.timeEntries[i].time = total;
+}
+
+int SaveGame_gplayDidTimeExpire(int id) {
+    s16 count;
+    int i;
+    if (id == -1) {
+        return 1;
+    }
+    count = gSaveGameState.runtime.timeEntryCount;
+    for (i = 0; i < count; i++) {
+        if (gSaveGameState.runtime.timeEntries[i].objId == id) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+f32 SaveGame_gplayGetTimeRemaining(int id) {
+    s16 count;
+    int i;
+    if (id == -1) {
+        return 0.0f;
+    }
+    i = 0;
+    count = gSaveGameState.runtime.timeEntryCount;
+    for (; i < count; i++) {
+        if (gSaveGameState.runtime.timeEntries[i].objId == id) {
+            return gSaveGameState.runtime.timeEntries[i].time - gSaveGameState.save.playTime;
+        }
+    }
+    return 0.0f;
+}
+
+void SaveGame_updateTimes(void) {
+    int i;
+    SaveGameState* base;
+    s16 cnt;
+    i = 0;
+    base = &gSaveGameState;
+    base->save.playTime = base->save.playTime + timeDelta;
+    while (i < base->runtime.timeEntryCount) {
+        if (base->save.playTime > base->runtime.timeEntries[i].time) {
+            cnt = (base->runtime.timeEntryCount -= 1);
+            base->runtime.timeEntries[i].objId = gSaveGameState.runtime.timeEntries[cnt].objId;
+            base->runtime.timeEntries[i].time = gSaveGameState.runtime.timeEntries[base->runtime.timeEntryCount].time;
+        } else {
+            i++;
+        }
+    }
+    if (gSaveGameState.save.taskCount > 5) {
+        *(u8*)0 = 0; /* assert: task count <= 5 */
+    }
+    if (gSaveGameWorkBuffer->taskCount > 5) {
+        *(u8*)0 = 0; /* assert: task count <= 5 */
+    }
+}
+
+f32 SaveGame_getPlayTime(void) {
+    return gSaveGameState.save.playTime;
+}
+
+void updateSavedHealth(void) {
+    int idx = gSaveGameState.save.currentCharacter;
+    gSaveGameState.save.characterStatus[idx].health = gSaveGameWorkBuffer->characterStatus[idx].health;
+}
+
+void SaveGame_setMapActLut(int val, int idx) {
+    gExtendedMapActLookup[idx - SAVEGAME_EXTENDED_MAP_THRESHOLD] = val;
+}
+
+void SaveGame_gplaySetAct(int idx, int act) {
+    int j;
+    u16 bit;
+    if (idx >= SAVEGAME_EXTENDED_MAP_THRESHOLD) {
+        idx = gExtendedMapActLookup[idx - SAVEGAME_EXTENDED_MAP_THRESHOLD];
+    }
+    mainSetBits(gSaveGameMapActBits[idx], act);
+    gSaveGameMapActCacheIdx[0] = idx;
+    *((s8*)&gSaveGameMapActCacheIdx + 1) = act;
+    j = idx;
+    if (j >= SAVEGAME_EXTENDED_MAP_THRESHOLD) {
+        j = gExtendedMapActLookup[j - SAVEGAME_EXTENDED_MAP_THRESHOLD];
+    }
+    bit = gSaveGameMapObjGroupBits[j];
+    if (bit != 0) {
+        gMapObjGroupStatuses[j] = mainGetBit(bit);
+    }
+}
+
+u8 SaveGame_getMapAct(int idx) {
+    if (idx >= SAVEGAME_EXTENDED_MAP_THRESHOLD) {
+        idx = gExtendedMapActLookup[idx - SAVEGAME_EXTENDED_MAP_THRESHOLD];
+    }
+    if (idx != gSaveGameMapActCacheIdx[0]) {
+        gSaveGameMapActCacheIdx[0] = idx;
+        if (idx < 0 || idx >= SAVEGAME_MAP_COUNT || gSaveGameMapActBits[idx] == 0) {
+            *((s8*)&gSaveGameMapActCacheIdx + 1) = 0;
+        } else {
+            *((s8*)&gSaveGameMapActCacheIdx + 1) = mainGetBit(gSaveGameMapActBits[idx]);
+        }
+    }
+    return *((u8*)&gSaveGameMapActCacheIdx + 1);
+}
+
+int SaveGame_gplayGetObjGroupStatus(int idx, int shift) {
+    if (idx >= SAVEGAME_EXTENDED_MAP_THRESHOLD) {
+        idx = gExtendedMapActLookup[idx - SAVEGAME_EXTENDED_MAP_THRESHOLD];
+    }
+    if (idx != gSaveGameObjGroupCacheIdx[0]) {
+        gSaveGameObjGroupCacheIdx[0] = idx;
+        gSaveGameObjGroupCacheIdx[1] = mainGetBit(gSaveGameMapObjGroupBits[idx]);
+    }
+    return (gSaveGameObjGroupCacheIdx[1] >> shift) & 1;
+}
+
+u16 SaveGame_getMapObjGroupBit(int idx) {
+    return gSaveGameMapObjGroupBits[idx];
+}
+
+void SaveGame_mapUpdateObjGroups(int idx) {
+    u16 bit;
+    if (idx >= SAVEGAME_EXTENDED_MAP_THRESHOLD) {
+        idx = gExtendedMapActLookup[idx - SAVEGAME_EXTENDED_MAP_THRESHOLD];
+    }
+    bit = gSaveGameMapObjGroupBits[idx];
+    if (bit != 0) {
+        gMapObjGroupStatuses[idx] = mainGetBit(bit);
+    }
+}
+
+u32 SaveGame_mapGetObjGroups(int idx) {
+    if (idx >= SAVEGAME_EXTENDED_MAP_THRESHOLD) {
+        idx = gExtendedMapActLookup[idx - SAVEGAME_EXTENDED_MAP_THRESHOLD];
+    }
+    return gMapObjGroupStatuses[idx];
+}
+
+void SaveGame_resetObjGroups(int idx) {
+    if (idx >= SAVEGAME_EXTENDED_MAP_THRESHOLD) {
+        idx = gExtendedMapActLookup[idx - SAVEGAME_EXTENDED_MAP_THRESHOLD];
+    }
+    gMapObjGroupStatuses[idx] = 0;
+}
+
+void mapClearBit(int idx, int bit) {
+    if (idx >= SAVEGAME_EXTENDED_MAP_THRESHOLD) {
+        idx = gExtendedMapActLookup[idx - SAVEGAME_EXTENDED_MAP_THRESHOLD];
+    }
+    gMapObjGroupStatuses[idx] &= ~(1 << bit);
+}
+
+s8 SaveGame_findTransientMapBit(int mapId, int shift) {
+    return saveGame_findTransientMapBit(mapId, shift, gTransientMapBits);
+}
+
+void SaveGame_updateTransientMapBits(void) {
+    int i;
+    for (i = 0; i < SAVEGAME_TRANSIENT_MAP_BIT_COUNT; i++) {
+        if (gTransientMapBits[i].mapId != -1) {
+            gTransientMapBits[i].timer--;
+            if (gTransientMapBits[i].timer <= 0) {
+                gTransientMapBits[i].mapId = -1;
+            }
+        }
+    }
+}
+
+void SaveGame_gplaySetObjGroupStatus(int mapId, int groupBit, int enabled) {
+    u8 suppressTransient;
+    u32 newStatus;
+    int oldStatus;
+    u32 bit;
     int i;
 
-    rank = 0;
-    off = slot * SAVE_SCORE_FILE_STRIDE;
-    file = (SaveScoreFile*)(saveData + off);
-    for (; rank < SAVE_SCORE_ENTRY_COUNT; rank++)
-    {
-        if (score > file->entries[rank].score)
-        {
-            for (i = SAVE_SCORE_ENTRY_COUNT - 1; i > rank; i--)
-            {
-                file->entries[i].score = file->entries[i - 1].score;
-                file->entries[i].flag = file->entries[i - 1].flag;
-                file->entries[i].initials[0] = file->entries[i - 1].initials[0];
-                ((SaveScoreFile*)(saveData + off))->entries[i].initials[1] =
-                    ((SaveScoreFile*)(saveData + off))->entries[i - 1].initials[1];
-                ((SaveScoreFile*)(saveData + off))->entries[i].initials[2] =
-                    ((SaveScoreFile*)(saveData + off))->entries[i - 1].initials[2];
-                ((SaveScoreFile*)(saveData + off))->entries[i].initials[3] =
-                    ((SaveScoreFile*)(saveData + off))->entries[i - 1].initials[3];
-            }
+    suppressTransient = 0;
 
-            ((SaveScoreFile*)(saveData + off))->entries[rank].score = score;
-            ((SaveScoreFile*)(saveData + off))->entries[rank].flag = flag;
-            ((SaveScoreFile*)(saveData + off))->entries[rank].initials[0] = initials[0];
-            ((SaveScoreFile*)(saveData + off))->entries[rank].initials[1] = initials[1];
-            ((SaveScoreFile*)(saveData + off))->entries[rank].initials[2] = initials[2];
-            ((SaveScoreFile*)(saveData + off))->entries[rank].initials[3] = initials[3];
-            return rank;
-        }
+    if (mapId >= SAVEGAME_EXTENDED_MAP_THRESHOLD) {
+        mapId = gExtendedMapActLookup[mapId - SAVEGAME_EXTENDED_MAP_THRESHOLD];
+    }
+    if (!(mapId < SAVEGAME_MAP_COUNT && gSaveGameMapObjGroupBits[mapId] != 0)) {
+        return;
+    }
+    if (enabled == -1) {
+        enabled = 1;
+    }
+    if (enabled == -2) {
+        enabled = 0;
+        suppressTransient = 1;
     }
 
-    return -1;
+    newStatus = mainGetBit(gSaveGameMapObjGroupBits[mapId]);
+    oldStatus = newStatus;
+    if (enabled != 0) {
+        bit = 1 << groupBit;
+        newStatus |= bit;
+    } else {
+        bit = 1 << groupBit;
+        bit = ~bit;
+        newStatus &= bit;
+    }
+
+    mainSetBits(gSaveGameMapObjGroupBits[mapId], newStatus);
+    gSaveGameObjGroupCacheIdx[0] = mapId;
+    gSaveGameObjGroupCacheIdx[1] = newStatus;
+
+    if (enabled != 0) {
+        if ((oldStatus & (1 << groupBit)) == 0) {
+            for (i = 0; i < SAVEGAME_MAP_COUNT; i++) {
+                if (gSaveGameMapObjGroupBits[i] == gSaveGameMapObjGroupBits[mapId]) {
+                    gMapObjGroupStatuses[i] |= 1 << groupBit;
+                }
+            }
+        }
+    } else {
+        for (i = 0; i < SAVEGAME_MAP_COUNT; i++) {
+            if (gSaveGameMapObjGroupBits[i] == gSaveGameMapObjGroupBits[mapId]) {
+                gMapObjGroupStatuses[i] &= ~(1 << groupBit);
+            }
+        }
+
+        if (!suppressTransient) {
+            if (saveGame_findTransientMapBit(mapId, groupBit, gTransientMapBits) == -1) {
+                saveGame_addTransientMapBit(mapId, groupBit, gTransientMapBits);
+            }
+        }
+    }
 }
-char* getSaveFileName(void)
-{
-    return ((SaveGameData*)gSaveGameData)->playerName;
+
+int saveSelect_getInfo(void* outPtr) {
+    SaveSelectInfo* info;
+    u8 save[SAVEGAME_ACTIVE_SIZE];
+    int slot;
+    int i;
+    u8* taskIds;
+    u8 newFileFlag;
+
+    slot = 0;
+    do {
+        info = (SaveSelectInfo*)outPtr + slot;
+        if (loadSaveGame((u8)slot, save) != 0) {
+            newFileFlag = ((SaveGameData*)save)->newFileFlag;
+            info->valid = newFileFlag;
+            if (newFileFlag != 0) {
+                memcpy(info, ((SaveGameData*)save)->playerName, sizeof(info->name));
+
+                info->percentComplete =
+                    (u8)((((SaveGameData*)save)->completionScore * 100) / SAVEGAME_COMPLETION_SCORE_MAX);
+                if (((SaveGameData*)save)->completionScore > 0xb3) {
+                    info->rankA = 6;
+                    info->rankB = 4;
+                } else if (((SaveGameData*)save)->completionScore > 0xb0) {
+                    info->rankA = 5;
+                    info->rankB = 4;
+                } else if (((SaveGameData*)save)->completionScore > 0xa1) {
+                    info->rankA = 4;
+                    info->rankB = 4;
+                } else if (((SaveGameData*)save)->completionScore > 0x8a) {
+                    info->rankA = 4;
+                    info->rankB = 3;
+                } else if (((SaveGameData*)save)->completionScore > 0x81) {
+                    info->rankA = 3;
+                    info->rankB = 3;
+                } else if (((SaveGameData*)save)->completionScore > 0x71) {
+                    info->rankA = 3;
+                    info->rankB = 2;
+                } else if (((SaveGameData*)save)->completionScore > 0x62) {
+                    info->rankA = 2;
+                    info->rankB = 2;
+                } else if (((SaveGameData*)save)->completionScore > 0x48) {
+                    info->rankA = 2;
+                    info->rankB = 1;
+                } else if (((SaveGameData*)save)->completionScore > 0x3d) {
+                    info->rankA = 1;
+                    info->rankB = 1;
+                } else if (((SaveGameData*)save)->completionScore > 8) {
+                    info->rankA = 1;
+                    info->rankB = 0;
+                } else {
+                    info->rankA = 0;
+                    info->rankB = 0;
+                }
+
+                info->playTime = (u32)(((SaveGameData*)save)->playTime / 6e+01f);
+                info->taskTexts[0] = NULL;
+                info->taskTexts[1] = NULL;
+                info->taskTexts[2] = NULL;
+                info->taskTexts[3] = NULL;
+                info->taskTexts[4] = NULL;
+                taskIds = ((SaveGameData*)save)->taskHintIds;
+                for (i = 0; i < ((SaveGameData*)save)->taskCount; i++) {
+                    info->taskTexts[i] = gameTextGetPhrase(taskIds[i] + 0xf4, 0);
+                }
+                info->chaptersUnlocked = 0;
+                info->valid = ((SaveGameData*)save)->newFileFlag;
+            } else {
+                memset(info, 0, sizeof(SaveSelectInfo));
+            }
+        } else {
+            return 0;
+        }
+
+        slot++;
+    } while (slot < SAVEGAME_SLOT_COUNT);
+
+    return 1;
 }
 
 /* K&R definition: the header prototype passes slot as int (callers emit no
@@ -467,51 +643,48 @@ s8 slot;
     int i;
     u8* dst;
     u8 ch;
-    u8* save;
+    SaveGameData* save;
 
     defaultPos = gSaveGameDefaultPosition;
 
-    memset(gSaveGameData, 0, SAVEGAME_LIVE_BUFFER_SIZE);
-    if ((((SaveGameData*)gSaveGameWorkBuffer)->newFileFlag & 0x80) == 0)
-    {
+    memset(&gSaveGameState, 0, SAVEGAME_LIVE_BUFFER_SIZE);
+    if ((gSaveGameWorkBuffer->newFileFlag & 0x80) == 0) {
         memset(gSaveGameWorkBuffer, 0, SAVEGAME_ACTIVE_SIZE);
     }
 
-    save = gSaveGameData;
-    save[SAVEGAME_CURRENT_CHARACTER_OFFSET] = 0;
-    ((SaveGameData*)save)->characterStatus[0].health = 0xc;
-    ((SaveGameData*)save)->characterStatus[0].maxHealth = 0xc;
-    ((SaveGameData*)save)->characterStatus[0].maxMagic = 0x19;
-    ((SaveGameData*)save)->characterStatus[0].magic = 0;
-    ((SaveGameData*)save)->characterStatus[0].healCountMax = 1;
-    ((SaveGameData*)save)->characterPositions[0].mapDataFileId = -1;
-    ((SaveGameData*)save)->characterStatus[1].health = 0xc;
-    ((SaveGameData*)save)->characterStatus[1].maxHealth = 0xc;
-    ((SaveGameData*)save)->characterStatus[1].maxMagic = 0x19;
-    ((SaveGameData*)save)->characterStatus[1].magic = 0;
-    ((SaveGameData*)save)->characterStatus[1].healCountMax = 1;
-    ((SaveGameData*)save)->characterPositions[1].mapDataFileId = -1;
-    ((SaveGameData*)save)->trickyStats.maxEnergy = 0x14;
-    ((SaveGameData*)save)->camActionNo = -1;
-    ((SaveGameData*)save)->env.unk00 = 4.3e+04f;
-    ((SaveGameData*)save)->env.skyEnvfxActIds[0] = -1;
-    ((SaveGameData*)save)->env.skyEnvfxActIds[1] = -1;
-    ((SaveGameData*)save)->env.cloudActionEnvfxActId = -1;
-    ((SaveGameData*)save)->env.sky2EnvfxActId = -1;
-    ((SaveGameData*)save)->env.cloudEnvfxActIds[0] = -1;
-    ((SaveGameData*)save)->env.cloudEnvfxActIds[1] = -1;
-    ((SaveGameData*)save)->env.cloudEnvfxActIds[2] = -1;
-    ((SaveGameData*)save)->env.cloudStationary[0] = -1;
-    ((SaveGameData*)save)->env.cloudStationary[1] = -1;
-    ((SaveGameData*)save)->env.cloudStationary[2] = -1;
-    ((SaveGameData*)save)->env.envFlags = 9;
-    save[0x23] = 0;
-    save[SAVEGAME_NEW_FILE_FLAG_OFFSET] = 1;
+    save = &gSaveGameState.save;
+    save->currentCharacter = 0;
+    save->characterStatus[0].health = 0xc;
+    save->characterStatus[0].maxHealth = 0xc;
+    save->characterStatus[0].maxMagic = 0x19;
+    save->characterStatus[0].magic = 0;
+    save->characterStatus[0].healCountMax = 1;
+    save->characterPositions[0].mapDataFileId = -1;
+    save->characterStatus[1].health = 0xc;
+    save->characterStatus[1].maxHealth = 0xc;
+    save->characterStatus[1].maxMagic = 0x19;
+    save->characterStatus[1].magic = 0;
+    save->characterStatus[1].healCountMax = 1;
+    save->characterPositions[1].mapDataFileId = -1;
+    save->trickyStats.maxEnergy = 0x14;
+    save->camActionNo = -1;
+    save->env.unk00 = 4.3e+04f;
+    save->env.skyEnvfxActIds[0] = -1;
+    save->env.skyEnvfxActIds[1] = -1;
+    save->env.cloudActionEnvfxActId = -1;
+    save->env.sky2EnvfxActId = -1;
+    save->env.cloudEnvfxActIds[0] = -1;
+    save->env.cloudEnvfxActIds[1] = -1;
+    save->env.cloudEnvfxActIds[2] = -1;
+    save->env.cloudStationary[0] = -1;
+    save->env.cloudStationary[1] = -1;
+    save->env.cloudStationary[2] = -1;
+    save->env.envFlags = 9;
+    save->unknown23 = 0;
+    save->newFileFlag = 1;
 
-    for (i = 0; i < SAVEGAME_MAP_COUNT; i++)
-    {
-        if (gSaveGameMapActBits[i] != 0)
-        {
+    for (i = 0; i < SAVEGAME_MAP_COUNT; i++) {
+        if (gSaveGameMapActBits[i] != 0) {
             (*gMapEventInterface)->setMapAct(i, 1);
         }
     }
@@ -527,667 +700,275 @@ s8 slot;
     SaveGame_gplaySetObjGroupStatus(0x13, 0x16, 1);
     mainSetBits(GAMEBIT_ITEM_Firefly_Disabled, 1);
 
-    SAVEGAME_CHARACTER_POSITION(gSaveGameData)->x = defaultPos.x;
-    ((SaveGameData*)(gSaveGameData + gSaveGameData[SAVEGAME_CURRENT_CHARACTER_OFFSET] * 0x10))
-        ->characterPositions[0]
-        .y = defaultPos.y;
-    ((SaveGameData*)(gSaveGameData + gSaveGameData[SAVEGAME_CURRENT_CHARACTER_OFFSET] * 0x10))
-        ->characterPositions[0]
-        .z = defaultPos.z;
-    ((SaveGameData*)gSaveGameData)->completionScore = 1;
+    SAVEGAME_CHARACTER_POSITION(&gSaveGameState.save)->x = defaultPos.x;
+    gSaveGameState.save.characterPositions[gSaveGameState.save.currentCharacter].y = defaultPos.y;
+    gSaveGameState.save.characterPositions[gSaveGameState.save.currentCharacter].z = defaultPos.z;
+    gSaveGameState.save.completionScore = 1;
 
-    if (name != NULL)
-    {
-        dst = (u8*)((SaveGameData*)gSaveGameData)->playerName;
-        do
-        {
+    if (name != NULL) {
+        dst = (u8*)gSaveGameState.save.playerName;
+        do {
             ch = *(u8*)name;
             name++;
             *dst++ = ch;
         } while (ch != '\0');
-    }
-    else
-    {
-        ((SaveGameData*)gSaveGameData)->playerName[0] = 'F';
-        ((SaveGameData*)gSaveGameData)->playerName[1] = 'O';
-        ((SaveGameData*)gSaveGameData)->playerName[2] = 'X';
-        ((SaveGameData*)gSaveGameData)->playerName[3] = '\0';
+    } else {
+        gSaveGameState.save.playerName[0] = 'F';
+        gSaveGameState.save.playerName[1] = 'O';
+        gSaveGameState.save.playerName[2] = 'X';
+        gSaveGameState.save.playerName[3] = '\0';
     }
 
-    memcpy(gSaveGameWorkBuffer, gSaveGameData, SAVEGAME_ACTIVE_SIZE);
-    if (slot != -1)
-    {
+    memcpy(gSaveGameWorkBuffer, &gSaveGameState.save, SAVEGAME_ACTIVE_SIZE);
+    if (slot != -1) {
         gSaveGameCurrentSlot = slot;
-        if (name != NULL)
-        {
+        if (name != NULL) {
             return _saveGame((u8)slot, gSaveGameWorkBuffer, saveData);
         }
     }
     return 0;
 }
 
-int saveSelect_getInfo(void* outPtr)
-{
-    FrontendSaveSlot* info;
-    u8 save[SAVEGAME_ACTIVE_SIZE];
-    int slot;
-    int i;
-    u8* taskIds;
-    u8 newFileFlag;
-
-    slot = 0;
-    do
-    {
-        info = (FrontendSaveSlot*)outPtr + slot;
-        if (loadSaveGame((u8)slot, save) != 0)
-        {
-            newFileFlag = ((SaveGameData*)save)->newFileFlag;
-            info->isOccupied = newFileFlag;
-            if (newFileFlag != 0)
-            {
-                memcpy(info, ((SaveGameData*)save)->playerName, sizeof(info->name));
-
-                info->completionPercent =
-                    (u8)((((SaveGameData*)save)->completionScore * 100) / SAVEGAME_COMPLETION_SCORE_MAX);
-                if (((SaveGameData*)save)->completionScore > 0xb3)
-                {
-                    info->rankA = 6;
-                    info->rankB = 4;
-                }
-                else if (((SaveGameData*)save)->completionScore > 0xb0)
-                {
-                    info->rankA = 5;
-                    info->rankB = 4;
-                }
-                else if (((SaveGameData*)save)->completionScore > 0xa1)
-                {
-                    info->rankA = 4;
-                    info->rankB = 4;
-                }
-                else if (((SaveGameData*)save)->completionScore > 0x8a)
-                {
-                    info->rankA = 4;
-                    info->rankB = 3;
-                }
-                else if (((SaveGameData*)save)->completionScore > 0x81)
-                {
-                    info->rankA = 3;
-                    info->rankB = 3;
-                }
-                else if (((SaveGameData*)save)->completionScore > 0x71)
-                {
-                    info->rankA = 3;
-                    info->rankB = 2;
-                }
-                else if (((SaveGameData*)save)->completionScore > 0x62)
-                {
-                    info->rankA = 2;
-                    info->rankB = 2;
-                }
-                else if (((SaveGameData*)save)->completionScore > 0x48)
-                {
-                    info->rankA = 2;
-                    info->rankB = 1;
-                }
-                else if (((SaveGameData*)save)->completionScore > 0x3d)
-                {
-                    info->rankA = 1;
-                    info->rankB = 1;
-                }
-                else if (((SaveGameData*)save)->completionScore > 8)
-                {
-                    info->rankA = 1;
-                    info->rankB = 0;
-                }
-                else
-                {
-                    info->rankA = 0;
-                    info->rankB = 0;
-                }
-
-                info->playTimeSeconds = (u32)(((SaveGameData*)save)->playTime / 6e+01f);
-                info->taskTexts[0] = NULL;
-                info->taskTexts[1] = NULL;
-                info->taskTexts[2] = NULL;
-                info->taskTexts[3] = NULL;
-                info->taskTexts[4] = NULL;
-                taskIds = ((SaveGameData*)save)->taskHintIds;
-                for (i = 0; i < ((SaveGameData*)save)->taskCount; i++)
-                {
-                    info->taskTexts[i] = gameTextGetPhrase(taskIds[i] + 0xf4, 0);
-                }
-                info->chaptersUnlocked = 0;
-                info->isOccupied = ((SaveGameData*)save)->newFileFlag;
-            }
-            else
-            {
-                memset(info, 0, sizeof(FrontendSaveSlot));
-            }
-        }
-        else
-        {
-            return 0;
-        }
-
-        slot++;
-    } while (slot < SAVEGAME_SLOT_COUNT);
-
-    return 1;
+char* getSaveFileName(void) {
+    return gSaveGameState.save.playerName;
 }
 
-void SaveGame_gplaySetObjGroupStatus(int mapId, int groupBit, int enabled)
-{
-    u8 createTransient;
-    u32 newStatus;
-    int oldStatus;
-    u32 bit;
+int insertHighScore(u8 slot, u8 flag, u32 score, u8* initials) {
+    int rank;
+    int off;
     int i;
 
-    createTransient = 0;
-
-    if (mapId >= SAVEGAME_EXTENDED_MAP_THRESHOLD)
-    {
-        mapId = gExtendedMapActLookup[mapId - SAVEGAME_EXTENDED_MAP_THRESHOLD];
-    }
-    if (!(mapId < SAVEGAME_MAP_COUNT && gSaveGameMapObjGroupBits[mapId] != 0))
-    {
-        return;
-    }
-    {
-        if (enabled == -1)
-        {
-            enabled = 1;
-        }
-        if (enabled == -2)
-        {
-            enabled = 0;
-            createTransient = 1;
-        }
-
-        newStatus = mainGetBit(gSaveGameMapObjGroupBits[mapId]);
-        oldStatus = newStatus;
-        if (enabled != 0)
-        {
-            bit = 1 << groupBit;
-            newStatus = newStatus | bit;
-        }
-        else
-        {
-            bit = 1 << groupBit;
-            bit = ~bit;
-            newStatus = newStatus & bit;
-        }
-
-        mainSetBits(gSaveGameMapObjGroupBits[mapId], newStatus);
-        gSaveGameObjGroupCacheIdx[0] = mapId;
-        gSaveGameObjGroupCacheIdx[1] = newStatus;
-
-        if (enabled != 0)
-        {
-            if ((oldStatus & (1 << groupBit)) == 0)
-            {
-                for (i = 0; i < SAVEGAME_MAP_COUNT; i++)
-                {
-                    if (gSaveGameMapObjGroupBits[i] == gSaveGameMapObjGroupBits[mapId])
-                    {
-                        gMapObjGroupStatuses[i] |= 1 << groupBit;
-                    }
-                }
-            }
-        }
-        else
-        {
-            for (i = 0; i < SAVEGAME_MAP_COUNT; i++)
-            {
-                if (gSaveGameMapObjGroupBits[i] == gSaveGameMapObjGroupBits[mapId])
-                {
-                    gMapObjGroupStatuses[i] &= ~(1 << groupBit);
-                }
+    rank = 0;
+    off = slot * SAVE_SCORE_FILE_STRIDE;
+    for (; rank < SAVE_SCORE_ENTRY_COUNT; rank++) {
+        if (score > ((SaveData*)saveData)->scores[slot][rank].score) {
+            for (i = SAVE_SCORE_ENTRY_COUNT - 1; i > rank; i--) {
+                ((SaveData*)saveData)->scores[slot][i].score = ((SaveData*)saveData)->scores[slot][i - 1].score;
+                ((SaveData*)saveData)->scores[slot][i].flag = ((SaveData*)saveData)->scores[slot][i - 1].flag;
+                ((SaveData*)saveData)->scores[slot][i].initials[0] =
+                    ((SaveData*)saveData)->scores[slot][i - 1].initials[0];
+                ((SaveData*)saveData)->scores[slot][i].initials[1] =
+                    ((SaveData*)saveData)->scores[slot][i - 1].initials[1];
+                ((SaveData*)saveData)->scores[slot][i].initials[2] =
+                    ((SaveData*)saveData)->scores[slot][i - 1].initials[2];
+                ((SaveData*)saveData)->scores[slot][i].initials[3] =
+                    ((SaveData*)saveData)->scores[slot][i - 1].initials[3];
             }
 
-            if (!createTransient)
-            {
-                if (saveGame_findTransientMapBitIn(mapId, groupBit) == -1)
-                {
-                    saveGame_addTransientMapBit(mapId, groupBit);
-                }
-            }
+            ((SaveData*)saveData)->scores[slot][rank].score = score;
+            ((SaveData*)saveData)->scores[slot][rank].flag = flag;
+            ((SaveData*)(saveData + off))->scores[0][rank].initials[0] = initials[0];
+            ((SaveData*)(saveData + off))->scores[0][rank].initials[1] = initials[1];
+            ((SaveData*)(saveData + off))->scores[0][rank].initials[2] = initials[2];
+            ((SaveData*)(saveData + off))->scores[0][rank].initials[3] = initials[3];
+            return rank;
         }
     }
+
+    return -1;
 }
 
-void SaveGame_updateTransientMapBits(void)
-{
-    int i;
-    for (i = 0; i < SAVEGAME_TRANSIENT_MAP_BIT_COUNT; i++)
-    {
-        if (gTransientMapBits[i].mapId != -1)
-        {
-            gTransientMapBits[i].timer--;
-            if (gTransientMapBits[i].timer <= 0)
-            {
-                gTransientMapBits[i].mapId = -1;
-            }
-        }
-    }
+void* getHighScoreEntry(u8 fileIdx, u8 rank) {
+    return &((SaveData*)saveData)->scores[fileIdx][rank];
 }
 
-s8 SaveGame_findTransientMapBit(int mapId, int shift)
-{
-    return saveGame_findTransientMapBitIn(mapId, shift);
-}
+int trySaveGame(int slot) {
+    int loaded;
 
-void mapClearBit(int idx, int bit)
-{
-    if (idx >= SAVEGAME_EXTENDED_MAP_THRESHOLD)
-        idx = gExtendedMapActLookup[idx - SAVEGAME_EXTENDED_MAP_THRESHOLD];
-    gMapObjGroupStatuses[idx] &= ~(1 << bit);
-}
-
-void SaveGame_resetObjGroups(int idx)
-{
-    if (idx >= SAVEGAME_EXTENDED_MAP_THRESHOLD)
-        idx = gExtendedMapActLookup[idx - SAVEGAME_EXTENDED_MAP_THRESHOLD];
-    gMapObjGroupStatuses[idx] = 0;
-}
-
-u32 SaveGame_mapGetObjGroups(int idx)
-{
-    if (idx >= SAVEGAME_EXTENDED_MAP_THRESHOLD)
-        idx = gExtendedMapActLookup[idx - SAVEGAME_EXTENDED_MAP_THRESHOLD];
-    return gMapObjGroupStatuses[idx];
-}
-
-void SaveGame_mapUpdateObjGroups(int idx)
-{
-    u16 bit;
-    if (idx >= SAVEGAME_EXTENDED_MAP_THRESHOLD)
-        idx = gExtendedMapActLookup[idx - SAVEGAME_EXTENDED_MAP_THRESHOLD];
-    bit = gSaveGameMapObjGroupBits[idx];
-    if (bit != 0)
-    {
-        gMapObjGroupStatuses[idx] = mainGetBit(bit);
-    }
-}
-u16 SaveGame_getMapObjGroupBit(int idx)
-{
-    return gSaveGameMapObjGroupBits[idx];
-}
-
-int SaveGame_gplayGetObjGroupStatus(int idx, int shift)
-{
-    if (idx >= SAVEGAME_EXTENDED_MAP_THRESHOLD)
-        idx = gExtendedMapActLookup[idx - SAVEGAME_EXTENDED_MAP_THRESHOLD];
-    if (idx != gSaveGameObjGroupCacheIdx[0])
-    {
-        gSaveGameObjGroupCacheIdx[0] = idx;
-        gSaveGameObjGroupCacheIdx[1] = mainGetBit(gSaveGameMapObjGroupBits[idx]);
-    }
-    return (gSaveGameObjGroupCacheIdx[1] >> shift) & 1;
-}
-
-u8 SaveGame_getMapAct(int idx)
-{
-    if (idx >= SAVEGAME_EXTENDED_MAP_THRESHOLD)
-        idx = gExtendedMapActLookup[idx - SAVEGAME_EXTENDED_MAP_THRESHOLD];
-    if (idx != gSaveGameMapActCacheIdx[0])
-    {
-        gSaveGameMapActCacheIdx[0] = idx;
-        if (idx < 0 || idx >= SAVEGAME_MAP_COUNT || gSaveGameMapActBits[idx] == 0)
-        {
-            *((s8*)&gSaveGameMapActCacheIdx + 1) = 0;
-        }
-        else
-        {
-            *((s8*)&gSaveGameMapActCacheIdx + 1) = mainGetBit(gSaveGameMapActBits[idx]);
-        }
-    }
-    return *((u8*)&gSaveGameMapActCacheIdx + 1);
-}
-
-void SaveGame_gplaySetAct(int idx, int act)
-{
-    int j;
-    u16 bit;
-    if (idx >= SAVEGAME_EXTENDED_MAP_THRESHOLD)
-        idx = gExtendedMapActLookup[idx - SAVEGAME_EXTENDED_MAP_THRESHOLD];
-    mainSetBits(gSaveGameMapActBits[idx], act);
-    gSaveGameMapActCacheIdx[0] = idx;
-    *((s8*)&gSaveGameMapActCacheIdx + 1) = act;
-    j = idx;
-    if (j >= SAVEGAME_EXTENDED_MAP_THRESHOLD)
-        j = gExtendedMapActLookup[j - SAVEGAME_EXTENDED_MAP_THRESHOLD];
-    bit = gSaveGameMapObjGroupBits[j];
-    if (bit != 0)
-    {
-        gMapObjGroupStatuses[j] = mainGetBit(bit);
-    }
-}
-
-void SaveGame_setMapActLut(int val, int idx)
-{
-    gExtendedMapActLookup[idx - SAVEGAME_EXTENDED_MAP_THRESHOLD] = val;
-}
-
-void updateSavedHealth(void)
-{
-    int idx = ((SaveGameData*)gSaveGameData)->currentCharacter;
-    ((SaveGameData*)gSaveGameData)->characterStatus[idx].health =
-        ((SaveGameData*)gSaveGameWorkBuffer)->characterStatus[idx].health;
-}
-f32 SaveGame_getPlayTime(void)
-{
-    return ((SaveGameData*)gSaveGameData)->playTime;
-}
-
-void SaveGame_updateTimes(void)
-{
-    u8* p;
-    int i;
-    u8* base;
-    s16 cnt;
-    i = 0;
-    base = gSaveGameData;
-    ((SaveGameData*)base)->playTime = ((SaveGameData*)base)->playTime + timeDelta;
-    p = base;
-    while (i < ((SaveGameData*)base)->timeEntryCount)
-    {
-        if (((SaveGameData*)base)->playTime > ((SaveGameData*)p)->timeEntries[0].time)
-        {
-            cnt = (((SaveGameData*)base)->timeEntryCount -= 1);
-            ((SaveGameTimeEntry*)(p + 0x6f0))->objId = ((SaveGameTimeEntry*)(base + 0x6f0))[cnt].objId;
-            ((SaveGameTimeEntry*)(p + 0x6f0))->time = ((SaveGameTimeEntry*)(base + 0x6f0))[((SaveGameData*)base)->timeEntryCount].time;
-        }
-        else
-        {
-            p += 8;
-            i++;
-        }
-    }
-    if (((SaveGameData*)gSaveGameData)->taskCount > 5)
-        *(u8*)0 = 0; /* assert: task count <= 5 */
-    if (((SaveGameData*)gSaveGameWorkBuffer)->taskCount > 5)
-        *(u8*)0 = 0; /* assert: task count <= 5 */
-}
-
-f32 SaveGame_gplayGetTimeRemaining(int id)
-{
-    s16 count;
-    u8* p;
-    int i;
-    if (id == -1)
-        return 0.0f;
-    i = 0;
-    p = gSaveGameData;
-    count = ((SaveGameData*)p)->timeEntryCount;
-    for (; i < count; i++)
-    {
-        if (((SaveGameData*)p)->timeEntries[0].objId == id)
-        {
-            p = gSaveGameData;
-            return ((SaveGameTimeEntry*)(p + 0x6f0))[i].time - ((SaveGameData*)p)->playTime;
-        }
-        p += 8;
-    }
-    return 0.0f;
-}
-
-int SaveGame_gplayDidTimeExpire(int id)
-{
-    u8* p;
-    s16 count;
-    int i;
-    if (id == -1)
-        return 1;
-    p = gSaveGameData;
-    count = ((SaveGameData*)p)->timeEntryCount;
-    for (i = 0; i < count; i++)
-    {
-        if (((SaveGameData*)p)->timeEntries[0].objId == id)
-            return 0;
-        p += 8;
-    }
-    return 1;
-}
-
-void SaveGame_gplayAddTime(int id, f32 time)
-{
-    SaveGameData* base;
-    s16 count;
-    int i;
-    f32 total;
-    if (id == -1)
-        return;
-    base = (SaveGameData*)gSaveGameData;
-    count = base->timeEntryCount;
-    if (count == 0x100)
-        return;
-    total = 2e+01f * time;
-    total += base->playTime;
-    i = 0;
-    for (; i < count; i++)
-    {
-        if (base->timeEntries[i].objId == id)
-            break;
-    }
-    if (i == count)
-    {
-        base->timeEntryCount++;
-    }
-    base->timeEntries[i].objId = id;
-    base->timeEntries[i].time = total;
-}
-
-TrickyStats* SaveGame_getTrickyStats(void)
-{
-    return &((SaveGameData*)gSaveGameData)->trickyStats;
-}
-
-void* SaveGame_getCurCharPos(void)
-{
-    int idx = ((SaveGameData*)gSaveGameData)->currentCharacter;
-    return &((SaveGameData*)gSaveGameData)->characterPositions[idx];
-}
-
-void* SaveGame_getPlayerStats(void)
-{
-    int idx = ((SaveGameData*)gSaveGameData)->currentCharacter;
-    return gSaveGameData + idx * 12;
-}
-void SaveGame_setCharacter(u8 c)
-{
-    ((SaveGameData*)gSaveGameData)->currentCharacter = c;
-}
-u8 SaveGame_getCurChar(void)
-{
-    return ((SaveGameData*)gSaveGameData)->currentCharacter;
-}
-void* SaveGame_getState(void)
-{
-    return gSaveGameData;
-}
-
-void loadMapForCurrentSaveGame(void)
-{
-    SaveGameData* base;
-    gSaveGameMapActCacheIdx[0] = -1;
-    gSaveGameObjGroupCacheIdx[0] = -1;
-    unlockLevel(0, 0, 1);
-    memset((char*)gSaveGameData + 0x6ec, 0, 0x884);
-    cutsceneExit();
-    audioStopByMask(7);
-    stopRumble2();
-    resetYbutton();
-    base = (SaveGameData*)((char*)gSaveGameData + ((SaveGameData*)gSaveGameData)->currentCharacter * 16);
-    mapLoadByCoords(base->characterPositions[0].x, base->characterPositions[0].y,
-                    base->characterPositions[0].z, base->characterPositions[0].mapLayer);
-    if (getCurUiDll() != 4)
-    {
-        loadUiDll(1);
-    }
-    screenTransition_holdThenFadeIn(0x1e, 1);
-    saveGameLoadStatus = 2;
-}
-
-s32 SaveGame_gplayGetRestartGameNotCleared(void)
-{
-    return pRestartPoint != 0;
-}
-
-void SaveGame_gplayClearRestartPoint(void)
-{
-    if (pRestartPoint != 0)
-    {
-        mm_free((void*)pRestartPoint);
-        pRestartPoint = 0;
-    }
-}
-
-void SaveGame_gplayGotoRestartPoint(void)
-{
-    if (pRestartPoint != 0)
-    {
-        memcpy(gSaveGameData, (void*)pRestartPoint, SAVEGAME_ACTIVE_SIZE);
-    }
-    else
-    {
-        memcpy(gSaveGameData, gSaveGameWorkBuffer, SAVEGAME_ACTIVE_SIZE);
-    }
-    loadMapForCurrentSaveGame();
-}
-
-void SaveGame_gplayRestartPoint(f32* pos, s16 angle, int b691, int flag)
-{
-    int healed = 0;
-    if (pRestartPoint == 0)
-    {
-        pRestartPoint = mmAlloc(SAVEGAME_ACTIVE_SIZE, 0xffff00ff, 0);
-        if (pRestartPoint == 0)
-            return;
-    }
-    if (flag != 0)
-    {
-        mainSetBits(GAMEBIT_CF_DoStandUpAnim, 1);
-        if (Player_GetCurrentHealth((uintptr_t)Obj_GetPlayerObject()) > 1)
-        {
-            playerAddHealth(Obj_GetPlayerObject(), -1);
-            healed = 1;
-        }
-    }
-    memcpy(pRestartPoint, gSaveGameData, SAVEGAME_ACTIVE_SIZE);
-    SAVEGAME_CHARACTER_POSITION((u8*)pRestartPoint)->x = pos[0];
-    SAVEGAME_CHARACTER_POSITION((u8*)pRestartPoint)->y = pos[1];
-    SAVEGAME_CHARACTER_POSITION((u8*)pRestartPoint)->z = pos[2];
-    SAVEGAME_CHARACTER_POSITION((u8*)pRestartPoint)->angle = (s8)(angle >> 8);
-    ((SaveGameCharacterPosition*)((u8*)pRestartPoint +
-                                  SAVEGAME_CHARACTER_POSITION_OFFSET))[gSaveGameData[SAVEGAME_CURRENT_CHARACTER_OFFSET]]
-        .mapLayer = b691;
-    mainSetBits(GAMEBIT_CF_DoStandUpAnim, 0);
-    if (flag != 0 && healed != 0)
-    {
-        playerAddHealth(Obj_GetPlayerObject(), 1);
-    }
-}
-
-void SaveGame_gplayGotoSavegame(void)
-{
-    if (((SaveGameData*)gSaveGameWorkBuffer)->characterStatus[0].health < 1)
-        ((SaveGameData*)gSaveGameWorkBuffer)->characterStatus[0].health = 1;
-    if (((SaveGameData*)gSaveGameWorkBuffer)->characterStatus[1].health < 1)
-        ((SaveGameData*)gSaveGameWorkBuffer)->characterStatus[1].health = 1;
-    memcpy(gSaveGameData, gSaveGameWorkBuffer, SAVEGAME_ACTIVE_SIZE);
-    loadMapForCurrentSaveGame();
-}
-
-void SaveGame_gplaySavePoint(f32* pos, s16 angle, int flags, int mapLayer)
-{
-    u8* base;
-    if (flags & 4)
-    {
-        gSaveGameData[0x22] = 0;
-    }
-    base = gSaveGameData;
-    if (base[0x22] == 0)
-    {
-        if (flags & 1)
-        {
-            memcpy(gSaveGameWorkBuffer, base, 0x5d8);
-            if (pRestartPoint != 0)
-            {
-                memcpy(pRestartPoint, gSaveGameData, 0x5d8);
-            }
-        }
-        else
-        {
-            SAVEGAME_CHARACTER_POSITION(base)->x = pos[0];
-            SAVEGAME_CHARACTER_POSITION(base)->y = pos[1];
-            SAVEGAME_CHARACTER_POSITION(base)->z = pos[2];
-            SAVEGAME_CHARACTER_POSITION(base)->angle = (s8)(angle >> 8);
-            SAVEGAME_CHARACTER_POSITION(base)->mapLayer = mapLayer;
-            memcpy(gSaveGameWorkBuffer, base, SAVEGAME_ACTIVE_SIZE);
-            if (pRestartPoint != 0)
-            {
-                mm_free((void*)pRestartPoint);
-                pRestartPoint = 0;
-            }
-        }
-        if (flags & 2)
-        {
-            base[0x22] = 1;
-        }
-    }
-}
-
-void SaveGame_func08_nop(void)
-{
-}
-
-void SaveGame_release(void)
-{
-    if (pRestartPoint != 0)
-        mm_free((void*)pRestartPoint);
-}
-
-void SaveGame_initialise(void)
-{
-    SaveData* options = (SaveData*)saveData;
-
-    memset(gSaveGameData, 0, SAVEGAME_LIVE_BUFFER_SIZE);
-    if (!(((SaveGameData*)gSaveGameWorkBuffer)->newFileFlag & 0x80))
-    {
+    gSaveGameCurrentSlot = slot;
+    memset(&gSaveGameState, 0, SAVEGAME_LIVE_BUFFER_SIZE);
+    if ((gSaveGameWorkBuffer->newFileFlag & 0x80) == 0) {
         memset(gSaveGameWorkBuffer, 0, SAVEGAME_ACTIVE_SIZE);
     }
-    pRestartPoint = 0;
-    gSaveGameMapActCacheIdx[0] = -1;
-    gSaveGameObjGroupCacheIdx[0] = -1;
-    memset(saveData, 0, SAVE_DATA_SIZE);
-    options->widescreenEnabled = 0;
-    options->subtitlesEnabled = 1;
-    options->rumbleEnabled = 1;
-    options->optionsValid = 1;
-    options->musicVolume = SAVEGAME_DEFAULT_VOLUME;
-    options->sfxVolume = SAVEGAME_DEFAULT_VOLUME;
-    options->speechVolume = SAVEGAME_DEFAULT_VOLUME;
-    gTransientMapBits[0].mapId = -1;
-    gTransientMapBits[1].mapId = -1;
-    gTransientMapBits[2].mapId = -1;
-    gTransientMapBits[3].mapId = -1;
-    gTransientMapBits[4].mapId = -1;
-    gTransientMapBits[5].mapId = -1;
-    gTransientMapBits[6].mapId = -1;
-    gTransientMapBits[7].mapId = -1;
-    gTransientMapBits[8].mapId = -1;
-    gTransientMapBits[9].mapId = -1;
-    gTransientMapBits[10].mapId = -1;
-    gTransientMapBits[11].mapId = -1;
-    gTransientMapBits[12].mapId = -1;
-    gTransientMapBits[13].mapId = -1;
-    gTransientMapBits[14].mapId = -1;
-    gTransientMapBits[15].mapId = -1;
-    gTransientMapBits[16].mapId = -1;
-    gTransientMapBits[17].mapId = -1;
-    gTransientMapBits[18].mapId = -1;
-    gTransientMapBits[19].mapId = -1;
+
+    loaded = loadSaveGame((u8)gSaveGameCurrentSlot, gSaveGameWorkBuffer);
+    if (loaded != 0) {
+        if (gSaveGameWorkBuffer->newFileFlag == 0) {
+            loaded = gplayNewGame(sGameplayFoxName, (u8)gSaveGameCurrentSlot);
+        } else {
+            memcpy(&gSaveGameState.save, gSaveGameWorkBuffer, SAVEGAME_ACTIVE_SIZE);
+        }
+    } else {
+        gplayNewGame(sGameplayFoxName, -1);
+    }
+    return loaded;
+}
+
+int getSaveGameLoadStatus(void) {
+    return saveGameLoadStatus;
+}
+
+s32 isSaveGameLoading(void) {
+    return saveGameLoadStatus == 2;
+}
+
+void setSaveGameLoadingFlag(void) {
+    if (saveGameLoadStatus == 2) {
+        saveGameLoadStatus = 1;
+    }
+}
+
+void clearSaveGameLoadingFlag(void) {
+    saveGameLoadStatus = 0x0;
+}
+
+void saveGame_save(void) {
+    if (gSaveGameState.save.savePointLocked == 0) {
+        memcpy(gSaveGameWorkBuffer, &gSaveGameState.save, 0x564);
+        if (pRestartPoint != 0) {
+            memcpy(pRestartPoint, &gSaveGameState.save, 0x564);
+        }
+    }
+    if (gSaveGameCurrentSlot == -1) {
+        gSaveGameCurrentSlot = 0;
+    }
+    if (gSaveGameWorkBuffer->characterStatus[0].health < 1) {
+        gSaveGameWorkBuffer->characterStatus[0].health = 1;
+    }
+    if (gSaveGameWorkBuffer->characterStatus[1].health < 1) {
+        gSaveGameWorkBuffer->characterStatus[1].health = 1;
+    }
+    _saveGame((u8)gSaveGameCurrentSlot, gSaveGameWorkBuffer, saveData);
+}
+
+void titleDoLoadSave(void) {
+    OSSetSaveRegion(0, 0);
+    gSaveGameCurrentSlot = (s8)((gSaveGameWorkBuffer->newFileFlag & 0x60) >> 5);
+    gSaveGameWorkBuffer->newFileFlag = gSaveGameWorkBuffer->newFileFlag & ~0xE0;
+    (*gMapEventInterface)->gotoSavegame();
+}
+
+void gplaySaveGame(int param) {
+    gSaveGameState.save.newFileFlag = 0;
+    gSaveGameCurrentSlot = param;
+    if (gSaveGameState.save.savePointLocked == 0) {
+        memcpy(gSaveGameWorkBuffer, &gSaveGameState.save, 0x564);
+        if (pRestartPoint != 0) {
+            memcpy(pRestartPoint, &gSaveGameState.save, 0x564);
+        }
+    }
+    if (gSaveGameCurrentSlot == -1) {
+        gSaveGameCurrentSlot = 0;
+    }
+    if (gSaveGameWorkBuffer->characterStatus[0].health < 1) {
+        gSaveGameWorkBuffer->characterStatus[0].health = 1;
+    }
+    if (gSaveGameWorkBuffer->characterStatus[1].health < 1) {
+        gSaveGameWorkBuffer->characterStatus[1].health = 1;
+    }
+    _saveGame((u8)gSaveGameCurrentSlot, gSaveGameWorkBuffer, saveData);
+}
+
+int loadGameOptions(void) {
+    int loadResult;
+
+    loadResult = maybeTryLoadSave(saveData);
+    if ((loadResult == 0) || (((SaveData*)saveData)->optionsValid == 0)) {
+#if defined(VERSION_GSAP01) || defined(VERSION_GSAP01_rev1)
+        saveFileStruct_resetOptions();
+#else
+        memset(saveData, 0, SAVE_DATA_SIZE);
+        ((SaveData*)saveData)->widescreenEnabled = 0;
+        ((SaveData*)saveData)->subtitlesEnabled = 1;
+        ((SaveData*)saveData)->rumbleEnabled = 1;
+        ((SaveData*)saveData)->optionsValid = 1;
+        ((SaveData*)saveData)->musicVolume = SAVEGAME_DEFAULT_VOLUME;
+        ((SaveData*)saveData)->sfxVolume = SAVEGAME_DEFAULT_VOLUME;
+        ((SaveData*)saveData)->speechVolume = SAVEGAME_DEFAULT_VOLUME;
+#endif
+    }
+    return loadResult;
+}
+
+#if defined(VERSION_GSAP01) || defined(VERSION_GSAP01_rev1)
+void saveGameOptions(void) {
+    cardWriteOptions(saveData);
+}
+#endif
+
+SaveGameEnvState* saveGameGetEnvState(void) {
+    return &gSaveGameState.save.env;
+}
+
+s32 SaveGame_getCamActionNo(void) {
+    return gSaveGameState.save.camActionNo;
+}
+
+void SaveGame_setCamActionNo(s16 actionNo) {
+    gSaveGameState.save.camActionNo = actionNo;
+}
+
+void saveGame_saveObjectPos(GameObject* obj) {
+    int objectId;
+    int i;
+    if ((obj->anim.flags & OBJANIM_FLAG_OWNS_PLACEMENT_DATA) != 0 || (s32)saveGameLoadStatus != 0) {
+        return;
+    }
+    for (i = 0; i < SAVEGAME_OBJECT_POSITION_COUNT; i++) {
+        objectId = gSaveGameState.save.positions[i].objectId;
+        if (objectId == 0) {
+            break;
+        }
+        if (((SaveGameRomListPosition*)obj->anim.placementData)->objectId == objectId) {
+            break;
+        }
+    }
+    if (i == SAVEGAME_OBJECT_POSITION_COUNT) {
+        return;
+    }
+    gSaveGameState.save.positions[i].objectId = ((SaveGameRomListPosition*)obj->anim.placementData)->objectId;
+    gSaveGameState.save.positions[i].x = obj->anim.localPosX;
+    gSaveGameState.save.positions[i].y = obj->anim.localPosY;
+    gSaveGameState.save.positions[i].z = obj->anim.localPosZ;
+    ((SaveGameRomListPosition*)obj->anim.placementData)->x = obj->anim.localPosX;
+    ((SaveGameRomListPosition*)obj->anim.placementData)->y = obj->anim.localPosY;
+    ((SaveGameRomListPosition*)obj->anim.placementData)->z = obj->anim.localPosZ;
+}
+
+void saveGame_unsaveObjectPos(GameObject* obj) {
+    int i;
+    u32 objectId;
+
+    if ((obj->anim.flags & OBJANIM_FLAG_OWNS_PLACEMENT_DATA) != 0 || (s32)saveGameLoadStatus != 0) {
+        return;
+    }
+
+    for (i = 0; i < SAVEGAME_OBJECT_POSITION_COUNT; i++) {
+        objectId = ((SaveGameRomListPosition*)obj->anim.placementData)->objectId;
+        if (objectId == gSaveGameState.save.positions[i].objectId) {
+            break;
+        }
+    }
+    if (i == SAVEGAME_OBJECT_POSITION_COUNT) {
+        return;
+    }
+
+    for (; i < SAVEGAME_OBJECT_POSITION_COUNT - 1; i++) {
+        gSaveGameState.save.positions[i].objectId = gSaveGameState.save.positions[i + 1].objectId;
+        gSaveGameState.save.positions[i].x = gSaveGameState.save.positions[i + 1].x;
+        gSaveGameState.save.positions[i].y = gSaveGameState.save.positions[i + 1].y;
+        gSaveGameState.save.positions[i].z = gSaveGameState.save.positions[i + 1].z;
+    }
+    /* Retail writes beyond live state into unrelated BSS; preserve the bug. */
+    *(u32*)((u8*)&gSaveGameState + SAVEGAME_OBJECT_POSITION_OVERRUN_OFFSET) = 0;
+}
+
+int saveGame_restoreObjectPosToRomList(void* objectData) {
+    SaveGameRomListPosition* object = objectData;
+    SaveGameData* save;
+    int i;
+
+    for (i = 0; i < SAVEGAME_OBJECT_POSITION_COUNT; i++) {
+        if (object->objectId == gSaveGameState.save.positions[i].objectId) {
+            save = &gSaveGameState.save;
+            object->x = save->positions[i].x;
+            object->y = save->positions[i].y;
+            object->z = save->positions[i].z;
+            return 1;
+        }
+    }
+
+    return 0;
 }
 
 u16 gSaveGameMapActBits[120] = {
@@ -1332,7 +1113,3 @@ SaveGameDllInterface SaveGame_funcs = {
         NULL,
     },
 };
-
-u8 gSaveGameData[SAVEGAME_LIVE_BUFFER_SIZE];
-u8 saveData[SAVE_DATA_SIZE];
-u8 gExtendedMapActLookup[SAVEGAME_EXTENDED_MAP_COUNT];

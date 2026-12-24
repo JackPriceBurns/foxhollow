@@ -18,7 +18,7 @@ typedef enum DimDismountSide {
 
 struct DimDismountPlacement {
     ObjPlacement base;
-    s8 rotationX;
+    s8 rotationXByte;
     u8 pad19[11];
 };
 
@@ -27,7 +27,7 @@ typedef struct DimDismountState {
     f32 planeConstant;
 } DimDismountState;
 
-STATIC_ASSERT(offsetof(DimDismountPlacement, rotationX) == 0x18);
+STATIC_ASSERT(offsetof(DimDismountPlacement, rotationXByte) == 0x18);
 STATIC_ASSERT(sizeof(DimDismountPlacement) == 0x24);
 STATIC_ASSERT(offsetof(DimDismountState, planeConstant) == 0x0C);
 STATIC_ASSERT(sizeof(DimDismountState) == 0x10);
@@ -87,7 +87,7 @@ void DIMDismountPoint_update(GameObject* obj) {
     f32 searchRadius;
 
     searchRadius = 500.0f;
-    nearestNeighbor = objGetNearestTypeTo(DIM_DISMOUNT_MOUNT_OBJECT_GROUP, obj, &searchRadius);
+    nearestNeighbor = objGetNearestTypeTo(VEHICLE_OBJECT_GROUP, obj, &searchRadius);
     obj->anim.resetHitboxFlags &= ~INTERACT_FLAG_DISABLED;
     if (mainGetBit(GAMEBIT_NW_SnowHorn03E3) != 0) {
         obj->hitVolumeIndex = 1;
@@ -109,7 +109,7 @@ void DIMDismountPoint_init(GameObject* obj, const DimDismountPlacement* placemen
     DimDismountState* state;
 
     objAddObjectType(obj, DIM_DISMOUNT_POINT_OBJECT_GROUP);
-    obj->anim.rotX = placement->rotationX * 256;
+    obj->anim.rotX = placement->rotationXByte * 256;
     state = obj->extra;
     state->planeNormal.x = mathSinf(3.1415927f * (f32)(s32)obj->anim.rotX / 32768.0f);
     state->planeNormal.y = 0.0f;

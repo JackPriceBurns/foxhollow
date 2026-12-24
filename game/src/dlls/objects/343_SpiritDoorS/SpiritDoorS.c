@@ -8,6 +8,7 @@
 #include "main/objtype.h"
 
 #define SPIRIT_DOOR_SPIRIT_PULSE_TYPE 5
+#define SPIRIT_DOOR_SPIRIT_MAX_ALPHA  0xFF
 
 f32 gSpiritDoorSpiritPulseScale = 0.7f;
 
@@ -57,7 +58,7 @@ void spiritDoorSpirit_update(GameObject* obj) {
             objFreeObjectType(obj, SPIRIT_DOOR_SPIRIT_OBJECT_GROUP);
         }
 
-        if (obj->anim.alpha < 0xFF) {
+        if (obj->anim.alpha < SPIRIT_DOOR_SPIRIT_MAX_ALPHA) {
             obj->anim.alpha++;
         }
     }

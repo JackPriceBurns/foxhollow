@@ -22,13 +22,17 @@
 
 typedef struct ECSHCupPlacement {
     ObjPlacement base;
-    u8 unk18[2];
+    u8 unknown18[0x1A - 0x18];
     s16 cupIndex;
 } ECSHCupPlacement;
 
 typedef struct ECSHCupState {
-    Vec3f startPos;
-    Vec3f velocity;
+    f32 startPosX;
+    f32 startPosY;
+    f32 startPosZ;
+    f32 velocityX;
+    f32 velocityY;
+    f32 velocityZ;
     f32 transitionHeight;
     f32 particleTimer;
     f32 bobTimer;
@@ -36,8 +40,41 @@ typedef struct ECSHCupState {
     s32 cupIndex;
     s16 spinRate;
     s8 bobDirection;
-    u8 unk2F;
+    u8 unknown2F;
 } ECSHCupState;
+
+STATIC_ASSERT(offsetof(ECSHCupPlacement, base) == 0x00);
+STATIC_ASSERT(offsetof(ECSHCupPlacement, unknown18) == 0x18);
+STATIC_ASSERT(offsetof(ECSHCupPlacement, cupIndex) == 0x1A);
+
+STATIC_ASSERT(sizeof(ECSHCupState) == 0x30);
+STATIC_ASSERT(offsetof(ECSHCupState, startPosX) == 0x00);
+STATIC_ASSERT(offsetof(ECSHCupState, startPosY) == 0x04);
+STATIC_ASSERT(offsetof(ECSHCupState, startPosZ) == 0x08);
+STATIC_ASSERT(offsetof(ECSHCupState, velocityX) == 0x0C);
+STATIC_ASSERT(offsetof(ECSHCupState, velocityY) == 0x10);
+STATIC_ASSERT(offsetof(ECSHCupState, velocityZ) == 0x14);
+STATIC_ASSERT(offsetof(ECSHCupState, transitionHeight) == 0x18);
+STATIC_ASSERT(offsetof(ECSHCupState, particleTimer) == 0x1C);
+STATIC_ASSERT(offsetof(ECSHCupState, bobTimer) == 0x20);
+STATIC_ASSERT(offsetof(ECSHCupState, currentAnimState) == 0x24);
+STATIC_ASSERT(offsetof(ECSHCupState, cupIndex) == 0x28);
+STATIC_ASSERT(offsetof(ECSHCupState, spinRate) == 0x2C);
+STATIC_ASSERT(offsetof(ECSHCupState, bobDirection) == 0x2E);
+STATIC_ASSERT(offsetof(ECSHCupState, unknown2F) == 0x2F);
+
+typedef struct ECSHShrineCallbackTable {
+    void* unknown00[9];
+    void (*getCupPosition)(u8 cupIndex, f32* outX, f32* outZ);
+    void (*getPhaseAndSpiritCup)(int* outAnimState, u8* outSpiritCup);
+    void (*setCupPosition)(u8 cupIndex, f32 x, f32 z);
+    void (*checkCupPick)(u8 cupIndex);
+} ECSHShrineCallbackTable;
+
+STATIC_ASSERT(offsetof(ECSHShrineCallbackTable, getCupPosition) == 0x24);
+STATIC_ASSERT(offsetof(ECSHShrineCallbackTable, getPhaseAndSpiritCup) == 0x28);
+STATIC_ASSERT(offsetof(ECSHShrineCallbackTable, setCupPosition) == 0x2C);
+STATIC_ASSERT(offsetof(ECSHShrineCallbackTable, checkCupPick) == 0x30);
 
 typedef enum ECSHCupAnimState {
     ECSH_CUP_ANIM_STATE_STATIONARY = 0,
@@ -51,164 +88,179 @@ typedef enum ECSHCupAnimState {
     ECSH_CUP_ANIM_STATE_RUN_ACTIVE_SEQUENCE = 8,
 } ECSHCupAnimState;
 
-typedef enum ECSHCupPartFxId {
-    ECSH_CUP_PARTFX_IDLE = 0x270,
-    ECSH_CUP_PARTFX_TRANSITION = 0x271,
-} ECSHCupPartFxId;
+#define ECSH_CUP_PARTFX_IDLE              0x270
+#define ECSH_CUP_PARTFX_TRANSITION        0x271
+#define ECSH_CUP_ACTIVE_HIT_VOLUME_SLOT   10
+#define ECSH_CUP_INACTIVE_HIT_VOLUME_SLOT 0
+#define ECSH_CUP_OBJECT_TYPE_ID           0
+#define ECSH_CUP_SEARCH_DISTANCE          500.0f
+#define ECSH_CUP_PARTICLE_DELAY           10.0f
+#define ECSH_CUP_BOB_DELAY                100.0f
+#define ECSH_CUP_BOB_STEP                 0.02f
+#define ECSH_CUP_MOVE_DURATION            100.0f
+#define ECSH_CUP_TRANSITION_SPEED         0.5f
+#define ECSH_CUP_TRANSITION_DISTANCE      50.0f
+#define ECSH_CUP_ALPHA_STEP               2.0f
+#define ECSH_CUP_FULL_ALPHA               0xFF
+#define ECSH_CUP_FULL_ALPHA_FLOAT         255.0f
+#define ECSH_CUP_PICK_DISTANCE            30.0f
+#define ECSH_CUP_SEQUENCE_ACTIVE_SLOT     0
+#define ECSH_CUP_SEQUENCE_PICKED_SLOT     1
+#define ECSH_CUP_SEQUENCE_FLAGS           -1
+#define ECSH_CUP_BOB_TIMER_RANDOM_MIN     0
+#define ECSH_CUP_BOB_TIMER_RANDOM_MAX     0x258
+#define ECSH_CUP_SPIN_RATE_RANDOM_MIN     -0x320
+#define ECSH_CUP_SPIN_RATE_RANDOM_MAX     0x320
+#define ECSH_CUP_INITIAL_BOB_DIRECTION    1
 
-typedef enum ECSHCupSequenceSlot {
-    ECSH_CUP_SEQUENCE_ACTIVE = 0,
-    ECSH_CUP_SEQUENCE_PICKED = 1,
-} ECSHCupSequenceSlot;
+GameObject* gECSHCupShrineObject;
+const Vec3f gECSHCupZeroVector = {0.0f, 0.0f, 0.0f};
 
-STATIC_ASSERT(sizeof(ECSHCupPlacement) == 0x1C);
-STATIC_ASSERT(offsetof(ECSHCupPlacement, cupIndex) == 0x1A);
-STATIC_ASSERT(sizeof(ECSHCupState) == 0x30);
-STATIC_ASSERT(offsetof(ECSHCupState, velocity) == 0x0C);
-STATIC_ASSERT(offsetof(ECSHCupState, transitionHeight) == 0x18);
-STATIC_ASSERT(offsetof(ECSHCupState, currentAnimState) == 0x24);
-STATIC_ASSERT(offsetof(ECSHCupState, cupIndex) == 0x28);
-STATIC_ASSERT(offsetof(ECSHCupState, bobDirection) == 0x2E);
-
-static GameObject* gECSHCupShrineObject;
-
-static int ecshCup_getExtraSize(void) {
+int ecshCup_getExtraSize(void) {
     return sizeof(ECSHCupState);
 }
 
-static int ecshCup_getObjectTypeId(void) {
-    return 0;
+int ecshCup_getObjectTypeId(void) {
+    return ECSH_CUP_OBJECT_TYPE_ID;
 }
 
-static void ecshCup_free(GameObject* obj) {
-    (*gExpgfxInterface)->freeSource2((uintptr_t)obj);
+void ecshCup_free(GameObject* obj) {
+    (*gExpgfxInterface)->freeSource2(obj);
 }
 
-static void ecshCup_render(GameObject* obj, int renderArg2, int renderArg3, int renderArg4, int renderArg5,
-                           s8 visible) {
-    if (visible != 0) {
+void ecshCup_render(GameObject* obj, int renderArg2, int renderArg3, int renderArg4, int renderArg5, s8 visible) {
+    s32 isVisible = visible;
+
+    if (isVisible != 0) {
         objRenderModelAndHitVolumes(obj, renderArg2, renderArg3, renderArg4, renderArg5, 1.0f);
     }
 }
 
-static void ecshCup_hitDetect(void) {
+void ecshCup_hitDetect(void) {
 }
 
-static void ecshCup_update(GameObject* obj) {
-    f32 searchDistance = 500.0f;
-    int mode = -1;
-    u8 spiritCup = 0;
-    Vec3f slotPosition = {0.0f, 0.0f, 0.0f};
+void ecshCup_update(GameObject* obj) {
+    f32 searchDistance;
+    int mode;
+    int modeCopy;
+    u8 spiritCup;
+    Vec3f slotPosition;
     GameObject* player = Obj_GetPlayerObject();
     ECSHCupState* state = obj->extra;
+    f32 fade;
 
+    slotPosition = gECSHCupZeroVector;
+    searchDistance = ECSH_CUP_SEARCH_DISTANCE;
+    mode = -1;
+    spiritCup = 0;
     if (gECSHCupShrineObject == NULL) {
-        gECSHCupShrineObject = objGetNearestTypeTo(OBJECT_CLASS_KRAZOA_SHRINE, obj, &searchDistance);
+        gECSHCupShrineObject = objGetNearestTypeTo(ECSH_SHRINE_OBJECT_GROUP, obj, &searchDistance);
     }
     if (gECSHCupShrineObject != NULL && gECSHCupShrineObject->anim.classId != 0) {
-        ECSHShrineInterface* shrineInterface = (ECSHShrineInterface*)*gECSHCupShrineObject->anim.dll;
-
-        shrineInterface->getPhaseAndSpiritCup(&mode, &spiritCup);
+        (*(ECSHShrineCallbackTable**)gECSHCupShrineObject->anim.dll)->getPhaseAndSpiritCup(&mode, &spiritCup);
         obj->anim.rotX += state->spinRate;
         if (mode != ECSH_CUP_ANIM_STATE_RISE) {
             state->particleTimer -= timeDelta;
             if (state->particleTimer <= 0.0f) {
-                state->particleTimer = 10.0f;
+                state->particleTimer = ECSH_CUP_PARTICLE_DELAY;
                 if (mode != ECSH_CUP_ANIM_STATE_HOLD && mode != ECSH_CUP_ANIM_STATE_RISE &&
                     mode != ECSH_CUP_ANIM_STATE_SINK) {
-                    (*gPartfxInterface)->spawnObject(obj, ECSH_CUP_PARTFX_IDLE, NULL, 0, -1, NULL);
+                    (*gPartfxInterface)->spawnEffect(obj, ECSH_CUP_PARTFX_IDLE, NULL, 0, -1, NULL);
                 }
             }
         }
         state->bobTimer -= timeDelta;
         if (state->bobTimer <= 0.0f) {
-            state->bobDirection = -state->bobDirection;
-            state->bobTimer = 100.0f;
+            state->bobDirection = (u32)state->bobDirection * -1;
+            state->bobTimer = ECSH_CUP_BOB_DELAY;
         }
-        obj->anim.localPosY += 0.02f * state->bobDirection;
+        obj->anim.localPosY += ECSH_CUP_BOB_STEP * state->bobDirection;
         if (mode == ECSH_CUP_ANIM_STATE_MOVE_TO_SLOT && state->currentAnimState == ECSH_CUP_ANIM_STATE_MOVE_TO_SLOT) {
-            obj->anim.localPosX += state->velocity.x * timeDelta;
-            obj->anim.localPosZ += state->velocity.z * timeDelta;
+            obj->anim.localPosX += state->velocityX * timeDelta;
+            obj->anim.localPosZ += state->velocityZ * timeDelta;
             ObjHits_EnableObject(obj);
-            ObjHits_SetHitVolumeSlot(&obj->anim, 10, 1, 0);
+            ObjHits_SetHitVolumeSlot(&obj->anim, ECSH_CUP_ACTIVE_HIT_VOLUME_SLOT, 1, 0);
             ObjHits_SyncObjectPositionIfDirty(obj);
         } else {
             ObjHits_EnableObject(obj);
-            ObjHits_SetHitVolumeSlot(&obj->anim, 0, 0, 0);
+            ObjHits_SetHitVolumeSlot(&obj->anim, ECSH_CUP_INACTIVE_HIT_VOLUME_SLOT, 0, 0);
             ObjHits_SyncObjectPositionIfDirty(obj);
         }
-        if (mode == ECSH_CUP_ANIM_STATE_RISE) {
+        modeCopy = mode;
+        if (modeCopy == ECSH_CUP_ANIM_STATE_RISE) {
             if (obj->anim.localPosY < state->transitionHeight) {
-                obj->anim.localPosY += 0.5f * timeDelta;
+                obj->anim.localPosY += ECSH_CUP_TRANSITION_SPEED * timeDelta;
             }
-            if (obj->anim.renderAlpha != 0xFF) {
-                f32 fade = (f32)(u32)obj->anim.renderAlpha;
-
-                fade += 2.0f * timeDelta;
-                if (fade >= 255.0f) {
-                    fade = 255.0f;
+            if (obj->anim.renderAlpha != ECSH_CUP_FULL_ALPHA) {
+                fade = (f32)(u32)obj->anim.renderAlpha;
+                fade += ECSH_CUP_ALPHA_STEP * timeDelta;
+                if (fade >= ECSH_CUP_FULL_ALPHA_FLOAT) {
+                    fade = ECSH_CUP_FULL_ALPHA_FLOAT;
                 }
                 obj->anim.renderAlpha = (u8)fade;
             }
             state->particleTimer -= timeDelta;
             if (state->particleTimer <= 0.0f) {
-                state->particleTimer = 10.0f;
-                (*gPartfxInterface)->spawnObject(obj, ECSH_CUP_PARTFX_TRANSITION, NULL, 0, -1, NULL);
+                state->particleTimer = ECSH_CUP_PARTICLE_DELAY;
+                (*gPartfxInterface)->spawnEffect(obj, ECSH_CUP_PARTFX_TRANSITION, NULL, 0, -1, NULL);
             }
-        } else if (mode == ECSH_CUP_ANIM_STATE_SINK) {
-            if (obj->anim.localPosY > state->transitionHeight - 50.0f) {
-                obj->anim.localPosY -= 0.5f * timeDelta;
+        } else if (modeCopy == ECSH_CUP_ANIM_STATE_SINK) {
+            if (obj->anim.localPosY > state->transitionHeight - ECSH_CUP_TRANSITION_DISTANCE) {
+                obj->anim.localPosY -= ECSH_CUP_TRANSITION_SPEED * timeDelta;
                 state->particleTimer -= timeDelta;
                 if (state->particleTimer <= 0.0f) {
-                    state->particleTimer = 10.0f;
+                    state->particleTimer = ECSH_CUP_PARTICLE_DELAY;
                     if (mode != ECSH_CUP_ANIM_STATE_HOLD) {
-                        (*gPartfxInterface)->spawnObject(obj, ECSH_CUP_PARTFX_TRANSITION, NULL, 0, -1, NULL);
+                        (*gPartfxInterface)->spawnEffect(obj, ECSH_CUP_PARTFX_TRANSITION, NULL, 0, -1, NULL);
                     }
                 }
             }
             if (obj->anim.renderAlpha != 0) {
-                f32 fade = (f32)(u32)obj->anim.renderAlpha;
-
-                fade -= 2.0f * timeDelta;
+                fade = (f32)(u32)obj->anim.renderAlpha;
+                fade -= ECSH_CUP_ALPHA_STEP * timeDelta;
                 if (fade <= 0.0f) {
                     fade = 0.0f;
                 }
                 obj->anim.renderAlpha = (u8)fade;
             }
-        } else if (mode == ECSH_CUP_ANIM_STATE_RUN_ACTIVE_SEQUENCE && mode != state->currentAnimState) {
+        } else if (modeCopy == ECSH_CUP_ANIM_STATE_RUN_ACTIVE_SEQUENCE && modeCopy != state->currentAnimState) {
             if (state->cupIndex == spiritCup) {
-                (*gObjectTriggerInterface)->runSequence(ECSH_CUP_SEQUENCE_ACTIVE, obj, -1);
+                (*gObjectTriggerInterface)->runSequence(ECSH_CUP_SEQUENCE_ACTIVE_SLOT, obj, ECSH_CUP_SEQUENCE_FLAGS);
             }
             state->currentAnimState = mode;
-        } else if (mode == ECSH_CUP_ANIM_STATE_MOVE_TO_SLOT && mode != state->currentAnimState) {
-            shrineInterface->getCupPosition((u8)state->cupIndex, &slotPosition.x, &slotPosition.z);
-            state->velocity.x = (slotPosition.x - obj->anim.localPosX) / 100.0f;
-            state->velocity.z = (slotPosition.z - obj->anim.localPosZ) / 100.0f;
-            state->startPos.x = obj->anim.localPosX;
-            state->startPos.z = obj->anim.localPosZ;
+        } else if (modeCopy == ECSH_CUP_ANIM_STATE_MOVE_TO_SLOT && modeCopy != state->currentAnimState) {
+            (*(ECSHShrineCallbackTable**)gECSHCupShrineObject->anim.dll)
+                ->getCupPosition((u8)state->cupIndex, &slotPosition.x, &slotPosition.z);
+            state->velocityX = (slotPosition.x - obj->anim.localPosX) / ECSH_CUP_MOVE_DURATION;
+            state->velocityZ = (slotPosition.z - obj->anim.localPosZ) / ECSH_CUP_MOVE_DURATION;
+            state->startPosX = obj->anim.localPosX;
+            state->startPosZ = obj->anim.localPosZ;
             state->currentAnimState = mode;
-        } else if (mode == ECSH_CUP_ANIM_STATE_STATIONARY && mode != state->currentAnimState) {
-            state->velocity.x = 0.0f;
-            state->velocity.z = 0.0f;
+        } else if (modeCopy == ECSH_CUP_ANIM_STATE_STATIONARY && modeCopy != state->currentAnimState) {
+            state->velocityX = 0.0f;
+            state->velocityZ = 0.0f;
             state->currentAnimState = mode;
-        } else if (mode == ECSH_CUP_ANIM_STATE_STORE_SLOT_POSITION && mode != state->currentAnimState) {
-            state->velocity.x = 0.0f;
-            state->velocity.z = 0.0f;
-            shrineInterface->setCupPosition((u8)state->cupIndex, obj->anim.localPosX, obj->anim.localPosZ);
+        } else if (modeCopy == ECSH_CUP_ANIM_STATE_STORE_SLOT_POSITION && modeCopy != state->currentAnimState) {
+            state->velocityX = 0.0f;
+            state->velocityZ = 0.0f;
+            (*(ECSHShrineCallbackTable**)gECSHCupShrineObject->anim.dll)
+                ->setCupPosition((u8)state->cupIndex, obj->anim.localPosX, obj->anim.localPosZ);
             state->currentAnimState = mode;
-        } else if (mode == ECSH_CUP_ANIM_STATE_HOLD && mode != state->currentAnimState) {
+        } else if (modeCopy == ECSH_CUP_ANIM_STATE_HOLD && modeCopy != state->currentAnimState) {
             state->currentAnimState = mode;
-        } else if (mode == ECSH_CUP_ANIM_STATE_SNAP_TO_SLOT && mode != state->currentAnimState) {
-            shrineInterface->getCupPosition((u8)state->cupIndex, &slotPosition.x, &slotPosition.z);
+        } else if (modeCopy == ECSH_CUP_ANIM_STATE_SNAP_TO_SLOT && modeCopy != state->currentAnimState) {
+            (*(ECSHShrineCallbackTable**)gECSHCupShrineObject->anim.dll)
+                ->getCupPosition((u8)state->cupIndex, &slotPosition.x, &slotPosition.z);
             obj->anim.localPosX = slotPosition.x;
             obj->anim.localPosZ = slotPosition.z;
             state->currentAnimState = mode;
-        } else if (mode == ECSH_CUP_ANIM_STATE_CHECK_PICK) {
+        } else if (modeCopy == ECSH_CUP_ANIM_STATE_CHECK_PICK) {
             if (player != NULL) {
-                if (Vec_distance(&obj->anim.worldPosX, &player->anim.worldPosX) < 30.0f) {
-                    shrineInterface->checkCupPick((u8)state->cupIndex);
+                if (Vec_distance(&obj->anim.worldPosX, &player->anim.worldPosX) < ECSH_CUP_PICK_DISTANCE) {
+                    (*(ECSHShrineCallbackTable**)gECSHCupShrineObject->anim.dll)->checkCupPick((u8)state->cupIndex);
                     if (state->cupIndex == spiritCup) {
-                        (*gObjectTriggerInterface)->runSequence(ECSH_CUP_SEQUENCE_PICKED, obj, -1);
+                        (*gObjectTriggerInterface)
+                            ->runSequence(ECSH_CUP_SEQUENCE_PICKED_SLOT, obj, ECSH_CUP_SEQUENCE_FLAGS);
                     }
                 }
             }
@@ -216,36 +268,43 @@ static void ecshCup_update(GameObject* obj) {
     }
 }
 
-static void ecshCup_init(GameObject* obj, const ECSHCupPlacement* placement) {
-    ECSHCupState* state = obj->extra;
-    f32 searchDistance = 500.0f;
+void ecshCup_init(GameObject* obj, const ECSHCupPlacement* placement) {
+    ECSHCupState* state;
+    f32 searchDistance;
 
+    state = obj->extra;
+    searchDistance = ECSH_CUP_SEARCH_DISTANCE;
     gECSHCupShrineObject = NULL;
-    state->startPos.x = obj->anim.localPosX;
-    state->startPos.y = obj->anim.localPosY;
-    state->startPos.z = obj->anim.localPosZ;
+    state->startPosX = obj->anim.localPosX;
+    state->startPosY = obj->anim.localPosY;
+    state->startPosZ = obj->anim.localPosZ;
     state->transitionHeight = obj->anim.localPosY;
-    obj->anim.localPosY -= 50.0f;
-    state->velocity = (Vec3f){0.0f, 0.0f, 0.0f};
+    obj->anim.localPosY -= ECSH_CUP_TRANSITION_DISTANCE;
+    {
+        f32 zero = 0.0f;
+        state->velocityX = zero;
+        state->velocityY = zero;
+        state->velocityZ = zero;
+    }
     state->currentAnimState = ECSH_CUP_ANIM_STATE_STATIONARY;
     state->cupIndex = ObjAnim_ReadPlacementS16(&obj->anim, &placement->cupIndex);
-    state->bobTimer = randomGetRange(0, 0x258);
-    state->spinRate = randomGetRange(-0x320, 0x320);
-    state->bobDirection = 1;
+    state->bobTimer = randomGetRange(ECSH_CUP_BOB_TIMER_RANDOM_MIN, ECSH_CUP_BOB_TIMER_RANDOM_MAX);
+    state->spinRate = randomGetRange(ECSH_CUP_SPIN_RATE_RANDOM_MIN, ECSH_CUP_SPIN_RATE_RANDOM_MAX);
+    state->bobDirection = ECSH_CUP_INITIAL_BOB_DIRECTION;
     obj->anim.renderAlpha = 0;
     state->particleTimer = 0.0f;
     if (gECSHCupShrineObject == NULL) {
-        gECSHCupShrineObject = objGetNearestTypeTo(OBJECT_CLASS_KRAZOA_SHRINE, obj, &searchDistance);
+        gECSHCupShrineObject = objGetNearestTypeTo(ECSH_SHRINE_OBJECT_GROUP, obj, &searchDistance);
     }
     ObjHits_EnableObject(obj);
-    ObjHits_SetHitVolumeSlot(&obj->anim, 0, 0, 0);
+    ObjHits_SetHitVolumeSlot(&obj->anim, ECSH_CUP_INACTIVE_HIT_VOLUME_SLOT, 0, 0);
     ObjHits_SyncObjectPositionIfDirty(obj);
 }
 
-static void ecshCup_release(void) {
+void ecshCup_release(void) {
 }
 
-static void ecshCup_initialise(void) {
+void ecshCup_initialise(void) {
 }
 
 OBJECT_INIT_ADAPTER(gECSHCupObjDescriptorInitAdapter, ecshCup_init, obj, placement)
@@ -257,11 +316,12 @@ OBJECT_EXTRA_SIZE_ADAPTER(gECSHCupObjDescriptorExtraSizeAdapter, ecshCup_getExtr
 RESOURCE_ACQUIRE_ADAPTER(gECSHCupObjDescriptorAcquire, ecshCup_initialise)
 
 ObjectDescriptor gECSHCupObjDescriptor = {
-    .header = {
-        .metadata = { 0, 0, 0, OBJECT_DESCRIPTOR_FLAGS_10_SLOTS },
-        .acquire = gECSHCupObjDescriptorAcquire,
-        .release = ecshCup_release,
-    },
+    .header =
+        {
+            .metadata = {0, 0, 0, OBJECT_DESCRIPTOR_FLAGS_10_SLOTS},
+            .acquire = gECSHCupObjDescriptorAcquire,
+            .release = ecshCup_release,
+        },
     .init = gECSHCupObjDescriptorInitAdapter,
     .update = ecshCup_update,
     .hitDetect = gECSHCupObjDescriptorHitDetectAdapter,
@@ -269,4 +329,4 @@ ObjectDescriptor gECSHCupObjDescriptor = {
     .free = gECSHCupObjDescriptorFreeAdapter,
     .getObjectTypeId = gECSHCupObjDescriptorTypeIdAdapter,
     .getExtraSize = gECSHCupObjDescriptorExtraSizeAdapter,
-};;
+};

@@ -14,10 +14,12 @@ STATIC_ASSERT(sizeof(CloudEnvTbl) == 0x38);
 
 extern CloudEnvTbl gCloudActionEnvTbl;
 extern f32 gCloudActionGlareQuadSize[2];
-extern s32 lbl_803DB618[2];
 
 void cloudaction_func08_nop(f32 x, f32 y, f32 z, int intensity);
 void cloudaction_func09_nop(int enabled);
+void cloudaction_func10_nop(int value);
+void cloudaction_func11_nop(int value);
+void cloudaction_func12_nop(f32 a, f32 b);
 void cloudaction_free(void);
 void cloudaction_scrollTexture(void);
 void cloudaction_onMapSetup(void);

@@ -2,6 +2,7 @@
 #define H_MAIN_DLL_DUSTER_WB_H
 
 #include "global.h"
+#include "game/objects/object_fwd.h"
 
 struct GameObject;
 

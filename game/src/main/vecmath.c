@@ -1,10 +1,10 @@
 #include "dolphin/math.h"
-#include "main/trig_float_helpers.h"
+#include "MSL_C/PPCEABI/bare/H/angle_vectors.h"
 #include "dolphin/mtx/vec.h"
-#include "main/acosf.h"
+#include "MSL_C/PPCEABI/bare/H/inverse_trig.h"
 #include "main/frame_timing.h"
 #include "main/vecmath.h"
-#include "main/trig.h"
+#include "MSL_C/PPCEABI/bare/H/trig16.h"
 #include "stdlib.h"
 
 const f32 gVecMathZero[1] = {0.0f};
@@ -216,92 +216,94 @@ void vecRotateZXY(s16* rotation, f32* vector) {
     vector[2] = t2 * c0 - t5 * s0;
 }
 void mtxRotateByVec3s(f32* mtx, const void* transform) {
-    f32 sx;
-    f32 cx;
-    f32 sy;
-    f32 cy;
-    f32 s;
-    f32 t1, t2, u, v;
-    f32 sz;
-    f32 x, y;
-    f32 z;
-    f32 t;
-    f32 cz;
+    f32 component0;
+    f32 component1;
+    f32 component2;
+    f32 cosY;
+    f32 product;
+    f32 sum;
+    f32 sinZ;
+    f32 cosZ;
     const MatrixTransform* xf = (const MatrixTransform*)transform;
 
-    s = (f32)(int)(65536.0f * fsin16((u16)xf->rotX));
-    sx = s * gVecMathAngleScaleInv[0];
-    s = (f32)(int)(65536.0f * fcos16((u16)xf->rotX));
-    cx = s * gVecMathAngleScaleInv[0];
-    s = (f32)(int)(65536.0f * fsin16((u16)xf->rotY));
-    sy = s * gVecMathAngleScaleInv[0];
-    s = (f32)(int)(65536.0f * fcos16((u16)xf->rotY));
-    cy = s * gVecMathAngleScaleInv[0];
-    sz = (f32)(int)(65536.0f * fsin16((u16)xf->rotZ));
-    sz = sz * gVecMathAngleScaleInv[0];
-    cz = (f32)(int)(65536.0f * fcos16((u16)xf->rotZ));
-    cz = cz * gVecMathAngleScaleInv[0];
+    product = (f32)(int)(65536.0f * fsin16((u16)xf->rotX));
+    component0 = product * gVecMathAngleScaleInv[0];
+    product = (f32)(int)(65536.0f * fcos16((u16)xf->rotX));
+    component1 = product * gVecMathAngleScaleInv[0];
+    product = (f32)(int)(65536.0f * fsin16((u16)xf->rotY));
+    component2 = product * gVecMathAngleScaleInv[0];
+    product = (f32)(int)(65536.0f * fcos16((u16)xf->rotY));
+    cosY = product * gVecMathAngleScaleInv[0];
+    sinZ = (f32)(int)(65536.0f * fsin16((u16)xf->rotZ));
+    sinZ *= gVecMathAngleScaleInv[0];
+    cosZ = (f32)(int)(65536.0f * fcos16((u16)xf->rotZ));
+    cosZ *= gVecMathAngleScaleInv[0];
 
-    t1 = sy * sz;
-    s = t1 * sx;
-    t2 = cx * cz;
-    s = t2 - s;
-    mtx[0] = s;
-    t2 = sy * cz;
-    v = t2 * sx;
-    {
-        f32 p = cx * sz;
-        v = v + p;
-    }
-    mtx[1] = v;
-    mtx[2] = -(sx * cy);
-    mtx[3] = (u = gVecMathZero[0]);
-    mtx[4] = -(cy * sz);
-    mtx[5] = cy * cz;
-    mtx[6] = sy;
-    mtx[7] = u;
-    v = t1 * cx;
-    {
-        f32 p = sx * cz;
-        mtx[8] = v + p;
-    }
-    t2 = t2 * cx;
-    {
-        f32 p = sx * sz;
-        mtx[9] = p - t2;
-    }
-    mtx[10] = cx * cy;
-    mtx[11] = u;
-    z = xf->z;
-    x = xf->x;
-    y = xf->y;
-    s = mtx[0];
-    s = s * x;
-    t = mtx[4];
-    t = t * y;
-    t = t + s;
-    s = mtx[8];
-    s = s * z;
-    t = t + s;
-    mtx[12] = t;
-    s = mtx[1];
-    s = s * x;
-    t = mtx[5];
-    t = t * y;
-    t = t + s;
-    s = mtx[9];
-    s = s * z;
-    t = t + s;
-    mtx[13] = t;
-    s = mtx[2];
-    s = s * x;
-    t1 = mtx[6];
-    t1 = t1 * y;
-    t1 = t1 + s;
-    s = mtx[10];
-    s = s * z;
-    t1 = t1 + s;
-    mtx[14] = t1;
+    product = component2 * sinZ;
+    product *= component0;
+    sum = component1 * cosZ;
+    product = sum - product;
+    mtx[0] = product;
+    sum = component2 * cosZ;
+    sum *= component0;
+    product = component1 * sinZ;
+    sum += product;
+    mtx[1] = sum;
+    product = component0 * cosY;
+    product = -product;
+    mtx[2] = product;
+    mtx[3] = gVecMathZero[0];
+    product = cosY * sinZ;
+    product = -product;
+    mtx[4] = product;
+    product = cosY * cosZ;
+    mtx[5] = product;
+    mtx[6] = component2;
+    mtx[7] = gVecMathZero[0];
+    sum = component2 * sinZ;
+    sum *= component1;
+    product = component0 * cosZ;
+    sum += product;
+    mtx[8] = sum;
+    sum = component2 * cosZ;
+    sum *= component1;
+    product = component0 * sinZ;
+    sum = product - sum;
+    mtx[9] = sum;
+    product = component1 * cosY;
+    mtx[10] = product;
+    mtx[11] = gVecMathZero[0];
+    /* Reuse the completed rotation components for the translation vector. */
+    component0 = xf->x;
+    component1 = xf->y;
+    component2 = xf->z;
+    product = mtx[0];
+    product *= component0;
+    sum = mtx[4];
+    sum *= component1;
+    sum += product;
+    product = mtx[8];
+    product *= component2;
+    sum += product;
+    mtx[12] = sum;
+    product = mtx[1];
+    product *= component0;
+    sum = mtx[5];
+    sum *= component1;
+    sum += product;
+    product = mtx[9];
+    product *= component2;
+    sum += product;
+    mtx[13] = sum;
+    product = mtx[2];
+    product *= component0;
+    sum = mtx[6];
+    sum *= component1;
+    sum += product;
+    product = mtx[10];
+    product *= component2;
+    sum += product;
+    mtx[14] = sum;
     mtx[15] = 1.0f;
 }
 
@@ -362,9 +364,9 @@ int RandomTimer_UpdateRangeTrigger(void* timerp, f32 lo, f32 hi) {
                 rv = sfaRand();
                 {
                     f32 acc = rv;
-                    acc = acc / 4294967296.0f;
+                    acc /= 4294967296.0f;
                     acc = acc * ((1.0f + range) - (t = gVecMathZero[0]));
-                    acc = acc + t;
+                    acc += t;
                     val = acc;
                 }
             }
@@ -379,15 +381,14 @@ int RandomTimer_UpdateRangeTrigger(void* timerp, f32 lo, f32 hi) {
 }
 
 int randomGetRange(int lo, int hi) {
+    f32 v;
     if (lo == hi) {
         return lo;
     }
-
-    f32 v = sfaRand();
-    v = v / 4294967296.0f;
-    v = v * (1.0f + hi - lo);
-    v = v + lo;
-
+    v = (f32)(u32)sfaRand();
+    v /= 4294967296.0f;
+    v *= (1.0f + hi - lo);
+    v += lo;
     return v;
 }
 
@@ -486,41 +487,45 @@ void mtx44_mult(f32* a, f32* b, f32* out) {
     out[2] = t;
 }
 
-void mtx44_multSafe(f32* a, f32* b, f32* out) {
-    f32 tmp[16];
-    int o3, o2, o1;
-    int t;
-    int row;
-    f32* tp;
-    int i;
-    int j;
+void mtx44_multSafe(f32* lhs, f32* rhs, f32* out) {
+    f32 product[16];
+    int lhsColumn3Offset, lhsColumn2Offset, lhsColumn1Offset;
+    int elementIndex;
+    int rowStart;
+    u8* productBytes;
+    u8* lhsBytes = (u8*)lhs;
+    u8* rhsBytes = (u8*)rhs;
+    int rowIndex;
+    int column;
     f32 zero;
 
-    i = 0;
-    row = 0;
+    rowIndex = 0;
+    rowStart = 0;
     zero = gVecMathZero[0];
-    tp = tmp;
-    for (; i < 4; i++) {
-        j = 0;
-        t = row;
-        o1 = (row + 1) * 4;
-        o2 = (row + 2) * 4;
-        o3 = (row + 3) * 4;
-        for (; j < 4; j++) {
-            tp[t] = zero;
-            tp[t] += ((f32*)a)[row] * ((f32*)b)[j];
-            tp[t] += *(f32*)((uintptr_t)a + o1) * *(f32*)((uintptr_t)b + (j + 4) * 4);
-            tp[t] += *(f32*)((uintptr_t)a + o2) * *(f32*)((uintptr_t)b + (j + 8) * 4);
-            tp[t] += *(f32*)((uintptr_t)a + o3) * *(f32*)((uintptr_t)b + (j + 12) * 4);
-            t++;
+    productBytes = (u8*)product;
+    for (; rowIndex < 4; rowIndex++) {
+        column = 0;
+        elementIndex = rowStart;
+        lhsColumn1Offset = (rowStart + 1) * sizeof(f32);
+        lhsColumn2Offset = (rowStart + 2) * sizeof(f32);
+        lhsColumn3Offset = (rowStart + 3) * sizeof(f32);
+        for (; column < 4; column++) {
+            f32* element = (f32*)(productBytes + elementIndex * sizeof(f32));
+
+            *element = zero;
+            *element += *(f32*)(lhsBytes + rowStart * sizeof(f32)) * *(f32*)(rhsBytes + column * sizeof(f32));
+            *element += *(f32*)(lhsBytes + lhsColumn1Offset) * *(f32*)(rhsBytes + (column + 4) * sizeof(f32));
+            *element += *(f32*)(lhsBytes + lhsColumn2Offset) * *(f32*)(rhsBytes + (column + 8) * sizeof(f32));
+            *element += *(f32*)(lhsBytes + lhsColumn3Offset) * *(f32*)(rhsBytes + (column + 12) * sizeof(f32));
+            elementIndex++;
         }
-        row += 4;
+        rowStart += 4;
     }
-    for (i = 0; i < 16; i += 4) {
-        *(f32*)((uintptr_t)out + (i << 2)) = *(f32*)((uintptr_t)tmp + (i << 2));
-        *(f32*)((uintptr_t)out + ((i + 1) << 2)) = *(f32*)((uintptr_t)tmp + ((i + 1) << 2));
-        *(f32*)((uintptr_t)out + ((i + 2) << 2)) = *(f32*)((uintptr_t)tmp + ((i + 2) << 2));
-        *(f32*)((uintptr_t)out + ((i + 3) << 2)) = *(f32*)((uintptr_t)tmp + ((i + 3) << 2));
+    for (rowIndex = 0; rowIndex < 16; rowIndex += 4) {
+        *(f32*)((u8*)out + rowIndex * sizeof(f32)) = *(f32*)((u8*)product + rowIndex * sizeof(f32));
+        *(f32*)((u8*)out + (rowIndex + 1) * sizeof(f32)) = *(f32*)((u8*)product + (rowIndex + 1) * sizeof(f32));
+        *(f32*)((u8*)out + (rowIndex + 2) * sizeof(f32)) = *(f32*)((u8*)product + (rowIndex + 2) * sizeof(f32));
+        *(f32*)((u8*)out + (rowIndex + 3) * sizeof(f32)) = *(f32*)((u8*)product + (rowIndex + 3) * sizeof(f32));
     }
 }
 
@@ -556,7 +561,7 @@ void Matrix_TransformVector(const f32* matrix, const f32* vector, f32* out) {
     out[1] = t;
     m1 = vy * m1;
     m2 = vz * m2;
-    m0 = m0 + m1;
+    m0 += m1;
     out[2] = m0 + m2;
 }
 

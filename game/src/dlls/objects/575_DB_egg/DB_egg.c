@@ -2,24 +2,26 @@
  * DLL 0x023F (DB_egg) - the "dbegg" floating egg object.
  *
  * A buoyant egg driven by a mode state machine (DbEggState.mode, byte at
- * +0x118; flags119 at +0x119). dbegg_update dispatches per mode:
- *   1  settled/idle            2  drifting on water (flocking + buoyancy)
+ * +0x118; flags at +0x119). dbegg_update dispatches per mode:
+ *   1  settled/idle            2  drifting on water (current + buoyancy)
  *   4  inert                   5  falling, seeking water/ground surface
  *   6  player-pickup prompt    7  sinking after release
  *   8  respawn wait            9  curve-follow path
  *   0xa curve init             0xb held (velocity from message +0x10c..)
  *   0xc gated respawn          0xd homing-to-target reposition
- * Surface probing (water tri type 0xe vs ground) is dbegg_probeSurface; sibling-egg
- * flocking repulsion is dbegg_computeFlocking. Buoyancy/clamp/turn constants live in
+ * Surface probing (water tri type 0xe vs ground) is dbegg_probeSurface; water-current
+ * response is dbegg_computeWaterCurrent. Buoyancy/clamp/turn constants live in
  * the lbl_803E61xx/.. pool. dbegg_setupFromDef seeds mode from the placement
  * config's primary/ready condition game bits; behaviorMode selects variant
- * flags119 bits (held, curve, model-1, group-32).
+ * flags for pickup, curve activation, homing and group membership.
  *
  * Game bits: 0x3c4 (egg grabbed, global gate), 0x86d, 0x426/0x428 (sink
  * progress + count), 0x42a (respawn), 0x44d, and the placement's
  * triggerGameBit. Messages are pumped by dbegg_processMessages (ObjMsg type
  * 17; subtypes 16-20).
  */
+#include "dlls/objects/575_DB_egg.h"
+#include "dlls/objects/372_CCriverflow.h"
 #include "main/dll/partfx_interface.h"
 #include "main/frame_timing.h"
 #include "main/object_render.h"
@@ -27,20 +29,12 @@
 #include "sys/objects.h"
 #include "dolphin/math.h"
 #include "main/vecmath.h"
-#include "main/dll/dll22cstate_struct.h"
-#include "main/dll/dbholecontrol1state_struct.h"
-#include "main/dll/dfptorchstate_struct.h"
-#include "main/dll/dbeggstate_struct.h"
-#include "main/dll/objfsa.h"
-#include "main/dll/drakorenergystate_struct.h"
-#include "main/dll/dbstealerwormcontrol_struct.h"
-#include "main/dll/blastflags4_types.h"
-#include "main/dll/dfp_types.h"
+#include "main/curve.h"
 #include "main/objtype.h"
 #include "main/obj_message.h"
 #include "main/dll/rom_curve_interface.h"
 #include "main/dll/waterfx_interface.h"
-#include "main/dll/dll_023F_dbegg.h"
+#include "main/gamebit_ids.h"
 #include "main/gamebits.h"
 #include "main/gameloop_gamebit.h"
 #include "main/pad.h"
@@ -48,36 +42,30 @@
 #include "main/audio/sfx.h"
 #include "main/audio/sfx_trigger_ids.h"
 #include "main/track_dolphin.h"
-#include "dlls/object_descriptor.h"
 #include "dolphin/mtx/vec.h"
 #include "dolphin/pad.h"
 #include "main/lightmap.h"
 #include "main/track_bbox.h"
 #include "main/object_update_list.h"
 
-#define DBEGG_OBJGROUP         0x24
-#define DBEGG_SIBLING_OBJGROUP 0x14
-#define DBEGG_MSG_IN_RANGE     0x7000a  /* sent to player when grab is offered */
-#define DBEGG_MSG_PLAYER_GRAB  0x100008 /* tells player to grab/hold the egg */
+#define DBEGG_MSG_START_PICKUP_SEQUENCE 0x7000a  /* requests the player interaction sequence */
+#define DBEGG_MSG_PLAYER_GRAB           0x100008 /* tells player to grab/hold the egg */
 
 /* ambient particle spawned randomly while dormant in DBEGG_MODE_RESPAWN_WAIT */
 #define DBEGG_PARTFX_RESPAWN_WAIT 0x3be
 /* speed-scaled trail spawned while homing to the target in DBEGG_MODE_HOMING */
 #define DBEGG_PARTFX_HOMING_TRAIL 0x345
-int dbegg_probeSurface(GameObject* obj, f32* out, f32 a, f32 b, int p3);
-STATIC_ASSERT(sizeof(DbStealerwormControl) == 0x50);
-STATIC_ASSERT(sizeof(DfpLevelControlState) == 0xC);
-STATIC_ASSERT(sizeof(DfpTorchState) == 0x10);
-STATIC_ASSERT(sizeof(Dll22CState) == 0x10);
-STATIC_ASSERT(offsetof(DbEggState, mode) == 0x118);
-STATIC_ASSERT(sizeof(DfpSeqPointState) == 0x10);
-STATIC_ASSERT(sizeof(DrakorEnergyState) == 0xC);
-STATIC_ASSERT(sizeof(GCRobotBlastState) == 0x8);
-STATIC_ASSERT(sizeof(DbHoleControl1State) == 0xC);
+
+#define DBEGG_FLAG_CARRY_BEFORE_PICKUP         0x01
+#define DBEGG_FLAG_NO_WATER_OR_DISTANCE_PICKUP 0x02
+#define DBEGG_FLAG_WAIT_FOR_CURVE_GAMEBIT      0x04
+#define DBEGG_FLAG_PICKUP_GAMEBIT_LOCKED       0x08
+#define DBEGG_FLAG_HOME_ON_LANDING             0x10
+#define DBEGG_FLAG_KEEP_GROUP_WHILE_HELD       0x20
 
 typedef enum DbEggMode {
     DBEGG_MODE_SETTLED = 1,         /* settled / idle on the surface */
-    DBEGG_MODE_DRIFTING = 2,        /* drifting on water: flocking + buoyancy */
+    DBEGG_MODE_DRIFTING = 2,        /* drifting on water: current + buoyancy */
     DBEGG_MODE_RELEASED = 3,        /* released / inactive (no longer updated) */
     DBEGG_MODE_INERT = 4,           /* inert (hitbox suppressed) */
     DBEGG_MODE_FALLING = 5,         /* falling, seeking the water/ground surface */
@@ -91,16 +79,11 @@ typedef enum DbEggMode {
     DBEGG_MODE_HOMING = 0xD,        /* homing back to its target reposition point */
 } DbEggMode;
 
-typedef struct DbEggIntPair {
-    s32 a;
-    s32 b;
-} DbEggIntPair;
-
 static const DbEggIntPair sDbEggCurveIds = {1, 0};
 
 int dbegg_setLaunchVelocity(GameObject* obj, f32* v) {
-    DbEggState* inner = (DbEggState*)(obj->extra);
-    if (inner->mode == 0xb) {
+    DbEggState* inner = obj->extra;
+    if (inner->mode == DBEGG_MODE_HELD) {
         inner->launchVelX = v[0];
         inner->launchVelY = v[1];
         inner->launchVelZ = v[2];
@@ -110,33 +93,30 @@ int dbegg_setLaunchVelocity(GameObject* obj, f32* v) {
 }
 
 int dbegg_isActive(GameObject* obj) {
-    DbEggState* inner = (DbEggState*)(obj->extra);
+    DbEggState* inner = obj->extra;
     return inner->mode != DBEGG_MODE_RELEASED;
 }
 
-void dbegg_processMessages(GameObject* obj);
-void dbegg_computeFlocking(GameObject* obj, f32* vel);
-
 void dbegg_processMessages(GameObject* obj) {
     DbEggState* eggState;
-    DbeggPlacement* config;
+    DbEggPlacementPrefix* config;
     u32 msgType = 0;
-    u32 msgFlag = 0;
-    uintptr_t msgArg;
+    void* msgFlag = 0;
+    GameObject* msgArg;
 
     eggState = obj->extra;
-    config = (DbeggPlacement*)(obj)->anim.placementData;
+    config = (DbEggPlacementPrefix*)obj->anim.placementData;
 
     while (ObjMsg_Pop(obj, &msgType, &msgArg, &msgFlag) != 0) {
         if (msgType == 17) {
-            switch (msgFlag) {
+            switch ((uintptr_t)msgFlag) {
             case 18:
-                if ((eggState->flags119 & 0x20) == 0) {
+                if ((eggState->flags & DBEGG_FLAG_KEEP_GROUP_WHILE_HELD) == 0) {
                     objFreeObjectType(obj, DBEGG_OBJGROUP);
                 }
                 ObjHits_DisableObject(obj);
                 eggState->mode = DBEGG_MODE_HELD;
-                (obj)->anim.resetHitboxFlags = (u8)((obj)->anim.resetHitboxFlags | INTERACT_FLAG_DISABLED);
+                obj->anim.resetHitboxFlags |= INTERACT_FLAG_DISABLED;
                 break;
             case 17: {
                 struct {
@@ -146,9 +126,9 @@ void dbegg_processMessages(GameObject* obj) {
                     f32 vector[3];
                 } buf;
                 f32 v;
-                (obj)->anim.velocityX = eggState->launchVelX;
-                (obj)->anim.velocityY = eggState->launchVelY;
-                (obj)->anim.velocityZ = -eggState->launchVelZ;
+                obj->anim.velocityX = eggState->launchVelX;
+                obj->anim.velocityY = eggState->launchVelY;
+                obj->anim.velocityZ = -eggState->launchVelZ;
                 v = 0.0f;
                 buf.vector[0] = v;
                 buf.vector[1] = v;
@@ -163,16 +143,16 @@ void dbegg_processMessages(GameObject* obj) {
                 objAddObjectType(obj, DBEGG_OBJGROUP);
             case 20:
                 eggState->mode = DBEGG_MODE_FALLING;
-                (obj)->anim.resetHitboxFlags = (u8)((obj)->anim.resetHitboxFlags & ~INTERACT_FLAG_DISABLED);
+                obj->anim.resetHitboxFlags &= ~INTERACT_FLAG_DISABLED;
                 ObjHits_EnableObject(obj);
                 break;
             case 19:
-                mainSetBits(ObjAnim_ReadPlacementS16(&obj->anim, &(config->secondaryGameBit)), 1);
-                if ((int)ObjAnim_ReadPlacementS16(&obj->anim, &(config->counterGameBit)) > 0) {
-                    gameBitIncrement((int)ObjAnim_ReadPlacementS16(&obj->anim, &(config->counterGameBit)));
+                mainSetBits(ObjAnim_ReadPlacementS16(&obj->anim, &config->secondaryGameBit), 1);
+                if (ObjAnim_ReadPlacementS16(&obj->anim, &config->counterGameBit) > 0) {
+                    gameBitIncrement(ObjAnim_ReadPlacementS16(&obj->anim, &config->counterGameBit));
                 }
                 Obj_RemoveFromUpdateList(obj);
-                (obj)->anim.flags = (s16)((obj)->anim.flags | OBJANIM_FLAG_HIDDEN);
+                obj->anim.flags |= OBJANIM_FLAG_HIDDEN;
                 objFreeObjectType(obj, DBEGG_OBJGROUP);
                 break;
             }
@@ -181,60 +161,62 @@ void dbegg_processMessages(GameObject* obj) {
 }
 
 void dbegg_setupFromDef(GameObject* obj, u8* state) {
-    DbeggPlacement* config;
+    DbEggPlacementPrefix* config;
     f32 surfaceProbeOut;
+    DbEggState* egg = (DbEggState*)state;
 
-    config = (DbeggPlacement*)(obj)->anim.placementData;
-    ((DbEggState*)state)->flags119 = 0;
-    (obj)->anim.rotX = (s16)(config->facingAngleByte << 8);
-    (obj)->anim.rotY = 0;
-    (obj)->anim.rotZ = 0;
-    (obj)->anim.rootMotionScale = (f32)(u32)config->speedScaleByte / 64.0f;
-    (obj)->anim.rootMotionScale = (obj)->anim.rootMotionScale * (obj)->anim.modelInstance->rootMotionScaleBase;
-    ((DbEggState*)state)->mode =
-        (u8)(mainGetBit(ObjAnim_ReadPlacementS16(&obj->anim, &(config->triggerGameBit))) != 0 ? 3 : 1);
-    if (((DbEggState*)state)->mode == 1) {
+    config = (DbEggPlacementPrefix*)obj->anim.placementData;
+    egg->flags = 0;
+    obj->anim.rotX = config->facingAngleByte << 8;
+    obj->anim.rotY = 0;
+    obj->anim.rotZ = 0;
+    obj->anim.rootMotionScale = config->speedScaleByte / 64.0f;
+    obj->anim.rootMotionScale *= obj->anim.modelInstance->rootMotionScaleBase;
+    egg->mode = mainGetBit(ObjAnim_ReadPlacementS16(&obj->anim, &config->triggerGameBit)) != 0 ? DBEGG_MODE_RELEASED
+                                                                                               : DBEGG_MODE_SETTLED;
+    if (egg->mode == DBEGG_MODE_SETTLED) {
         if (dbegg_probeSurface(obj, &surfaceProbeOut, 0.0f, 0.0f, 1) == 0) {
-            ((DbEggState*)state)->mode = 2;
+            egg->mode = DBEGG_MODE_DRIFTING;
         }
     }
     if (config->behaviorMode != 0) {
-        ((DbEggState*)state)->flags119 |= 1;
+        egg->flags |= DBEGG_FLAG_CARRY_BEFORE_PICKUP;
         if (config->behaviorMode == 2) {
-            ((DbEggState*)state)->flags119 |= 2;
+            egg->flags |= DBEGG_FLAG_NO_WATER_OR_DISTANCE_PICKUP;
         }
         if (config->behaviorMode == 3) {
-            ((DbEggState*)state)->mode = 10;
+            egg->mode = DBEGG_MODE_CURVE_INIT;
         }
         if (config->behaviorMode == 4) {
-            ((DbEggState*)state)->flags119 |= 4;
-            ((DbEggState*)state)->flags119 = (u8)(((DbEggState*)state)->flags119 & ~1);
+            egg->flags |= DBEGG_FLAG_WAIT_FOR_CURVE_GAMEBIT;
+            egg->flags &= ~DBEGG_FLAG_CARRY_BEFORE_PICKUP;
         }
         if (config->behaviorMode == 5) {
-            ((DbEggState*)state)->flags119 |= 8;
-            ((DbEggState*)state)->flags119 |= 16;
+            egg->flags |= DBEGG_FLAG_PICKUP_GAMEBIT_LOCKED;
+            egg->flags |= DBEGG_FLAG_HOME_ON_LANDING;
         }
         if (config->behaviorMode == 6) {
             Obj_SetActiveModelIndex(obj, 1);
-            ((DbEggState*)state)->flags119 |= 8;
-            ((DbEggState*)state)->flags119 |= 16;
+            egg->flags |= DBEGG_FLAG_PICKUP_GAMEBIT_LOCKED;
+            egg->flags |= DBEGG_FLAG_HOME_ON_LANDING;
         }
         if (config->behaviorMode == 7) {
-            ((DbEggState*)state)->flags119 |= 32;
+            egg->flags |= DBEGG_FLAG_KEEP_GROUP_WHILE_HELD;
         }
     }
-    ((DbEggState*)state)->mode =
-        (u8)(mainGetBit(ObjAnim_ReadPlacementS16(&obj->anim, &(config->activateGameBit))) != 0 ? 5 : 12);
-    if (((DbEggState*)state)->mode == 5) {
+    egg->mode = mainGetBit(ObjAnim_ReadPlacementS16(&obj->anim, &config->activateGameBit)) != 0
+                    ? DBEGG_MODE_FALLING
+                    : DBEGG_MODE_GATED_RESPAWN;
+    if (egg->mode == DBEGG_MODE_FALLING) {
         objAddObjectType(obj, DBEGG_OBJGROUP);
     }
     {
         f32 fz = 0.0f;
-        (obj)->anim.velocityX = fz;
-        (obj)->anim.velocityY = fz;
-        (obj)->anim.velocityZ = fz;
-        (obj)->userData2 = 0;
-        *(f32*)state = fz;
+        obj->anim.velocityX = fz;
+        obj->anim.velocityY = fz;
+        obj->anim.velocityZ = fz;
+        obj->userData2 = 0;
+        egg->waterOffset = fz;
     }
 }
 
@@ -247,19 +229,17 @@ int dbegg_probeSurface(GameObject* obj, f32* out, f32 offsetX, f32 offsetZ, int 
     int hitCount;
     int i;
     TrackGroundHit** hitList;
-    TrackGroundHit** hitCursor;
     TrackGroundHit* hit;
 
     *out = 0.0f;
-    hitCount = trackGetHeight(obj, (obj)->anim.localPosX + offsetX, (obj)->anim.localPosY,
-                              (obj)->anim.localPosZ + offsetZ, &hitList, 0, 0);
+    hitCount = trackGetHeight(obj, obj->anim.localPosX + offsetX, obj->anim.localPosY, obj->anim.localPosZ + offsetZ,
+                              &hitList, 0, 0);
     if (hitCount != 0) {
         ground = 10000.0f;
         water = ground;
-        hitCursor = hitList;
         for (i = 0; i < hitCount; i++) {
-            hit = *hitCursor;
-            dy = hit->height - (obj)->anim.localPosY;
+            hit = hitList[i];
+            dy = hit->height - obj->anim.localPosY;
             if ((s8)hit->surfaceType == 0xe) {
                 if (water >= 0.0f) {
                     bestAbs = water;
@@ -289,7 +269,6 @@ int dbegg_probeSurface(GameObject* obj, f32* out, f32 offsetX, f32 offsetZ, int 
                     ground = dy;
                 }
             }
-            hitCursor++;
         }
         if (flag == 0) {
             if (ground != 10000.0f) {
@@ -330,53 +309,51 @@ int dbegg_probeSurface(GameObject* obj, f32* out, f32 offsetX, f32 offsetZ, int 
     return 0;
 }
 
-void dbegg_computeFlocking(GameObject* obj, f32* vel) {
+void dbegg_computeWaterCurrent(GameObject* obj, f32* vel) {
     f32 limit;
     f32 force;
     f32 sumX;
     f32 sumZ;
     int count;
-    GameObject** objCursor;
-    GameObject* sibling;
+    GameObject* currentSource;
     int i;
 
     GameObject** objList;
     sumZ = sumX = 0.0f;
-    objList = objGetAllOfType(DBEGG_SIBLING_OBJGROUP, &count);
-    for (i = 0, objCursor = objList, limit = 7.0f; i < count; i++) {
+    objList = objGetAllOfType(CC_RIVER_FLOW_OBJECT_GROUP, &count);
+    for (i = 0, limit = 7.0f; i < count; i++) {
         f32 dy;
-        sibling = *objCursor;
-        dy = sibling->anim.localPosY - obj->anim.localPosY;
+        currentSource = objList[i];
+        dy = currentSource->anim.localPosY - obj->anim.localPosY;
         if (dy <= limit && dy >= -7.0f) {
-            f32 dx = sibling->anim.localPosX - obj->anim.localPosX;
-            f32 dz = sibling->anim.localPosZ - obj->anim.localPosZ;
+            f32 dx = currentSource->anim.localPosX - obj->anim.localPosX;
+            f32 dz = currentSource->anim.localPosZ - obj->anim.localPosZ;
             f32 dist = sqrtf(dx * dx + dz * dz);
-            f32 radius = 1.5f * (f32)(u32)((DbeggPlacement*)sibling->anim.placementData)->forceRadiusByte;
+            f32 radius = 1.5f * ((CCRiverFlowPlacement*)currentSource->anim.placementData)->currentRadius;
             if (dist < radius) {
                 force = (radius - dist) / radius;
-                force = force * (10.0f * sibling->anim.rootMotionScale);
-                sumX += force * mathSinf((3.1415927f * (f32)(int)sibling->anim.rotX) / 32768.0f);
-                sumZ += force * mathCosf((3.1415927f * (f32)(int)sibling->anim.rotX) / 32768.0f);
+                force *= (10.0f * currentSource->anim.rootMotionScale);
+                sumX += force * mathSinf((3.1415927f * currentSource->anim.rotX) / 32768.0f);
+                sumZ += force * mathCosf((3.1415927f * currentSource->anim.rotX) / 32768.0f);
             }
         }
-        objCursor++;
     }
     if (count != 0) {
         f32 weight;
         f32 scale;
-        sumX = sumX / count;
-        sumZ = sumZ / count;
+        sumX /= count;
+        sumZ /= count;
         weight = 0.05f;
         vel[0] = -(weight * sumX - vel[0]);
         vel[2] = -(weight * sumZ - vel[2]);
-        vel[0] = vel[0] * (scale = 0.99f);
-        vel[2] = vel[2] * scale;
+        vel[0] *= (scale = 0.99f);
+        vel[2] *= scale;
         {
             f32 mag = sqrtf(vel[0] * vel[0] + vel[2] * vel[2]);
             if (mag > 1.85f) {
                 f32 sc = 1.85f / mag;
-                vel[0] = vel[0] * sc;
-                vel[2] = vel[2] * sc;
+                vel[0] *= sc;
+                vel[2] *= sc;
             }
         }
     }
@@ -397,7 +374,7 @@ void dbegg_render(GameObject* obj, int p1, int p2, int p3, int p4, s8 visible) {
     DbEggState* inner = obj->extra;
     if (visible != 0) {
         u32 t = inner->mode;
-        if (t != 0xc && t != 4 && t != 0xb) {
+        if (t != DBEGG_MODE_GATED_RESPAWN && t != DBEGG_MODE_INERT && t != DBEGG_MODE_HELD) {
             objRenderModelAndHitVolumes(obj, p1, p2, p3, p4, 1.0f);
         }
     }
@@ -407,34 +384,34 @@ void dbegg_hitDetect(GameObject* obj) {
     DbEggState* state;
     int hit;
     hit = ObjHits_GetPriorityHit(obj, 0, 0, 0);
-    state = (obj)->extra;
+    state = obj->extra;
     if (hit == 0x12) {
-        if (state->mode != 4) {
+        if (state->mode != DBEGG_MODE_INERT) {
             Obj_GetPlayerObject();
         }
     }
-    if (state->mode != 9) {
-        void* hitFrom = &(obj)->anim.previousLocalPosX;
-        void* hitTo = &(obj)->anim.localPosX;
+    if (state->mode != DBEGG_MODE_CURVE_FOLLOW) {
+        f32* hitFrom = &obj->anim.previousLocalPosX;
+        f32* hitTo = &obj->anim.localPosX;
         f32 hitRadius = 9.0f;
         if (trackGetLineIntersect(hitFrom, hitTo, hitRadius, 1, NULL, obj, 8, -1, 0xff, 0) != 0) {
-            (obj)->anim.velocityX -= 0.95f * (obj)->anim.velocityX;
-            (obj)->anim.velocityZ -= 0.95f * (obj)->anim.velocityZ;
+            obj->anim.velocityX -= 0.95f * obj->anim.velocityX;
+            obj->anim.velocityZ -= 0.95f * obj->anim.velocityZ;
         }
     }
-    (obj)->anim.previousLocalPosX = (obj)->anim.localPosX;
-    (obj)->anim.previousLocalPosY = (obj)->anim.localPosY;
-    (obj)->anim.previousLocalPosZ = (obj)->anim.localPosZ;
+    obj->anim.previousLocalPosX = obj->anim.localPosX;
+    obj->anim.previousLocalPosY = obj->anim.localPosY;
+    obj->anim.previousLocalPosZ = obj->anim.localPosZ;
 }
 
 char sAnimGreaterMessage[11] = " GREATER \n\000";
 
 void dbegg_update(GameObject* obj) {
-    DbeggPlacement* data = (DbeggPlacement*)(obj)->anim.placementData;
-#define hitState ((ObjHitsPriorityState*)(obj)->anim.hitReactState)
+    DbEggPlacementPrefix* data = (DbEggPlacementPrefix*)obj->anim.placementData;
+#define hitState ((ObjHitsPriorityState*)obj->anim.hitReactState)
     GameObject* player;
     DbEggState* egg;
-    DbeggPlacement* placement;
+    DbEggPlacementPrefix* placement;
     DbEggState* pickupState;
     int i;
     int n;
@@ -442,20 +419,20 @@ void dbegg_update(GameObject* obj) {
     f32 v;
     f32 fx;
     f32 fz;
-    f32 flockVel[3];
+    f32 currentVel[3];
     f32 d[3];
     int curvePair[2];
     f32 surfaceHeight;
 
     player = Obj_GetPlayerObject();
-    egg = (obj)->extra;
+    egg = obj->extra;
     *(DbEggIntPair*)curvePair = sDbEggCurveIds;
-    if (objPosToMapBlockIdx((obj)->anim.localPosX, (obj)->anim.localPosY, (obj)->anim.localPosZ) != -1) {
+    if (objPosToMapBlockIdx(obj->anim.localPosX, obj->anim.localPosY, obj->anim.localPosZ) != -1) {
         dbegg_processMessages(obj);
         hitState->flags &= ~OBJHITS_PRIORITY_STATE_IMMOVABLE;
         switch (egg->mode) {
         case DBEGG_MODE_FALLING:
-            if ((obj)->userData2 == 0) {
+            if (obj->userData2 == 0) {
                 hitState->flags |= OBJHITS_PRIORITY_STATE_ENABLED;
             }
             if (dbegg_probeSurface(obj, &surfaceHeight, 0.0f, 0.0f, 1) == 0) {
@@ -465,131 +442,131 @@ void dbegg_update(GameObject* obj) {
             v = surfaceHeight;
             v = v >= 0.0f ? v : -v;
             if (v < 0.09f) {
-                if (egg->flags119 & 0x10) {
+                if (egg->flags & DBEGG_FLAG_HOME_ON_LANDING) {
                     egg->mode = DBEGG_MODE_HOMING;
                 } else {
                     egg->mode = DBEGG_MODE_SETTLED;
                 }
                 fz = 0.0f;
-                (obj)->anim.velocityX = 0.0f;
-                (obj)->anim.velocityZ = fz;
-                (obj)->anim.velocityY = fz;
-                (obj)->anim.localPosY = (obj)->anim.localPosY + surfaceHeight;
+                obj->anim.velocityX = 0.0f;
+                obj->anim.velocityZ = fz;
+                obj->anim.velocityY = fz;
+                obj->anim.localPosY += surfaceHeight;
             } else {
-                (obj)->anim.velocityY += -0.3f;
+                obj->anim.velocityY += -0.3f;
                 if (surfaceHeight > 0.0f) {
-                    (obj)->anim.velocityY = 0.65f * -(obj)->anim.velocityY;
-                    (obj)->anim.velocityX *= 0.9f;
-                    (obj)->anim.velocityZ *= 0.9f;
-                    v = (obj)->anim.velocityY;
+                    obj->anim.velocityY = 0.65f * -obj->anim.velocityY;
+                    obj->anim.velocityX *= 0.9f;
+                    obj->anim.velocityZ *= 0.9f;
+                    v = obj->anim.velocityY;
                     v = v >= 0.0f ? v : -v;
                     if (v > 0.2f) {
                         Sfx_PlayFromObject(obj, SFXTRIG_id_2df);
                     }
                 }
                 objMove(obj, obj->anim.velocityX * timeDelta, obj->anim.velocityY * timeDelta,
-                        (obj)->anim.velocityZ * timeDelta);
-                (obj)->anim.resetHitboxFlags |= INTERACT_FLAG_DISABLED;
+                        obj->anim.velocityZ * timeDelta);
+                obj->anim.resetHitboxFlags |= INTERACT_FLAG_DISABLED;
             }
             break;
         case DBEGG_MODE_SETTLED:
-            if ((obj)->userData2 == 0) {
+            if (obj->userData2 == 0) {
                 hitState->flags |= OBJHITS_PRIORITY_STATE_ENABLED;
             }
-            (obj)->anim.resetHitboxFlags &= ~INTERACT_FLAG_DISABLED;
+            obj->anim.resetHitboxFlags &= ~INTERACT_FLAG_DISABLED;
             break;
         case DBEGG_MODE_DRIFTING:
-            if (egg->flags119 & 4) {
-                (obj)->anim.resetHitboxFlags |= INTERACT_FLAG_DISABLED;
-                (obj)->anim.velocityX =
-                    (obj)->anim.velocityX + (data->base.posX - (obj)->anim.localPosX) / (fz = 1000.0f);
-                (obj)->anim.velocityY = (obj)->anim.velocityY + (data->base.posY - (obj)->anim.localPosY) / fz;
-                (obj)->anim.velocityZ = (obj)->anim.velocityZ + (data->base.posZ - (obj)->anim.localPosZ) / fz;
-                if (mainGetBit(0x44d) != 0) {
+            if (egg->flags & DBEGG_FLAG_WAIT_FOR_CURVE_GAMEBIT) {
+                obj->anim.resetHitboxFlags |= INTERACT_FLAG_DISABLED;
+                obj->anim.velocityX += (data->base.posX - obj->anim.localPosX) / (fz = 1000.0f);
+                obj->anim.velocityY += (data->base.posY - obj->anim.localPosY) / fz;
+                obj->anim.velocityZ += (data->base.posZ - obj->anim.localPosZ) / fz;
+                if (mainGetBit(GAMEBIT_DBEggCurveStart) != 0) {
                     egg->mode = DBEGG_MODE_CURVE_INIT;
                 }
             }
             hitState->flags |= OBJHITS_PRIORITY_STATE_IMMOVABLE;
             fz = 0.0f;
-            flockVel[0] = 0.0f;
-            flockVel[1] = fz;
-            flockVel[2] = fz;
-            dbegg_computeFlocking(obj, flockVel);
-            (obj)->anim.velocityX = (obj)->anim.velocityX + flockVel[0];
-            (obj)->anim.velocityY = (obj)->anim.velocityY + flockVel[1];
-            (obj)->anim.velocityZ = (obj)->anim.velocityZ + flockVel[2];
-            if (dbegg_probeSurface(obj, &surfaceHeight, (obj)->anim.velocityX * timeDelta,
-                                   (obj)->anim.velocityZ * timeDelta, 1) != 0) {
-                (obj)->anim.velocityX = -0.95f * (obj)->anim.velocityX;
-                (obj)->anim.velocityZ = -0.95f * (obj)->anim.velocityZ;
-                dbegg_probeSurface(obj, &surfaceHeight, (obj)->anim.velocityX * timeDelta,
-                                   (obj)->anim.velocityZ * timeDelta, 1);
+            currentVel[0] = 0.0f;
+            currentVel[1] = fz;
+            currentVel[2] = fz;
+            dbegg_computeWaterCurrent(obj, currentVel);
+            obj->anim.velocityX += currentVel[0];
+            obj->anim.velocityY += currentVel[1];
+            obj->anim.velocityZ += currentVel[2];
+            if (dbegg_probeSurface(obj, &surfaceHeight, obj->anim.velocityX * timeDelta,
+                                   obj->anim.velocityZ * timeDelta, 1) != 0) {
+                obj->anim.velocityX = -0.95f * obj->anim.velocityX;
+                obj->anim.velocityZ = -0.95f * obj->anim.velocityZ;
+                dbegg_probeSurface(obj, &surfaceHeight, obj->anim.velocityX * timeDelta,
+                                   obj->anim.velocityZ * timeDelta, 1);
             }
-            surfaceHeight = surfaceHeight + egg->waterOffset;
+            surfaceHeight += egg->waterOffset;
             if (oneOverTimeDelta) {
-                (obj)->anim.velocityY = surfaceHeight * (0.3f * oneOverTimeDelta);
+                obj->anim.velocityY = surfaceHeight * (0.3f * oneOverTimeDelta);
             } else {
-                (obj)->anim.velocityY = 0.0f;
+                obj->anim.velocityY = 0.0f;
             }
             randomGetRange(0x64, 0x1388);
             randomGetRange(0x64, 0x1388);
             objMove(obj, obj->anim.velocityX * timeDelta, obj->anim.velocityY * timeDelta,
-                    (obj)->anim.velocityZ * timeDelta);
+                    obj->anim.velocityZ * timeDelta);
             if (randomGetRange(0, 10) == 0) {
                 int nb;
                 nb = ((surfaceHeight < 0.05f) >= 0) ? (surfaceHeight < 0.05f) : -(surfaceHeight < 0.05f);
                 if (nb != 0) {
                     (*gWaterfxInterface)
-                        ->spawnRipple((obj)->anim.localPosX, (obj)->anim.localPosY - egg->waterOffset,
-                                      (obj)->anim.localPosZ, (obj)->anim.rotX, randomGetRange(1, 10), 1);
+                        ->spawnCircularRipple(obj->anim.localPosX, obj->anim.localPosY - egg->waterOffset,
+                                              obj->anim.localPosZ, obj->anim.rotX, randomGetRange(1, 10), 1);
                 }
             }
-            if (mainGetBit(0x426) != 0) {
-                (obj)->anim.resetHitboxFlags &= ~INTERACT_FLAG_DISABLED;
-                egg->waterOffset = egg->waterOffset - 0.1f * timeDelta;
+            if (mainGetBit(GAMEBIT_DBEggSinkEnabled) != 0) {
+                obj->anim.resetHitboxFlags &= ~INTERACT_FLAG_DISABLED;
+                egg->waterOffset -= 0.1f * timeDelta;
                 if (egg->waterOffset < -7.0f) {
-                    mainSetBits(0x428, mainGetBit(0x428) + 1);
+                    mainSetBits(GAMEBIT_DBEggsSunkCount, mainGetBit(GAMEBIT_DBEggsSunkCount) + 1);
                     egg->mode = DBEGG_MODE_SINKING;
                     fz = 0.0f;
-                    (obj)->anim.velocityY = 0.0f;
-                    (obj)->anim.velocityX = fz;
-                    (obj)->anim.velocityZ = fz;
-                    (obj)->anim.resetHitboxFlags |= INTERACT_FLAG_DISABLED;
+                    obj->anim.velocityY = 0.0f;
+                    obj->anim.velocityX = fz;
+                    obj->anim.velocityZ = fz;
+                    obj->anim.resetHitboxFlags |= INTERACT_FLAG_DISABLED;
                 }
-            } else if (egg->flags119 & 2) {
-                (obj)->anim.resetHitboxFlags |= INTERACT_FLAG_DISABLED;
+            } else if (egg->flags & DBEGG_FLAG_NO_WATER_OR_DISTANCE_PICKUP) {
+                obj->anim.resetHitboxFlags |= INTERACT_FLAG_DISABLED;
             }
             break;
         case DBEGG_MODE_INERT:
-            (obj)->anim.resetHitboxFlags |= INTERACT_FLAG_DISABLED;
+            obj->anim.resetHitboxFlags |= INTERACT_FLAG_DISABLED;
             break;
         case DBEGG_MODE_PICKUP_PROMPT:
-            if (Vec_xzDistance(&(obj)->anim.worldPosX, &data->base.posX) > 150.0f && (egg->flags119 & 2) == 0) {
+            if (Vec_xzDistance(&obj->anim.worldPosX, &data->base.posX) > 150.0f &&
+                (egg->flags & DBEGG_FLAG_NO_WATER_OR_DISTANCE_PICKUP) == 0) {
                 playerObj = Obj_GetPlayerObject();
                 pickupState = obj->extra;
-                placement = (DbeggPlacement*)(obj)->anim.placementData;
+                placement = (DbEggPlacementPrefix*)obj->anim.placementData;
                 objFreeObjectType(obj, DBEGG_OBJGROUP);
                 pickupState->mode = DBEGG_MODE_RELEASED;
-                mainSetBits(0x3c4, 1);
-                mainSetBits(0x86d, 1);
-                (obj)->anim.resetHitboxFlags |= INTERACT_FLAG_DISABLED;
-                mainSetBits(ObjAnim_ReadPlacementS16(&obj->anim, &(placement->triggerGameBit)), 1);
-                pickupState->msg11C = -1;
-                pickupState->msg11E = 0;
-                pickupState->msg120 = 1.0f;
-                ObjMsg_SendToObject(playerObj, DBEGG_MSG_IN_RANGE, obj, (uintptr_t)&pickupState->msg11C);
-                (obj)->userData2 = 0;
+                mainSetBits(GAMEBIT_DBEggCarried, 1);
+                mainSetBits(GAMEBIT_DBEggPickedUp086D, 1);
+                obj->anim.resetHitboxFlags |= INTERACT_FLAG_DISABLED;
+                mainSetBits(ObjAnim_ReadPlacementS16(&obj->anim, &placement->triggerGameBit), 1);
+                pickupState->triggerGameBit = -1;
+                pickupState->pickupMessageValue = 0;
+                pickupState->pickupMessageArgument = 1.0f;
+                ObjMsg_SendToObject(playerObj, DBEGG_MSG_START_PICKUP_SEQUENCE, obj, &pickupState->triggerGameBit);
+                obj->userData2 = 0;
             } else if (getButtonsJustPressed(0) & PAD_BUTTON_A) {
                 egg->mode = DBEGG_MODE_FALLING;
-                (obj)->anim.resetHitboxFlags &= ~INTERACT_FLAG_DISABLED;
+                obj->anim.resetHitboxFlags &= ~INTERACT_FLAG_DISABLED;
             } else {
                 hitState->flags &= ~OBJHITS_PRIORITY_STATE_ENABLED;
-                ObjMsg_SendToObject(player, DBEGG_MSG_PLAYER_GRAB, obj, 0x38000);
-                (obj)->anim.resetHitboxFlags |= INTERACT_FLAG_DISABLED;
+                ObjMsg_SendToObject(player, DBEGG_MSG_PLAYER_GRAB, obj, (void*)0x38000);
+                obj->anim.resetHitboxFlags |= INTERACT_FLAG_DISABLED;
             }
             break;
         case DBEGG_MODE_HELD:
-            (obj)->anim.resetHitboxFlags |= INTERACT_FLAG_DISABLED;
+            obj->anim.resetHitboxFlags |= INTERACT_FLAG_DISABLED;
             return;
         case DBEGG_MODE_SINKING:
             dbegg_probeSurface(obj, &surfaceHeight, 0.0f, 0.0f, 0);
@@ -598,33 +575,33 @@ void dbegg_update(GameObject* obj) {
             if (v < 0.09f) {
                 egg->mode = DBEGG_MODE_RESPAWN_WAIT;
                 fz = 0.0f;
-                (obj)->anim.velocityX = 0.0f;
-                (obj)->anim.velocityZ = fz;
+                obj->anim.velocityX = 0.0f;
+                obj->anim.velocityZ = fz;
             } else {
-                (obj)->anim.velocityY += -0.006f;
+                obj->anim.velocityY += -0.006f;
                 if (surfaceHeight > 0.0f) {
-                    (obj)->anim.velocityY = 0.4f * -(obj)->anim.velocityY;
+                    obj->anim.velocityY = 0.4f * -obj->anim.velocityY;
                 }
                 objMove(obj, obj->anim.velocityX * timeDelta, obj->anim.velocityY * timeDelta,
-                        (obj)->anim.velocityZ * timeDelta);
+                        obj->anim.velocityZ * timeDelta);
             }
             break;
         case DBEGG_MODE_RESPAWN_WAIT:
-            if (mainGetBit(0x42a) != 0) {
+            if (mainGetBit(GAMEBIT_DBEggRespawn) != 0) {
                 dbegg_setupFromDef(obj, (u8*)egg);
             } else if (randomGetRange(0, 10) == 0) {
-                (*gPartfxInterface)->spawnObject((void*)obj, DBEGG_PARTFX_RESPAWN_WAIT, NULL, 0, -1, NULL);
+                (*gPartfxInterface)->spawnEffect(obj, DBEGG_PARTFX_RESPAWN_WAIT, NULL, 0, -1, NULL);
             }
             break;
         case DBEGG_MODE_CURVE_INIT:
-            if ((*gRomCurveInterface)->initCurve(&egg->curve, (void*)obj, 300.0f, curvePair, 2) != 0) {
+            if ((*gRomCurveInterface)->initCurve(&egg->curve, obj, 300.0f, curvePair, 2) != 0) {
                 egg->mode = DBEGG_MODE_FALLING;
             } else {
-                (obj)->anim.resetHitboxFlags &= ~INTERACT_FLAG_DISABLED;
+                obj->anim.resetHitboxFlags &= ~INTERACT_FLAG_DISABLED;
                 egg->mode = DBEGG_MODE_CURVE_FOLLOW;
-                n = egg->flags119;
-                if (n & 4) {
-                    egg->flags119 = n & ~4;
+                n = egg->flags;
+                if (n & DBEGG_FLAG_WAIT_FOR_CURVE_GAMEBIT) {
+                    egg->flags = n & ~DBEGG_FLAG_WAIT_FOR_CURVE_GAMEBIT;
                 }
             }
             break;
@@ -634,38 +611,37 @@ void dbegg_update(GameObject* obj) {
                     egg->mode = DBEGG_MODE_FALLING;
                 }
             } else {
-                (obj)->anim.velocityX = egg->curve.curve.sample[0] - (obj)->anim.localPosX;
-                (obj)->anim.velocityY = egg->curve.curve.sample[1] - (obj)->anim.localPosY;
-                (obj)->anim.velocityZ = egg->curve.curve.sample[2] - (obj)->anim.localPosZ;
-                fx = sqrtf(
-                    (obj)->anim.velocityZ * (obj)->anim.velocityZ +
-                    ((obj)->anim.velocityX * (obj)->anim.velocityX + (obj)->anim.velocityY * (obj)->anim.velocityY));
+                obj->anim.velocityX = egg->curve.curve.sample[0] - obj->anim.localPosX;
+                obj->anim.velocityY = egg->curve.curve.sample[1] - obj->anim.localPosY;
+                obj->anim.velocityZ = egg->curve.curve.sample[2] - obj->anim.localPosZ;
+                fx = sqrtf(obj->anim.velocityZ * obj->anim.velocityZ +
+                           (obj->anim.velocityX * obj->anim.velocityX + obj->anim.velocityY * obj->anim.velocityY));
                 if (fx > 4.6f * timeDelta) {
-                    Vec3_Normalize(&(obj)->anim.velocityX);
-                    (obj)->anim.velocityX = (obj)->anim.velocityX * (4.6f * timeDelta);
-                    (obj)->anim.velocityY = (obj)->anim.velocityY * (4.6f * timeDelta);
-                    (obj)->anim.velocityZ = (obj)->anim.velocityZ * (4.6f * timeDelta);
+                    Vec3_Normalize(&obj->anim.velocityX);
+                    obj->anim.velocityX *= (4.6f * timeDelta);
+                    obj->anim.velocityY *= (4.6f * timeDelta);
+                    obj->anim.velocityZ *= (4.6f * timeDelta);
                     logPrintf(sAnimGreaterMessage);
                 }
-                (obj)->anim.localPosX = (obj)->anim.localPosX + (obj)->anim.velocityX;
-                (obj)->anim.localPosY = (obj)->anim.localPosY + (obj)->anim.velocityY;
-                (obj)->anim.localPosZ = (obj)->anim.localPosZ + (obj)->anim.velocityZ;
+                obj->anim.localPosX += obj->anim.velocityX;
+                obj->anim.localPosY += obj->anim.velocityY;
+                obj->anim.localPosZ += obj->anim.velocityZ;
             }
             break;
         case DBEGG_MODE_GATED_RESPAWN:
-            if (mainGetBit(ObjAnim_ReadPlacementS16(&obj->anim, &(data->activateGameBit))) != 0) {
+            if (mainGetBit(ObjAnim_ReadPlacementS16(&obj->anim, &data->activateGameBit)) != 0) {
                 objAddObjectType(obj, DBEGG_OBJGROUP);
                 egg->mode = DBEGG_MODE_FALLING;
             }
             break;
         case DBEGG_MODE_HOMING:
             ObjHits_DisableObject(obj);
-            (obj)->anim.velocityX = (obj)->anim.velocityX + (data->base.posX - (obj)->anim.localPosX) / (fz = 2500.0f);
-            (obj)->anim.velocityY = (obj)->anim.velocityY + (data->base.posY - (obj)->anim.localPosY) / fz;
-            (obj)->anim.velocityZ = (obj)->anim.velocityZ + (data->base.posZ - (obj)->anim.localPosZ) / fz;
-            d[0] = (obj)->anim.localPosX - data->base.posX;
-            d[1] = (obj)->anim.localPosY - data->base.posY;
-            d[2] = (obj)->anim.localPosZ - data->base.posZ;
+            obj->anim.velocityX += (data->base.posX - obj->anim.localPosX) / (fz = 2500.0f);
+            obj->anim.velocityY += (data->base.posY - obj->anim.localPosY) / fz;
+            obj->anim.velocityZ += (data->base.posZ - obj->anim.localPosZ) / fz;
+            d[0] = obj->anim.localPosX - data->base.posX;
+            d[1] = obj->anim.localPosY - data->base.posY;
+            d[2] = obj->anim.localPosZ - data->base.posZ;
             Sfx_KeepAliveLoopedObjectSound(obj, SFXTRIG_baddie_eba_smallswipe1);
             fz = d[2];
             fz = fz >= 0.0f ? fz : -fz;
@@ -674,51 +650,52 @@ void dbegg_update(GameObject* obj) {
             if (fx + fz < 6.0f) {
                 ObjHits_EnableObject(obj);
                 egg->mode = DBEGG_MODE_SETTLED;
-                (obj)->anim.localPosX = data->base.posX;
-                (obj)->anim.localPosY = data->base.posY;
-                (obj)->anim.localPosZ = data->base.posZ;
+                obj->anim.localPosX = data->base.posX;
+                obj->anim.localPosY = data->base.posY;
+                obj->anim.localPosZ = data->base.posZ;
             } else {
                 int n = (int)(PSVECMag((Vec*)&obj->anim.velocityX) / 0.5f);
                 for (i = 0; i < n; i++) {
-                    (*gPartfxInterface)->spawnObject((void*)obj, DBEGG_PARTFX_HOMING_TRAIL, NULL, 1, -1, NULL);
+                    (*gPartfxInterface)->spawnEffect(obj, DBEGG_PARTFX_HOMING_TRAIL, NULL, 1, -1, NULL);
                 }
                 objMove(obj, obj->anim.velocityX * timeDelta, obj->anim.velocityY * timeDelta,
-                        (obj)->anim.velocityZ * timeDelta);
+                        obj->anim.velocityZ * timeDelta);
             }
             break;
         }
-        if (egg->flags119 & 8) {
-            (obj)->anim.resetHitboxFlags |= INTERACT_FLAG_DISABLED;
+        if (egg->flags & DBEGG_FLAG_PICKUP_GAMEBIT_LOCKED) {
+            obj->anim.resetHitboxFlags |= INTERACT_FLAG_DISABLED;
             ObjHits_DisableObject(obj);
-            if (mainGetBit(ObjAnim_ReadPlacementS16(&obj->anim, &(data->triggerGameBit))) != 0) {
-                egg->flags119 &= ~9;
-                (obj)->anim.resetHitboxFlags &= ~INTERACT_FLAG_DISABLED;
+            if (mainGetBit(ObjAnim_ReadPlacementS16(&obj->anim, &data->triggerGameBit)) != 0) {
+                egg->flags &= ~(DBEGG_FLAG_CARRY_BEFORE_PICKUP | DBEGG_FLAG_PICKUP_GAMEBIT_LOCKED);
+                obj->anim.resetHitboxFlags &= ~INTERACT_FLAG_DISABLED;
                 ObjHits_EnableObject(obj);
             }
-        } else if ((obj)->anim.resetHitboxFlags & INTERACT_FLAG_ACTIVATED) {
-            if (mainGetBit(0x3c4) == 0) {
-                if (Vec_xzDistance(&(obj)->anim.worldPosX, &player->anim.worldPosX) < 25.0f) {
-                    if ((egg->flags119 & 1) == 0) {
-                        DbeggPlacement* placement;
+        } else if (obj->anim.resetHitboxFlags & INTERACT_FLAG_ACTIVATED) {
+            if (mainGetBit(GAMEBIT_DBEggCarried) == 0) {
+                if (Vec_xzDistance(&obj->anim.worldPosX, &player->anim.worldPosX) < 25.0f) {
+                    if ((egg->flags & DBEGG_FLAG_CARRY_BEFORE_PICKUP) == 0) {
+                        DbEggPlacementPrefix* placement;
                         DbEggState* pickupState;
                         GameObject* playerObj = Obj_GetPlayerObject();
                         pickupState = obj->extra;
-                        placement = (DbeggPlacement*)(obj)->anim.placementData;
+                        placement = (DbEggPlacementPrefix*)obj->anim.placementData;
                         objFreeObjectType(obj, DBEGG_OBJGROUP);
                         pickupState->mode = DBEGG_MODE_RELEASED;
-                        mainSetBits(0x3c4, 1);
-                        mainSetBits(0x86d, 1);
-                        (obj)->anim.resetHitboxFlags |= INTERACT_FLAG_DISABLED;
-                        mainSetBits(ObjAnim_ReadPlacementS16(&obj->anim, &(placement->triggerGameBit)), 1);
-                        pickupState->msg11C = -1;
-                        pickupState->msg11E = 0;
-                        pickupState->msg120 = 1.0f;
-                        ObjMsg_SendToObject(playerObj, DBEGG_MSG_IN_RANGE, obj, (uintptr_t)&pickupState->msg11C);
+                        mainSetBits(GAMEBIT_DBEggCarried, 1);
+                        mainSetBits(GAMEBIT_DBEggPickedUp086D, 1);
+                        obj->anim.resetHitboxFlags |= INTERACT_FLAG_DISABLED;
+                        mainSetBits(ObjAnim_ReadPlacementS16(&obj->anim, &placement->triggerGameBit), 1);
+                        pickupState->triggerGameBit = -1;
+                        pickupState->pickupMessageValue = 0;
+                        pickupState->pickupMessageArgument = 1.0f;
+                        ObjMsg_SendToObject(playerObj, DBEGG_MSG_START_PICKUP_SEQUENCE, obj,
+                                            &pickupState->triggerGameBit);
                     } else {
-                        v = (obj)->anim.localPosY - player->anim.localPosY;
+                        v = obj->anim.localPosY - player->anim.localPosY;
                         v = v >= 0.0f ? v : -v;
                         if (v < 12.0f) {
-                            (obj)->anim.resetHitboxFlags |= INTERACT_FLAG_DISABLED;
+                            obj->anim.resetHitboxFlags |= INTERACT_FLAG_DISABLED;
                             egg->mode = DBEGG_MODE_PICKUP_PROMPT;
                             hitState->flags &= ~OBJHITS_PRIORITY_STATE_ENABLED;
                         }
@@ -732,11 +709,11 @@ void dbegg_update(GameObject* obj) {
 
 void dbegg_init(GameObject* obj) {
     ObjModelState* modelState;
-    dbegg_setupFromDef(obj, (u8*)(obj)->extra);
+    dbegg_setupFromDef(obj, obj->extra);
     ObjMsg_AllocQueue(obj, 8);
-    modelState = (obj)->anim.modelState;
+    modelState = obj->anim.modelState;
     if (modelState != NULL) {
-        modelState->flags |= (OBJ_MODEL_STATE_UNREAD_4000 | OBJ_MODEL_STATE_SHADOW_INIT_CALLBACK_RAN);
+        modelState->flags |= OBJ_MODEL_STATE_UNREAD_4000 | OBJ_MODEL_STATE_SHADOW_INIT_CALLBACK_RAN;
     }
 }
 

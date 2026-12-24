@@ -9,8 +9,6 @@
 #include "main/gamebits.h"
 #include "main/objhits.h"
 
-extern f32 lbl_803E3750;
-
 #define INVISIBLE_HIT_SWITCH_SCALE_UNITS 64
 
 #define INVISIBLE_HIT_SWITCH_FRAMES_PER_SECOND 60.0f
@@ -65,7 +63,7 @@ void InvisibleHitSwitch_update(GameObject* obj) {
     }
 
     if (state->delayedTriggerTimer != zeroTimer) {
-        state->delayedTriggerTimer = state->delayedTriggerTimer - timeDelta;
+        state->delayedTriggerTimer -= timeDelta;
         if (state->delayedTriggerTimer < INVISIBLE_HIT_SWITCH_DELAY_WINDOW) {
             hitPriority = ObjHits_GetPriorityHit(obj, NULL, NULL, NULL);
             if (state->hitPriority == hitPriority) {
@@ -111,8 +109,9 @@ void InvisibleHitSwitch_init(GameObject* obj, InvisibleHitSwitchPlacement* place
     if (placement->radiusScale64 == 0) {
         obj->anim.rootMotionScale = obj->anim.modelInstance->rootMotionScaleBase;
     } else {
-        f32 scaledScale = (f32)(u32)placement->radiusScale64 * obj->anim.modelInstance->rootMotionScaleBase;
-        obj->anim.rootMotionScale = scaledScale * lbl_803E3750;
+        obj->anim.rootMotionScale =
+            ((f32)(u32)placement->radiusScale64 * obj->anim.modelInstance->rootMotionScaleBase) /
+            INVISIBLE_HIT_SWITCH_SCALE_UNITS;
     }
     ObjHitbox_SetSphereRadius(&obj->anim,
                               (s16)((placement->radiusScale64 * (int)obj->anim.modelInstance->primaryHitboxRadius) /

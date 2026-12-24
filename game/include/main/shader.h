@@ -1,43 +1,15 @@
 #ifndef MAIN_SHADER_H_
 #define MAIN_SHADER_H_
 
+#include <stddef.h>
 #include "global.h"
 #include "main/camera.h"
-#include "main/map_romlist_page.h"
+#include "main/mapIds.h"
 #include "main/map_texture_state.h"
 #include "main/model_light.h"
 
 struct GameObject;
 struct MapBlockData;
-
-#define ROM_LIST_PAGE_COUNT 120
-
-extern f32 playerMapOffsetX;
-extern f32 playerMapOffsetZ;
-extern MapRomListPage* gLoadedRomListPages[ROM_LIST_PAGE_COUNT];
-
-typedef MapRomListPage MapRomList;
-
-typedef struct MapCellEntry {
-    s16 mapId;
-    s16 adjacentMapId1;
-    s16 adjacentMapId2;
-    s16 blockId;
-    s8 cellIndex;
-    s8 romListIndex;
-    s16 unkA;
-} MapCellEntry;
-
-STATIC_ASSERT(sizeof(MapCellEntry) == 0xC);
-
-/* MAPINFO.bin per-record map type (curMapType / getCurMapType()). */
-typedef enum MapType {
-    MAPTYPE_NORMAL = 0,        /* normal outdoor map */
-    MAPTYPE_SUBMAP = 1,        /* normal submap (dungeon/indoor) */
-    MAPTYPE_UNLOAD_UNUSED = 2, /* unused: unloads all objects immediately on load */
-    MAPTYPE_SUBMAP_UNUSED = 3, /* unused: same as MAPTYPE_UNLOAD_UNUSED; only frontend2 has this */
-    MAPTYPE_NO_HUD = 4,        /* hides PDA HUD; title screen + Arwing maps; no player object spawned */
-} MapType;
 
 MapCellEntry* mapGetCellEntry(int x, int z);
 MapRomList* mapGetCurrentRomList(void);
@@ -121,7 +93,7 @@ extern void* gHitsTab;
 extern int gLightmapDrawQueueCount;
 extern void* gCloudLayerTexture;
 extern u8* gMapInfoBuffer;
-extern uintptr_t gMapsTab;
+extern MapRomListOffsets* gMapsTab;
 extern u16* gTrkBlkTab;
 extern MapCellEntry* gMapBlockCellEntryTables[];
 extern s8 gMapBlockDrawOrderFrontToBack[];

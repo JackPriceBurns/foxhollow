@@ -1,11 +1,14 @@
 /* DLL 604: SnowClaw-family object callbacks. */
 
 #include "dlls/objects/364.h"
+#include "dlls/objects/608_ProximityMine.h"
+#include "dlls/objects/common/vehicle.h"
 #include "main/audio/sfx.h"
 #include "main/dll/objfx.h"
 #include "dlls/object_descriptor.h"
 #include "main/frame_timing.h"
 #include "main/dll/player.h"
+#include "main/gamebit_ids.h"
 #include "main/gamebits.h"
 #include "main/objtype.h"
 #include "main/object_render.h"
@@ -25,7 +28,7 @@
 #include "main/vecmath.h"
 #include "main/obj_link.h"
 #include "main/obj_path.h"
-#include "main/dll/dll_0255_snowbike.h"
+#include "dlls/objects/597_SnowBike.h"
 #include "main/byte_flags.h"
 
 f32 gSnowClawPulseScale = 1.0f;
@@ -35,10 +38,6 @@ f32 gSnowClawMoveStepScaleBase = 0.006f;
 
 /* object group queried to find this object's target */
 #define SNOWCLAW_TARGET_OBJGROUP 0x1e
-/* object group scanned by romDefNo to find this object's linked mount object */
-#define SNOWCLAW_MOUNT_OBJGROUP 0xa
-/* drop-bomb child spawned by snowclaw_spawnDropBomb (obj id 0x5ff) */
-#define SNOWCLAW_CHILD_OBJ_DROP_BOMB 0x5ff
 
 /* rider-variant seqIds (retail OBJECTS.bin names) */
 #define SNOWCLAW_SEQID_IM_SNOWCLAW  0x16d /* "IMSnowClaw" (DLL 0x25C) */
@@ -113,17 +112,7 @@ typedef struct {
     u32 w[4];
 } SnowClawPulse4;
 
-/* Spawn-setup buffer for the snowclaw drop-bomb child (obj id 0x5ff):
- * ObjPlacement head (pos/color) plus the class-specific aim/launch fields the
- * parent seeds at +0x18 (see the target stb/sth). */
-typedef struct SnowClawBombSetup {
-    ObjPlacement head; /* 0x00: pos/color/mapId */
-    s8 aimYaw;         /* 0x18 */
-    s8 launchMode;   /* 0x19: bomb launch/aim mode (switched on to pick launchAngle: 0=default drop, 1=aim at player) */
-    s16 launchAngle; /* 0x1a */
-} SnowClawBombSetup;
-
-int gSnowClawDropBombAngle;
+int gSnowClawDropBombAngle; /* Timed-mode detonation delay, initialized to 150 frames. */
 
 s32 gSnowClawMoveTable[12] = {905, 909, 906, 910, 1235, 1236, 365, 364, 368, 367, 1000, 1002};
 
@@ -153,39 +142,40 @@ int snowclaw_animEventCallback(GameObject* obj, int a2, ObjSeqState* seq);
 
 void snowclaw_spawnDropBomb(GameObject* obj, GameObject* owner, int launchMode, int userData1Value) {
     GameObject* player;
-    SnowClawBombSetup* setup;
+    ProximityMinePlacement* setup;
     GameObject* spawned;
 
     player = Obj_GetPlayerObject();
-    if (Obj_IsLoadingLocked() != 0) {
-        setup = (SnowClawBombSetup*)Obj_AllocObjectSetup(0x24, SNOWCLAW_CHILD_OBJ_DROP_BOMB);
-        setup->head.objectId = SNOWCLAW_CHILD_OBJ_DROP_BOMB;
-        setup->head.color[0] = 2;
-        setup->head.color[2] = 0xff;
-        setup->head.color[1] = 1;
-        setup->head.color[3] = 0xff;
-        setup->launchMode = launchMode;
-        setup->head.posX = obj->anim.localPosX;
-        setup->head.posY = 4.0f + obj->anim.localPosY;
-        setup->head.posZ = obj->anim.localPosZ;
-        setup->aimYaw = (s8)(u8)((((getAngle(player->anim.localPosX - obj->anim.localPosX,
-                                             player->anim.localPosZ - obj->anim.localPosZ) &
-                                    0xffff) >>
-                                   8) +
-                                  0x8000) >>
-                                 8);
+    if ((u8)Obj_CanSetupObject() != 0) {
+        setup = (ProximityMinePlacement*)Obj_AllocObjectSetup(sizeof(ProximityMinePlacement),
+                                                              PROXIMITYMINE_CR_DROP_BOMB_OBJ);
+        setup->base.objectId = PROXIMITYMINE_CR_DROP_BOMB_OBJ;
+        setup->base.color[0] = 2;
+        setup->base.color[2] = 0xff;
+        setup->base.color[1] = 1;
+        setup->base.color[3] = 0xff;
+        setup->mode = launchMode;
+        setup->base.posX = obj->anim.localPosX;
+        setup->base.posY = 4.0f + obj->anim.localPosY;
+        setup->base.posZ = obj->anim.localPosZ;
+        setup->rotationHighByte = (s8)(u8)((((getAngle(player->anim.localPosX - obj->anim.localPosX,
+                                                       player->anim.localPosZ - obj->anim.localPosZ) &
+                                              0xffff) >>
+                                             8) +
+                                            0x8000) >>
+                                           8);
         Sfx_PlayFromObject(obj, SFXTRIG_id_2e4);
         switch ((u8)launchMode) {
-        case 0:
-            setup->launchAngle = gSnowClawDropBombAngle;
+        case PROXIMITYMINE_SPAWN_TIMED:
+            setup->parameter.detonationDelay = gSnowClawDropBombAngle;
             break;
-        case 1:
-            setup->launchAngle = (s16)(getAngle(player->anim.localPosX - obj->anim.localPosX,
-                                                player->anim.localPosZ - obj->anim.localPosZ) +
-                                       0x8000);
+        case PROXIMITYMINE_SPAWN_LAUNCHED:
+            setup->parameter.launchRotation = (s16)(getAngle(player->anim.localPosX - obj->anim.localPosX,
+                                                             player->anim.localPosZ - obj->anim.localPosZ) +
+                                                    0x8000);
             break;
         }
-        spawned = loadObjectAtObject(obj, &setup->head);
+        spawned = loadObjectAtObject(obj, &setup->base);
         if (spawned != NULL) {
             spawned->userData1 = (u8)userData1Value;
             spawned->ownerObj = (void*)owner;
@@ -204,7 +194,7 @@ void snowclaw_updateMountAttack(GameObject* obj, GameObject* mount) {
     int moveId;
     int delay;
 
-    inner = (obj)->extra;
+    inner = obj->extra;
     movePhase = SNOWCLAW_MOUNT_INTERFACE(mount)->getNormalizedSpeed(mount, &moveStep);
     moveStep = gSnowClawMoveStepScaleBase + 2.0f * (movePhase * gSnowClawMoveStepScaleBase);
     SNOWCLAW_MOUNT_INTERFACE(mount)->func12(mount, &mountPhase, &mountFlag);
@@ -213,14 +203,14 @@ void snowclaw_updateMountAttack(GameObject* obj, GameObject* mount) {
         magnitude = -magnitude;
     }
 
-    if (mountFlag != 0 && (obj)->anim.currentMove == inner->moveIdBase) {
-        Object_ObjAnimSetSecondaryBlendMove(&obj->anim, inner->moveIdBase + 1, magnitude);
+    if (mountFlag != 0 && obj->anim.currentMove == inner->moveIdBase) {
+        ObjAnim_SetCurrentBlendMove(obj, inner->moveIdBase + 1, magnitude);
     } else {
-        Object_ObjAnimSetSecondaryBlendMove(&obj->anim, inner->moveIdBase + 2, magnitude);
+        ObjAnim_SetCurrentBlendMove(obj, inner->moveIdBase + 2, magnitude);
     }
 
     if (ObjAnim_AdvanceCurrentMove(obj, moveStep, (f32)framesThisStep, NULL) != 0 &&
-        (obj)->anim.currentMove != inner->moveIdBase) {
+        obj->anim.currentMove != inner->moveIdBase) {
         inner->unk30 = 0.006f;
         delay = inner->attackDelay;
         if (delay < 1) {
@@ -311,7 +301,7 @@ int snowclaw_animEventCallback(GameObject* obj, int a2, ObjSeqState* seq) {
         s16 animFlags = sub->anim.flags;
         if (animFlags & OBJANIM_FLAG_HIDDEN) {
             sub->anim.flags = animFlags & ~OBJANIM_FLAG_HIDDEN;
-            SNOWCLAW_MOUNT_INTERFACE(sub)->setRiderMode((GameObject*)sub, 2);
+            SNOWCLAW_MOUNT_INTERFACE(sub)->setRiderMode(sub, 2);
         }
     }
     if (seq->runState == 2) {
@@ -324,7 +314,7 @@ int snowclaw_animEventCallback(GameObject* obj, int a2, ObjSeqState* seq) {
             s->dropIndex = -1;
             break;
         case 4:
-            if (mainGetBit(0xb7d) != 0) {
+            if (mainGetBit(GAMEBIT_SequenceLatch0B7D) != 0) {
                 seq->sequenceControlFlags |= OBJSEQ_CONTROL_SET_LATCH_A;
             }
             break;
@@ -339,7 +329,7 @@ int snowclaw_animEventCallback(GameObject* obj, int a2, ObjSeqState* seq) {
                 s->prevPosX = s->posX;
                 s->prevPosY = s->posY;
                 s->prevPosZ = s->posZ;
-                SNOWCLAW_MOUNT_INTERFACE(sub)->setRiderMode((GameObject*)sub, 2);
+                SNOWCLAW_MOUNT_INTERFACE(sub)->setRiderMode(sub, 2);
                 ObjAnim_SetCurrentMove(obj, s->moveIdBase, 0.0f, 1);
                 {
                     ObjModelState* gx = obj->anim.modelState;
@@ -353,7 +343,7 @@ int snowclaw_animEventCallback(GameObject* obj, int a2, ObjSeqState* seq) {
         case 1:
             sub = s->mount;
             if (sub != 0) {
-                SNOWCLAW_MOUNT_INTERFACE(sub)->setRiderMode((GameObject*)sub, 0);
+                SNOWCLAW_MOUNT_INTERFACE(sub)->setRiderMode(sub, 0);
                 seq->flags |= 4;
             }
             break;
@@ -383,14 +373,14 @@ int snowclaw_animEventCallback(GameObject* obj, int a2, ObjSeqState* seq) {
             obj->childObjs[0] = NULL;
             obj->childCount = 0;
         }
-        if (s->dropIndex > 0 && Obj_IsLoadingLocked() != 0) {
+        if (s->dropIndex > 0 && (u8)Obj_CanSetupObject() != 0) {
             obj->childObjs[0] = objSetupObject(Obj_AllocObjectSetup(0x18, tbl.objectIds[s->dropIndex]), 4,
                                                obj->anim.mapEventSlot, -1, obj->anim.parent);
             obj->childCount = 1;
         }
         s->dropIndexApplied = s->dropIndex;
     }
-    if (sub != 0 && SNOWCLAW_MOUNT_INTERFACE(sub)->getRiderMode((GameObject*)sub) == 2) {
+    if (sub != 0 && SNOWCLAW_MOUNT_INTERFACE(sub)->getRiderMode(sub) == 2) {
         seq->flags &= ~3;
     }
     return 0;
@@ -422,7 +412,7 @@ void snowclaw_render(GameObject* obj, int p2, int p3, int p4, int p5, s8 vis) {
     dist = 5000.0f;
     s = obj->extra;
     mount = s->mount;
-    if ((obj)->anim.alpha < 5) {
+    if (obj->anim.alpha < 5) {
         s->particleAlpha = 0.0f;
     }
     found = 0;
@@ -432,18 +422,18 @@ void snowclaw_render(GameObject* obj, int p2, int p3, int p4, int p5, s8 vis) {
         }
     }
     if (found != 0) {
-        (obj)->anim.flags |= 8;
+        obj->anim.flags |= 8;
         vis = objUpdateOpacity(mount);
         snowclaw_syncMountTransform(obj, mount, p2, p3, p4, p5, vis, s->mountAlpha, 1);
     } else {
-        (obj)->anim.flags &= ~8;
+        obj->anim.flags &= ~8;
     }
     if (vis != 0 && s->mountAlpha != 0) {
         oldFlag = obj->anim.renderAlpha;
         if (found != 0) {
             obj->anim.renderAlpha = s->mountAlpha;
         }
-        if ((obj)->childCount == 0 && (obj)->anim.romDefNo == SNOWCLAW_SEQID_CR_SNOWCLAW && s->stateFlags.b80 != 0) {
+        if (obj->childCount == 0 && obj->anim.romDefNo == SNOWCLAW_SEQID_CR_SNOWCLAW && s->stateFlags.b80 != 0) {
             near = objGetNearestTypeTo(SNOWCLAW_TARGET_OBJGROUP, obj, &dist);
             if (near != NULL && SNOWCLAW_TARGET_INTERFACE(near)->getState(near) != 0 &&
                 SNOWCLAW_TARGET_INTERFACE(near)->setState(near, 0) != 0) {
@@ -455,7 +445,7 @@ void snowclaw_render(GameObject* obj, int p2, int p3, int p4, int p5, s8 vis) {
         obj->anim.renderAlpha = oldFlag;
         if (s->stateFlags.b40 != 0) {
             if (s->particleAlpha != zero) {
-                s->particleAlpha = 1.0f + (f32)(s32)(0xff - (obj)->anim.alpha) / 255.0f;
+                s->particleAlpha = 1.0f + (f32)(s32)(0xff - obj->anim.alpha) / 255.0f;
             } else {
                 s->stateFlags.b40 = 0;
             }
@@ -505,18 +495,18 @@ void snowclaw_hitDetect(GameObject* obj) {
                 }
                 if (obj->anim.romDefNo == SNOWCLAW_SEQID_IM_SNOWCLAW ||
                     obj->anim.romDefNo == SNOWCLAW_SEQID_IM_SNOWCLAW2) {
-                    (*gObjectTriggerInterface)->runSequence(0, (void*)obj, 1);
+                    (*gObjectTriggerInterface)->runSequence(0, obj, 1);
                 } else {
-                    (*gObjectTriggerInterface)->runSequence(0, (void*)obj, 3);
+                    (*gObjectTriggerInterface)->runSequence(0, obj, 3);
                 }
                 s->stateFlags.b40 = 1;
                 s->particleAlpha = 1.0f;
                 s->velX = 0.1f * mathSinf(3.1415927f * (f32)obj->anim.rotX / 32768.0f);
-                s->velY = 0.01f * (f32)randomGetRange(0x28, 0x64);
+                s->velY = 0.01f * randomGetRange(0x28, 0x64);
                 s->velZ = 0.1f * mathCosf(3.1415927f * (f32)obj->anim.rotX / 32768.0f);
                 player = playerGetFocusObject(Obj_GetPlayerObject());
                 if (player != 0) {
-                    int* sub3 = (player)->extra;
+                    int* sub3 = player->extra;
                     if (sub3 != 0) {
                         *(f32*)((char*)sub3 + 0x4c4) = 3000.0f;
                     }
@@ -552,7 +542,7 @@ void snowclaw_update(GameObject* obj) {
     u32 pulseModes[4];
     u32* pulseType;
     u32* pulseMode;
-    Vec pulseVec;
+    f32 pulseVec[3];
     SnowClawDropObjectTable dropTable;
     const SnowClawPulse4* pulseSrc;
 
@@ -590,7 +580,7 @@ void snowclaw_update(GameObject* obj) {
             obj->childObjs[0] = NULL;
             obj->childCount = 0;
         }
-        if (s->dropIndex > 0 && Obj_IsLoadingLocked() != 0) {
+        if (s->dropIndex > 0 && (u8)Obj_CanSetupObject() != 0) {
             obj->childObjs[0] = objSetupObject(Obj_AllocObjectSetup(0x18, dropTable.objectIds[s->dropIndex]), 4,
                                                obj->anim.mapEventSlot, -1, obj->anim.parent);
             obj->childCount = 1;
@@ -599,7 +589,7 @@ void snowclaw_update(GameObject* obj) {
     }
 
     if (s->mount == NULL) {
-        objects = objGetAllOfType(SNOWCLAW_MOUNT_OBJGROUP, &objectCount);
+        objects = objGetAllOfType(VEHICLE_OBJECT_GROUP, &objectCount);
         targetType = seqPairTableLookup(gSnowClawMoveTable, 6, obj->anim.romDefNo);
         for (i = 0; i < objectCount; i++) {
             if (objects[i]->anim.romDefNo == targetType) {
@@ -645,12 +635,12 @@ void snowclaw_update(GameObject* obj) {
         pulseIndex = 3 - s->health;
         i = s->tickCounter++;
         if ((i % gSnowClawPulseInterval) != 0) {
-            pulseVec.x = 0.0f;
-            pulseVec.y = gSnowClawPulseOffsetY;
-            pulseVec.z = 0.0f;
+            pulseVec[0] = 0.0f;
+            pulseVec[1] = gSnowClawPulseOffsetY;
+            pulseVec[2] = 0.0f;
             pulseType = &pulseTypes[pulseIndex];
             pulseMode = &pulseModes[pulseIndex];
-            objfx_spawnPulseBurst(obj, gSnowClawPulseScale, (u8)*pulseType, (u8)*pulseMode, 0, &pulseVec);
+            objfx_spawnPulseBurst(obj, gSnowClawPulseScale, (u8)*pulseType, (u8)*pulseMode, 0, pulseVec);
         }
     }
 }
@@ -660,18 +650,18 @@ void snowclaw_init(GameObject* obj, SnowclawPlacement* placement) {
     SnowclawState* inner;
 
     table = (u8*)gSnowClawMoveTable;
-    (obj)->animEventCallback = snowclaw_animEventCallback;
-    if ((obj)->anim.modelState != NULL) {
-        (obj)->anim.modelState->flags |= OBJ_MODEL_STATE_UNREAD_4000;
-        (obj)->anim.modelState->shadowTintA = 0x64;
-        (obj)->anim.modelState->shadowTintB = 0x96;
+    obj->animEventCallback = snowclaw_animEventCallback;
+    if (obj->anim.modelState != NULL) {
+        obj->anim.modelState->flags |= OBJ_MODEL_STATE_UNREAD_4000;
+        obj->anim.modelState->shadowTintA = 0x64;
+        obj->anim.modelState->shadowTintB = 0x96;
     }
-    inner = (obj)->extra;
+    inner = obj->extra;
     inner->mount = NULL;
     inner->dropIndex = placement->dropIndex;
     inner->health = 4;
     inner->hitCooldown = -1;
-    switch ((obj)->anim.romDefNo) {
+    switch (obj->anim.romDefNo) {
     case 0x16d:
     case 0x170:
     default:

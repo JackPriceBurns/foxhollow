@@ -1,10 +1,12 @@
 #include "dolphin/os/OSReport.h"
+#include "main/dll/dll_0042_cameramodenormal.h"
 #include "main/dll/objpathtransform_struct.h"
 #include "main/shader.h"
 #include "main/shader_map.h"
 #include "main/debug.h"
 #include "dolphin/math.h"
 #include "main/model.h"
+#include "main/joint_pose.h"
 #include "main/model_engine.h"
 #include "main/model_engine_ui.h"
 #include "main/asset_load.h"
@@ -13,7 +15,7 @@
 #include "main/audio/stream.h"
 #include "main/camera_interface.h"
 #include "main/dll/boneparticleeffect_interface.h"
-#include "main/dll/dll_00E2_staff.h"
+#include "dlls/objects/226.h"
 #include "main/dll/dll_0057_cameramodetitle.h"
 #include "main/dll/modgfx_interface.h"
 #include "main/dll_000A_expgfx.h"
@@ -23,6 +25,7 @@
 #include "main/mapEvent.h"
 #include "main/object_transform.h"
 #include "main/objHitReact.h"
+#include "main/objanim.h"
 #include "main/obj_contact.h"
 #include "main/objtype.h"
 #include "main/obj_list.h"
@@ -53,13 +56,13 @@
 #include "dolphin/mtx/vec.h"
 
 s16 gObjPartitionPivot;
-void* lbl_803DCBC0;
+void* gObjContNoBuf;
 int* gObjFileOffsetTable;
 int gObjFileCount;
 u8* gObjTablesBinData;
 int* gObjTablesBinIndex;
 int gObjTablesBinCount;
-u8** gObjFileBufferTable;
+ObjDef** gObjFileBufferTable;
 u8* gObjFileRefCount;
 s16* gObjSeqToObjIdTable;
 int gObjSeqToObjIdMax;
@@ -82,20 +85,6 @@ typedef struct ObjListObjectDef {
     u32 objectId;
 } ObjListObjectDef;
 
-typedef struct CharSpawn {
-    s16 id;
-    u8 unk2;
-    u8 unk3;
-    u8 unk4;
-    u8 unk5;
-    u8 unk6;
-    u8 unk7;
-    f32 x;
-    f32 y;
-    f32 z;
-    int mapId;
-} CharSpawn;
-
 #define OBJECT_CAMMODE_DEFAULT 0x42 /* default gameplay cameramode DLL */
 
 /* special-cased seqIds (retail OBJECTS.bin names) */
@@ -117,7 +106,9 @@ typedef struct CharSpawn {
 enum {
     OBJ_LIST_CAPACITY = 600,
     OBJ_DEFERRED_FREE_CAPACITY = 400,
-    OBJ_PENDING_DEF_FREE_CAPACITY = 24
+    OBJ_PENDING_DEF_FREE_CAPACITY = 24,
+    OBJ_MOVE_EVENT_BUFFER_BYTES = 0x50,
+    OBJ_WEAPON_DA_BUFFER_BYTES = 0x800
 };
 
 /* loadCharacter model-load config word, passed to ObjModel_Load etc. */
@@ -133,31 +124,26 @@ GameObject* gEffectBoxObjects[20];
 void Obj_RegisterObject(GameObject* obj, int b);
 void* loadModLines(int n, s16* out);
 
-u8 gObjCameraSetupBlock[32] = {
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF, 0x3C, 0x00, 0x5A, 0x00, 0x55, 0x1E, 0x14,
-};
+CameraModeNormalInitSettings gObjInitialCameraSettings = {
+    {{0}, 0.0f, 0.0f, 0.0f, {0, 0, 0, 0, 0xFF}, 60, 90 << 8, 85 << 8, 30, 20}};
 
 char sObjSetupObjectLoadingLockedWarning[] = "<objSetupObject>  loading is locked can't setup objno %d\n";
-
-char sObjDebugStrings[] = {
-    0x4C, 0x4F, 0x41, 0x44, 0x45, 0x44, 0x20, 0x4F, 0x42, 0x4A, 0x45, 0x43, 0x54, 0x20, 0x25, 0x73, 0x0A, 0x00,
-    0x00, 0x00, 0x3D, 0x3D, 0x3D, 0x3D, 0x3D, 0x3D, 0x3D, 0x20, 0x20, 0x4F, 0x42, 0x4A, 0x46, 0x52, 0x45, 0x45,
-    0x41, 0x4C, 0x4C, 0x20, 0x0A, 0x00, 0x00, 0x00, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x20, 0x20, 0x20,
-    0x20, 0x4C, 0x4F, 0x41, 0x44, 0x49, 0x4E, 0x47, 0x20, 0x43, 0x48, 0x41, 0x52, 0x41, 0x43, 0x54, 0x45, 0x52,
-    0x20, 0x20, 0x20, 0x20, 0x20, 0x6D, 0x61, 0x70, 0x74, 0x79, 0x70, 0x65, 0x20, 0x25, 0x64, 0x20, 0x20, 0x70,
-    0x6C, 0x61, 0x79, 0x65, 0x72, 0x6E, 0x6F, 0x20, 0x25, 0x64, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x00,
-};
+char sObjLoadedObjectMessage[] = "LOADED OBJECT %s\n";
+char sObjResetObjectSystemMessage[] = "=======  OBJFREEALL \n";
+char sObjLoadingPlayerMessage[] = "\n\n\n\n\n\n\n    LOADING CHARACTER     maptype %d  playerno %d\n\n\n\n\n\n\n";
 
 char sObjFreeObjdefError[] = "objFreeObjdef: Error!! (%d)\n";
 
 char sObjFreeNonExistentObjectWarning[] = "Tried to free non-existent object\n";
 
+#if !defined(VERSION_GSAE01)
+char sObjFreedObjectMessage[] = "FREED OBJECT %s\n";
+#endif
+
 char sObjUnknownTypeUsingDummyObjectWarning[] =
     "Warning: Unknown object type '%d/%d romdefno %d', using DummyObject (128)\n";
 
-void Obj_RunInitCallback(GameObject* obj, void* cb, int flags);
-void ObjAnim_LoadMoveEvents(u8* obj, int dummy, ObjAnimEventTable* eventTable, u32 moveId, u8 load);
+void Obj_RunInitCallback(GameObject* obj, void* placementData, int initFlags);
 
 void doNothing_afterRenderObject(void) {
 }
@@ -279,6 +265,10 @@ void Obj_TickModelColorFadeRecursive(GameObject* obj) {
     }
 }
 
+static f32 objPlacementRangeToWorld(int range) {
+    return (f32)(range << 3);
+}
+
 int objGetFlagsE5_2(u8* obj) {
     return ((GameObject*)obj)->colorFadeFlags & OBJ_COLOR_FADE_FLAG_ACTIVE;
 }
@@ -394,17 +384,17 @@ void Obj_TransformLocalVectorByWorldMatrix(GameObject* obj, f32* src, f32* dst) 
     PSMTXMultVecSR((MtxPtr)mtx, (Vec*)src, (Vec*)dst);
 }
 
-void Obj_TransformLocalPointByWorldMatrix(GameObject* obj, f32* src, f32* dst, u8 flag) {
-    f32 savedZ;
+void Obj_TransformLocalPointByWorldMatrix(GameObject* obj, f32* src, f32* dst, u8 ignoreScale) {
+    f32 savedScale;
     f32 mtx[16];
-    if (flag) {
-        savedZ = obj->anim.rootMotionScale;
+    if (ignoreScale) {
+        savedScale = obj->anim.rootMotionScale;
         obj->anim.rootMotionScale = 1.0f;
     }
     Obj_BuildWorldTransformMatrix(obj, mtx, 0);
     PSMTXMultVec((MtxPtr)mtx, (Vec*)src, (Vec*)dst);
-    if (flag) {
-        obj->anim.rootMotionScale = savedZ;
+    if (ignoreScale) {
+        obj->anim.rootMotionScale = savedScale;
     }
     dst[0] += playerMapOffsetX;
     dst[2] += playerMapOffsetZ;
@@ -513,14 +503,14 @@ GameObject* loadObjectAtObject(GameObject* src, ObjPlacement* setup) {
     void* objF30;
     objF30 = src->anim.parent;
     type = src->anim.mapEventSlot;
-    if (getLoadedFileFlags(0) & 0x100000) {
+    if (getLoadedFileFlags(0) & LOADED_FILE_FLAG_PI_LOCKED) {
         OSReport(sObjSetupObjectLoadingLockedWarning, -1);
         obj = NULL;
     } else {
-        obj = loadCharacter((s16*)setup, 5, type, -1, objF30, 0);
+        obj = loadCharacter(setup, 5, type, -1, objF30, 0);
         if (obj != NULL) {
             Obj_RegisterObject(obj, 5);
-            OSReport(sObjDebugStrings, obj->anim.modelInstance->name);
+            OSReport(sObjLoadedObjectMessage, obj->anim.modelInstance->name);
         }
     }
     return obj;
@@ -529,7 +519,7 @@ void objSetHintTextIdx(GameObject* obj, u16 idx) {
     if (idx > 4) {
         idx = 0;
     }
-    (obj)->hintTextIdx = idx;
+    obj->hintTextIdx = idx;
 }
 
 void Obj_ResetActiveHitVolumeBounds(GameObject* obj) {
@@ -661,7 +651,7 @@ GameObject* Obj_GetPlayerObject(void) {
 }
 
 void mapSetupPlayer(void) {
-    u8* base;
+    CameraModeNormalInitSettings* settings;
     int playerNo;
     int mapType;
     GameObject* obj;
@@ -670,12 +660,12 @@ void mapSetupPlayer(void) {
     int uiDll;
     CameraObject* view;
     Camera* vp;
-    CharSpawn spawn;
+    ObjPlacement spawn;
 
-    base = (u8*)&gObjCameraSetupBlock;
+    settings = &gObjInitialCameraSettings;
     mapType = getCurMapType();
     if (mapType == MAPTYPE_UNLOAD_UNUSED || mapType == MAPTYPE_SUBMAP_UNUSED) {
-        OSReport(sObjDebugStrings + 0x14);
+        OSReport(sObjResetObjectSystemMessage);
         Obj_ResetObjectSystem();
     } else {
         playerNo = (*gMapEventInterface)->getCurChar();
@@ -685,42 +675,44 @@ void mapSetupPlayer(void) {
         z = pos->z;
         obj = 0;
         if (playerNo > -1 && mapType != MAPTYPE_NO_HUD) {
-            OSReport(sObjDebugStrings + 0x2c, mapType, playerNo);
-            memset(&spawn, 0, 0x18);
-            spawn.mapId = -1;
-            spawn.unk3 = 0;
-            spawn.unk4 = 1;
-            spawn.unk5 = 4;
-            spawn.unk6 = 0xff;
-            spawn.unk7 = 0xff;
-            spawn.id = gObjPlayerSpawnIdTable[playerNo];
-            spawn.unk2 = 0x18;
-            spawn.x = x;
-            spawn.y = y;
-            spawn.z = z;
-            if (getLoadedFileFlags(0) & 0x100000) {
+            OSReport(sObjLoadingPlayerMessage, mapType, playerNo);
+            memset(&spawn, 0, sizeof(spawn));
+            spawn.ident = -1;
+            spawn.mapActFlagsLo = 0;
+            spawn.loadFlags = 1;
+            spawn.mapActFlagsHi = 4;
+            spawn.loadRange = 0xff;
+            spawn.unk07 = 0xff;
+            spawn.objectId = gObjPlayerSpawnIdTable[playerNo];
+            spawn.size = 0x18;
+            spawn.posX = x;
+            spawn.posY = y;
+            spawn.posZ = z;
+            if (getLoadedFileFlags(0) & LOADED_FILE_FLAG_PI_LOCKED) {
                 OSReport(sObjSetupObjectLoadingLockedWarning, -1);
                 obj = 0;
             } else {
-                obj = loadCharacter((s16*)&spawn, 1, -1, -1, 0, 0);
+                obj = loadCharacter(&spawn, 1, -1, -1, 0, 0);
                 if (obj != 0) {
-                    Obj_RegisterObject((GameObject*)obj, 1);
-                    OSReport(sObjDebugStrings, obj->anim.modelInstance->name);
+                    Obj_RegisterObject(obj, 1);
+                    OSReport(sObjLoadedObjectMessage, obj->anim.modelInstance->name);
                 }
             }
         }
-        *(f32*)(base + 8) = 60.0f * mathSinf((3.1415927f * (f32)(pos->angle << 8)) / 32768.0f) + x;
-        *(f32*)(base + 0xc) = 40.0f + y;
-        *(f32*)(base + 0x10) = 60.0f * mathCosf((3.1415927f * (f32)(pos->angle << 8)) / 32768.0f) + z;
+        settings->initial.x = 60.0f * mathSinf((3.1415927f * (f32)(pos->angle * 256)) / 32768.0f) + x;
+        settings->initial.y = 40.0f + y;
+        settings->initial.z = 60.0f * mathCosf((3.1415927f * (f32)(pos->angle * 256)) / 32768.0f) + z;
         uiDll = getCurUiDll();
         if ((u32)(uiDll - 2) <= 4 || uiDll == 7) {
-            (*gCameraInterface)->init(obj, *(f32*)(base + 8), *(f32*)(base + 0xc), *(f32*)(base + 0x10));
+            (*gCameraInterface)->init(obj, settings->initial.x, settings->initial.y, settings->initial.z);
             (*gCameraInterface)->setMode(CAMERA_MODE_TITLE_RESOURCE_ID, 0, 3, 0, NULL, 0, 0);
             (*gCameraInterface)->setFocus(obj, 0);
             (*gCameraInterface)->update(1);
         } else {
-            (*gCameraInterface)->init(obj, *(f32*)(base + 8), *(f32*)(base + 0xc), *(f32*)(base + 0x10));
-            (*gCameraInterface)->setMode(OBJECT_CAMMODE_DEFAULT, 0, 0, 0x20, (u8*)&gObjCameraSetupBlock, 0, 0xff);
+            (*gCameraInterface)->init(obj, settings->initial.x, settings->initial.y, settings->initial.z);
+            (*gCameraInterface)
+                ->setMode(OBJECT_CAMMODE_DEFAULT, 0, 0, sizeof(gObjInitialCameraSettings), &gObjInitialCameraSettings,
+                          0, 0xff);
             (*gCameraInterface)->update(1);
         }
         vp = Camera_GetCurrent();
@@ -746,15 +738,15 @@ ObjPlacement* Obj_AllocObjectSetup(int size, int type) {
     p->size = size;
     return p;
 }
-static void objFreeObjdef(u8* obj, int flag) {
-    GameObject* defs[40];
-    void (*cb)(u8*);
+static void objFreeObjectInternal(GameObject* obj, int onlySelf) {
+    GameObject* childrenToFree[40];
+    void (*freeCallback)(GameObject*, int);
     BoneParticleEffectSpawnFn cb2;
     int i;
     int j;
     int n;
     int count;
-    GameObject* otherObj;
+    void* entry; /* Object-list entry, then the cached definition being released. */
     ObjSeqState* sequenceState;
     void* curTex;
     void* tex;
@@ -762,51 +754,51 @@ static void objFreeObjdef(u8* obj, int flag) {
     int modelCount;
     int group;
 
-    if (*(u8*)&((GameObject*)obj)->contactRefCount != 0) {
-        ObjContact_RemoveObjectCallbacks((GameObject*)obj);
+    if (obj->contactRefCount != 0) {
+        ObjContact_RemoveObjectCallbacks(obj);
     }
-    switch (((GameObject*)obj)->anim.romDefNo) {
+    switch (obj->anim.romDefNo) {
     case 0:
     case 0x1f:
-        playerFree((GameObject*)obj, flag);
+        playerFree(obj, onlySelf);
         break;
     default:
-        if (((GameObject*)obj)->anim.dll != NULL) {
-            ObjectInterface* interface = *((GameObject*)obj)->anim.dll;
-            if (interface->free != NULL) {
-                interface->free((GameObject*)obj, flag);
+        if (obj->anim.dll != NULL) {
+            freeCallback = (void (*)(GameObject*, int))((ObjectInterface*)*obj->anim.dll)->free;
+            if (freeCallback != NULL) {
+                freeCallback(obj, onlySelf);
             }
-            Resource_Release(((GameObject*)obj)->anim.dll);
-            ((GameObject*)obj)->anim.dll = NULL;
+            Resource_Release(obj->anim.dll);
+            obj->anim.dll = NULL;
         }
         break;
     }
     gTitleMenuControlInterface->vtable->func15(obj);
-    (*gExpgfxInterface)->freeOwner3((u32)(uintptr_t)obj);
-    if (((ObjAnimComponent*)obj)->modelInstance->flags & OBJDEF_FLAG_HITBOX_GROUP) {
+    (*gExpgfxInterface)->freeOwner3(obj);
+    if (obj->anim.modelInstance->flags & OBJDEF_FLAG_HITBOX_GROUP) {
         objFreeObjectType(obj, OBJECT_OBJGROUP_HITBOX);
-        if (flag == 0) {
+        if (onlySelf == 0) {
             count = 0;
             for (i = 0; i < gObjCount; i++) {
-                otherObj = gObjList[i];
-                if (otherObj->anim.parent == (void*)obj) {
-                    otherObj->anim.parent = NULL;
-                    if (*(void**)&otherObj->anim.placementData != NULL) {
-                        defs[count++] = otherObj;
+                entry = gObjList[i];
+                if ((ptrdiff_t)((GameObject*)entry)->anim.parent == (ptrdiff_t)obj) {
+                    ((GameObject*)entry)->anim.parent = NULL;
+                    if (((GameObject*)entry)->anim.placementData != NULL) {
+                        childrenToFree[count++] = entry;
                     }
                 }
             }
             for (n = 0; n < count; n++) {
-                Obj_FreeObject(defs[n]);
+                Obj_FreeObject(childrenToFree[n]);
             }
-            mapUnloadRomListPage(((GameObject*)obj)->anim.hostedMapSlot);
+            mapUnloadRomListPage(obj->anim.hostedMapSlot);
         }
     }
-    if (flag == 0 && ((GameObject*)obj)->anim.classId == 0x10) {
+    if (onlySelf == 0 && obj->anim.classId == 0x10) {
         for (i = 0; i < gObjCount; i++) {
-            otherObj = gObjList[i];
-            if (otherObj->pendingParentObj == (void*)obj) {
-                otherObj->pendingParentObj = NULL;
+            entry = gObjList[i];
+            if ((ptrdiff_t)((GameObject*)entry)->pendingParentObj == (ptrdiff_t)obj) {
+                ((GameObject*)entry)->pendingParentObj = NULL;
             }
         }
     }
@@ -815,58 +807,58 @@ static void objFreeObjdef(u8* obj, int flag) {
             sequenceState = gObjList[j]->extra;
             if (sequenceState->targetObj == obj) {
                 sequenceState->targetObj = NULL;
-                sequenceState->unk8F = 1;
+                sequenceState->targetFreed = 1;
             }
         }
     }
-    if (((ObjAnimComponent*)obj)->modelInstance->group8RegistrationCount > 0) {
+    if (obj->anim.modelInstance->group8RegistrationCount > 0) {
         objFreeObjectType(obj, OBJECT_OBJGROUP_GROUP8);
     }
-    if (((ObjAnimComponent*)obj)->modelState != NULL) {
-        if (((ObjAnimComponent*)obj)->modelInstance->shadowType == OBJ_SHADOW_TYPE_BIG_BOX) {
+    if (obj->anim.modelState != NULL) {
+        if (obj->anim.modelInstance->shadowType == OBJ_SHADOW_TYPE_BIG_BOX) {
             shadowVolumesSetDirty(1);
         }
-        if (((ObjAnimComponent*)obj)->modelState->shadowTexture != NULL) {
-            curTex = getNewShadowSmallDiskTexture();
-            tex = ((ObjAnimComponent*)obj)->modelState->shadowTexture;
+        if (obj->anim.modelState->shadowTexture != NULL) {
+            curTex = newshadows_getSmallDiskTexture();
+            tex = obj->anim.modelState->shadowTexture;
             if (tex != curTex) {
-                if (((ObjAnimComponent*)obj)->modelInstance->renderFlags & OBJDEF_RENDERFLAG_PROJECTED_SHADOW) {
+                if (obj->anim.modelInstance->renderFlags & OBJDEF_RENDERFLAG_PROJECTED_SHADOW) {
                     mm_free(tex);
                 } else {
-                    textureFree((Texture*)(tex));
+                    textureFree((Texture*)tex);
                 }
             }
         }
-        if (((ObjAnimComponent*)obj)->modelState->shadowWorkBuffer != NULL) {
-            mm_free(((ObjAnimComponent*)obj)->modelState->shadowWorkBuffer);
+        if (obj->anim.modelState->shadowWorkBuffer != NULL) {
+            mm_free(obj->anim.modelState->shadowWorkBuffer);
         }
-        shadowMesh = ((ObjAnimComponent*)obj)->modelState->shadowRenderResource;
+        shadowMesh = obj->anim.modelState->shadowRenderResource;
         if (shadowMesh != NULL && shadowMesh != OBJECT_SHADOW_MESH_UNCACHED) {
             mm_free(shadowMesh);
         }
     }
-    if (*(void**)&((GameObject*)obj)->msgQueue != NULL) {
-        mm_free(((GameObject*)obj)->msgQueue);
-        ((GameObject*)obj)->msgQueue = NULL;
+    if (obj->msgQueue != NULL) {
+        mm_free(obj->msgQueue);
+        obj->msgQueue = NULL;
     }
-    modelCount = ((ObjAnimComponent*)obj)->modelInstance->modelCount;
+    modelCount = obj->anim.modelInstance->modelCount;
     for (j = 0; j < modelCount; j++) {
-        if (((ObjAnimComponent*)obj)->modelBanks[j] != NULL) {
-            ObjModel_Release((u8*)((ObjAnimComponent*)obj)->modelBanks[j]);
+        if ((ptrdiff_t)obj->anim.modelBanks[j] != 0) {
+            ObjModel_Release(obj->anim.modelBanks[j]);
         }
     }
-    if (((GameObject*)obj)->colorFadeFlags & OBJ_COLOR_FADE_FLAG_FROZEN) {
-        ((GameObject*)obj)->colorFadeFrames = 0;
-        ((GameObject*)obj)->colorFadeFlags = ((GameObject*)obj)->colorFadeFlags & ~OBJ_COLOR_FADE_FLAG_FROZEN;
-        ((GameObject*)obj)->fadeCounter = 0;
-        ObjModel_ClearRenderAttachment((ObjModel*)((ObjAnimComponent*)obj)->modelBanks[((ObjAnimComponent*)obj)->bankIndex]);
+    if (obj->colorFadeFlags & OBJ_COLOR_FADE_FLAG_FROZEN) {
+        obj->colorFadeFrames = 0;
+        obj->colorFadeFlags = obj->colorFadeFlags & ~OBJ_COLOR_FADE_FLAG_FROZEN;
+        obj->fadeCounter = 0;
+        ObjModel_ClearRenderAttachment(obj->anim.modelBanks[obj->anim.bankIndex]);
         cb2 = (*gBoneParticleEffectInterface)->spawnEffect;
         cb2(obj, 0x7fb, NULL, 0x50, NULL);
         cb2 = (*gBoneParticleEffectInterface)->spawnEffect;
         cb2(obj, 0x7fc, NULL, 0x32, NULL);
     }
-    if (((GameObject*)obj)->colorFadeFlags & OBJ_COLOR_FADE_FLAG_ACTIVE) {
-        Obj_ClearModelColorFadeRecursive((GameObject*)obj);
+    if (obj->colorFadeFlags & OBJ_COLOR_FADE_FLAG_ACTIVE) {
+        Obj_ClearModelColorFadeRecursive(obj);
     }
     group = objGetObjectType(obj);
     if (group != 0) {
@@ -875,35 +867,33 @@ static void objFreeObjdef(u8* obj, int flag) {
     {
         s16 type;
         u8* refCounts;
-        ObjDef* def;
 
-        type = ((GameObject*)obj)->anim.defId;
+        type = obj->anim.defId;
         refCounts = gObjFileRefCount;
-        if (refCounts[((GameObject*)obj)->anim.defId] == 0) {
+        if (refCounts[obj->anim.defId] == 0) {
             debugPrintf(sObjFreeObjdefError);
         } else {
             refCounts[type]--;
             if (gObjFileRefCount[type] == 0) {
-                def = (ObjDef*)gObjFileBufferTable[type];
-                if (def->modLines != NULL) {
-                    mm_free(def->modLines);
+                entry = gObjFileBufferTable[type];
+                if (((ObjDef*)entry)->modLines != NULL) {
+                    mm_free(((ObjDef*)entry)->modLines);
                 }
-                if (def->intersectionLines != NULL) {
-                    mm_free(def->intersectionLines);
+                if (((ObjDef*)entry)->intersectionLines != NULL) {
+                    mm_free(((ObjDef*)entry)->intersectionLines);
                 }
-                mm_free(def);
+                mm_free(entry);
             }
         }
     }
-    if (((GameObject*)obj)->seqIndex > -1) {
-        if (flag == 0) {
-            (*gObjectTriggerInterface)->endSequence(((GameObject*)obj)->seqIndex);
+    if (obj->seqIndex > -1) {
+        if (onlySelf == 0) {
+            (*gObjectTriggerInterface)->endSequence(obj->seqIndex);
         }
-        ((GameObject*)obj)->seqIndex = 0xffff;
+        obj->seqIndex = 0xffff;
     }
-    if ((*(s16*)&((GameObject*)obj)->anim.flags & OBJANIM_FLAG_OWNS_PLACEMENT_DATA) &&
-        *(void**)&((GameObject*)obj)->anim.placementData != NULL) {
-        mm_free(((GameObject*)obj)->anim.placementData);
+    if ((obj->anim.flags & OBJANIM_FLAG_OWNS_PLACEMENT_DATA) && obj->anim.placementData != NULL) {
+        mm_free(obj->anim.placementData);
     }
     mm_free(obj);
 }
@@ -912,9 +902,9 @@ void Obj_RegisterObject(GameObject* obj, int b);
 
 void* loadModLines(int idx, s16* outCount) {
     void* result;
-    int* hdr;
-    int size;
-    int start;
+    int* hdr = NULL;
+    int size = 0;
+    int start = 0;
 
     result = 0;
     if (idx > (getDataFileSize(MLDF_FILEID_MODLINES_TAB) - 4) >> 2) {
@@ -950,14 +940,13 @@ static inline void Obj_FreeDeferredObjects(void) {
     for (i = 0; i < gObjDeferredFreeCount; i++) {
         void* p = gObjDeferredFreeList[i];
         if (p != NULL) {
-            objFreeObjdef(p, 0);
+            objFreeObjectInternal(p, 0);
             gObjDeferredFreeList[i] = NULL;
         }
     }
 }
 
-u8* loadObjectFile(int id) {
-    extern void* loadModLines(int idx, s16* outCount);
+ObjDef* loadObjectFile(int id) {
     int size;
     int base;
     ObjDef* buf;
@@ -972,9 +961,9 @@ u8* loadObjectFile(int id) {
         return gObjFileBufferTable[id];
     }
     {
-        int* offsets = (int*)gObjFileOffsetTable;
+        int* offsets = gObjFileOffsetTable;
         base = offsets[id];
-        size = (&offsets[id])[1] - base;
+        size = offsets[id + 1] - base;
     }
     buf = (ObjDef*)mmAlloc(sizeof(ObjDef) + size, 0xe, 0);
     if (buf != 0) {
@@ -987,7 +976,7 @@ u8* loadObjectFile(int id) {
         buf->rootMotionScaleBase = *(f32*)&(u32){fhSwap32(*(u32*)(blob + 0x04))};
         buf->modelFileIds = (s32*)(blob + fhSwap32(*(u32*)(blob + 0x08)));
         buf->textureSlotDefs = (ObjTextureSlotDef*)(blob + fhSwap32(*(u32*)(blob + 0x0c)));
-        buf->jointData = (s8*)(blob + fhSwap32(*(u32*)(blob + 0x10)));
+        buf->jointBindings = (ObjJointBinding*)(blob + fhSwap32(*(u32*)(blob + 0x10)));
         rawOff = fhSwap32(*(u32*)(blob + 0x18));
         buf->extraSetupData = rawOff ? blob + rawOff : NULL;
         rawOff = fhSwap32(*(u32*)(blob + 0x1c));
@@ -1019,8 +1008,8 @@ u8* loadObjectFile(int id) {
         for (mi = 0; mi < 4; mi++) {
             buf->helpTextIds[mi] = fhReadBES16(blob + 0x7c + mi * 2);
         }
-        buf->avoidRadiusX = fhReadBE16(blob + 0x84);
-        buf->avoidRadiusZ = fhReadBE16(blob + 0x86);
+        buf->avoidMinDistance = fhReadBE16(blob + 0x84);
+        buf->avoidMoveDistance = fhReadBE16(blob + 0x86);
         buf->shadowModelScaleBase = *(f32*)&(u32){fhSwap32(*(u32*)(blob + 0x88))};
         memcpy(&buf->maxLights, blob + 0x8c, 5);
         for (mi = 0; mi < buf->modelCount; mi++) {
@@ -1087,26 +1076,26 @@ u8* loadObjectFile(int id) {
         }
         buf->modLines = NULL;
         buf->intersectionLines = NULL;
-        n = buf->modLineIndex;
+        n = (s8)(u8)buf->modLineIndex;
         if (n > -1) {
             buf->modLines = (struct MapHitLine*)loadModLines(n, &modLine);
             buf->modLineCount = modLine;
             intersectModLineBuild(buf);
         }
-        gObjFileBufferTable[id] = (u8*)buf;
+        gObjFileBufferTable[id] = buf;
         gObjFileRefCount[id] = 1;
     } else {
         return 0;
     }
-    return (u8*)buf;
+    return buf;
 }
 
-void objGetWeaponDa(u8* obj, int objType, ObjWeaponDaTable* weaponDaTable, int key, u8 load) {
+void objGetWeaponDa(GameObject* obj, int objType, ObjWeaponDaTable* weaponDaTable, int key, u8 load) {
     int i;
     s16* tbl;
     s16 da2;
 
-    tbl = ((GameObject*)obj)->anim.modelInstance->weaponDaTable;
+    tbl = obj->anim.modelInstance->weaponDaTable;
     weaponDaTable->byteCount = 0;
     if (tbl == NULL) {
         return;
@@ -1116,8 +1105,8 @@ void objGetWeaponDa(u8* obj, int objType, ObjWeaponDaTable* weaponDaTable, int k
         if (tbl[i] == key) {
             da2 = tbl[i + 1];
             weaponDaTable->byteCount = tbl[i + 2];
-            if (weaponDaTable->byteCount > 0x800) {
-                weaponDaTable->byteCount = 0x800;
+            if (weaponDaTable->byteCount > OBJ_WEAPON_DA_BUFFER_BYTES) {
+                weaponDaTable->byteCount = OBJ_WEAPON_DA_BUFFER_BYTES;
             }
             if (load) {
                 getTabEntry(weaponDaTable->entries, MLDF_FILEID_WEAPONDA_BIN, da2, weaponDaTable->byteCount);
@@ -1131,12 +1120,12 @@ void objGetWeaponDa(u8* obj, int objType, ObjWeaponDaTable* weaponDaTable, int k
     }
 }
 
-void ObjAnim_LoadMoveEvents(u8* obj, int dummy, ObjAnimEventTable* eventTable, u32 moveId, u8 load) {
+void ObjAnim_LoadMoveEvents(GameObject* obj, int dummy, ObjAnimEventTable* eventTable, u32 moveId, u8 load) {
     int i;
     s16* tbl;
     s16 da2;
 
-    tbl = ((GameObject*)obj)->anim.modelInstance->eventMoveTable;
+    tbl = obj->anim.modelInstance->eventMoveTable;
     eventTable->byteCount = 0;
     if (tbl == NULL) {
         return;
@@ -1146,8 +1135,8 @@ void ObjAnim_LoadMoveEvents(u8* obj, int dummy, ObjAnimEventTable* eventTable, u
         if (tbl[i] == (int)moveId) {
             da2 = tbl[i + 1];
             eventTable->byteCount = tbl[i + 2];
-            if (eventTable->byteCount > 0x50) {
-                eventTable->byteCount = 0x50;
+            if (eventTable->byteCount > OBJ_MOVE_EVENT_BUFFER_BYTES) {
+                eventTable->byteCount = OBJ_MOVE_EVENT_BUFFER_BYTES;
             }
             if (load == 0) {
                 getTabEntry(eventTable->entries, MLDF_FILEID_OBJEVENT_BIN, da2, eventTable->byteCount);
@@ -1265,19 +1254,19 @@ void Obj_UpdateObject(GameObject* obj) {
     }
 }
 
-void Obj_RunInitCallback(GameObject* obj, void* cb, int flags) {
+void Obj_RunInitCallback(GameObject* obj, void* placementData, int initFlags) {
     s16 mode = obj->anim.romDefNo;
     switch (mode) {
-    case 0x1f:
-    case 0:
+    case OBJECT_SEQID_SABRE:
+    case OBJECT_SEQID_KRYSTAL:
         objLoadPlayerFromSave(obj);
         break;
     default: {
-        ObjectInterfaceHandle p = obj->anim.dll;
-        if (p != NULL) {
-            ObjectInitCallback fn = (*p)->init;
-            if ((intptr_t)fn != -1 && fn != NULL) {
-                fn(obj, cb, flags);
+        ObjectInterfaceHandle interface = obj->anim.dll;
+        if (interface != NULL) {
+            ObjectInterfaceInitCallback init = (ObjectInterfaceInitCallback)((ObjectInterface*)*interface)->init;
+            if ((ptrdiff_t)init != -1 && init != NULL) {
+                init(obj, placementData, initFlags);
             }
         }
         break;
@@ -1307,12 +1296,14 @@ void Obj_RunInitCallback(GameObject* obj, void* cb, int flags) {
 void Obj_FreeObject(GameObject* obj) {
     int i;
     GameObject** base;
+    int off;
+    u8* q;
 
     if (obj->objectFlags & OBJECT_FLAG_FREED) {
         return;
     }
     Sfx_RemoveLoopedObjectSoundForObject(obj);
-    Sfx_StopObjectChannel(obj, 0x7f);
+    Sfx_StopObjectChannel(obj, SFX_OBJECT_CHANNEL_MASK_ALL);
     if (obj->objectFlags & OBJECT_FLAG_IN_UPDATE_LIST) {
         for (i = 0; i < gObjCount; i++) {
             if (gObjList[i] == obj) {
@@ -1321,14 +1312,17 @@ void Obj_FreeObject(GameObject* obj) {
         }
         if (i < gObjCount) {
             gObjCount--;
+            off = i * sizeof(*gObjList);
             for (; i < gObjCount; i++) {
-                gObjList[i] = gObjList[i + 1];
+                q = (u8*)gObjList + off;
+                *(GameObject**)q = *((GameObject**)q + 1);
+                off += sizeof(*gObjList);
             }
         } else {
             OSReport(sObjFreeNonExistentObjectWarning);
         }
         if (obj->objectFlags & OBJECT_FLAG_IN_UPDATE_LIST) {
-            objList_remove(&gObjUpdateList, (uintptr_t)obj);
+            objList_remove(&gObjUpdateList, obj);
         }
         gObjPartitionPivot = 0;
     }
@@ -1353,6 +1347,11 @@ void Obj_FreeObject(GameObject* obj) {
             return;
         }
     }
+#if !defined(VERSION_GSAE01)
+    if (obj != NULL) {
+        OSReport(sObjFreedObjectMessage, obj->anim.modelInstance->name);
+    }
+#endif
     if (gObjDefCaptureMode == 2) {
         i = gObjDeferredFreeCount;
         if (gObjDeferredFreeCount != 0) {
@@ -1370,135 +1369,165 @@ void Obj_FreeObject(GameObject* obj) {
             }
         }
     } else {
-        objFreeObjdef((u8*)obj, !gObjDefCaptureMode);
+        objFreeObjectInternal(obj, !gObjDefCaptureMode);
     }
 }
 
 void Obj_InsertIntoUpdateList(GameObject* obj) {
     if (obj->objectFlags & OBJECT_FLAG_IN_UPDATE_LIST) {
         ObjLinkedList* list = &gObjUpdateList;
-        uintptr_t prev = 0;
-        uintptr_t cur = list->head;
+        GameObject* prev = NULL;
+        GameObject* cur = list->head;
         int linkOff = list->nextOffset;
-        while (cur != 0 && obj->anim.activeHitboxMode < ((GameObject*)cur)->anim.activeHitboxMode) {
+        while ((ptrdiff_t)cur != 0 && obj->anim.activeHitboxMode < cur->anim.activeHitboxMode) {
             prev = cur;
-            cur = *(uintptr_t*)((u8*)cur + linkOff);
+            cur = *(void**)((u8*)cur + linkOff);
         }
-        objListAdd(&gObjUpdateList, prev, (uintptr_t)obj);
+        objListAdd(&gObjUpdateList, prev, obj);
     }
 }
 
 void Obj_RemoveFromUpdateList(GameObject* obj) {
     if (obj->objectFlags & OBJECT_FLAG_IN_UPDATE_LIST) {
-        objList_remove(&gObjUpdateList, (uintptr_t)obj);
+        objList_remove(&gObjUpdateList, obj);
     }
 }
 
-void modelInitBones(f32 scale, ObjModel* model) {
-    f32* srcP;
-    int off;
-    int boneOff;
-    f32* sumP;
-    ModelFileHeader* hdr;
-    ModelJointWork* tbl;
+static void objInitCullScale(GameObject* obj) {
+    ObjModel* model;
+    f32 max;
+    int i;
+    u32 cullScale;
+
+    max = 10.0f;
+    i = 0;
+    for (; i < obj->anim.modelInstance->modelCount; i++) {
+        model = obj->anim.modelBanks[i];
+        if ((ptrdiff_t)model != 0) {
+            if ((f32)modelFileHeaderGetCullDistance(model->file) > max) {
+                max = modelFileHeaderGetCullDistance(model->file);
+            }
+        }
+    }
+    cullScale = obj->anim.modelInstance->cullDistScale;
+    if (cullScale != 0) {
+        max = max * ((10.0f * cullScale) / 255.0f);
+    }
+    obj->anim.hitboxScale = max;
+}
+
+void ObjModel_InitSkeletonCollisionBounds(f32 scale, ObjModel* model) {
+    f32* radius;
+    int valueByteOffset;
+    int boneByteOffset;
+    f32* pathLength;
+    ModelFileHeader* file;
+    ModelJointWork* bounds;
     int i;
     int parent;
-    f32* src;
+    f32* radii;
     ModelBone* bone;
     f32 zero;
-    f32 sc;
-    f32 w;
-    f32 len;
-    f32 vx;
-    f32 vy;
-    f32 vz;
-    f32 v;
-    f32 pv;
-    f32 sums[152];
-    ObjModel* m = model;
+    f32 objectScale;
+    f32 lengthScale;
+    f32 length;
+    f32 x;
+    f32 y;
+    f32 z;
+    f32 distance;
+    f32 parentDistance;
+    f32 pathLengths[152];
+    ObjModel* instance = model;
 
-    sc = scale;
-    hdr = (ModelFileHeader*)*(u8**)m;
-    if ((!hdr->flags & 0x1000) || (hdr->jointCount == 0)) {
+    objectScale = scale;
+    file = instance->file;
+    /* Retail evaluates !flags before masking; retain this ineffective test. */
+    if ((!file->flags & 0x1000) || (file->jointCount == 0)) {
         return;
     }
     {
-        if ((src = (f32*)hdr->unk18) != NULL && (tbl = m->jointWorkspace) != NULL) {
+        if ((radii = file->jointCollisionRadii) != NULL && (bounds = instance->skeletonJointData) != NULL) {
             zero = 0.0f;
-            tbl->jointRadii[0] = src[0] * sc;
-            if (tbl->jointRadii[0] == zero) {
-                tbl->jointRadii[0] = src[1] * sc;
+            bounds->jointRadii[0] = radii[0] * objectScale;
+            if (bounds->jointRadii[0] == zero) {
+                bounds->jointRadii[0] = radii[1] * objectScale;
             }
-            tbl->radiiSq[0] = tbl->jointRadii[0] * tbl->jointRadii[0];
-            tbl->jointLengths[0] = 0.01f;
-            tbl->jointCullDistances[0] = tbl->jointRadii[0];
-            sums[0] = zero;
+            bounds->radiiSq[0] = bounds->jointRadii[0] * bounds->jointRadii[0];
+            bounds->jointLengths[0] = 0.01f;
+            bounds->jointCullDistances[0] = bounds->jointRadii[0];
+            pathLengths[0] = zero;
             i = 1;
-            srcP = src + 1;
-            off = 4;
-            boneOff = 0x1c;
-            sumP = &sums[1];
-            for (; i < m->file->jointCount; srcP++, off += 4, boneOff += 0x1c, sumP++, i++) {
-                *(f32*)((u8*)tbl->jointRadii + off) = sc * *srcP;
-                *(f32*)((u8*)tbl->radiiSq + off) = *(f32*)((u8*)tbl->jointRadii + off) * *(f32*)((u8*)tbl->jointRadii + off);
-                bone = (ModelBone*)(hdr->jointData + boneOff);
+            radius = radii + 1;
+            /* Separate byte cursors preserve MWCC's loop induction order. */
+            valueByteOffset = sizeof(f32);
+            boneByteOffset = sizeof(ModelBone);
+            pathLength = &pathLengths[1];
+            for (; i < instance->file->jointCount;
+                 radius++, valueByteOffset += sizeof(f32), boneByteOffset += sizeof(ModelBone), pathLength++, i++) {
+                *(f32*)((u8*)bounds->jointRadii + valueByteOffset) = objectScale * *radius;
+                *(f32*)((u8*)bounds->radiiSq + valueByteOffset) = *(f32*)((u8*)bounds->jointRadii + valueByteOffset) *
+                                                                  *(f32*)((u8*)bounds->jointRadii + valueByteOffset);
+                bone = (ModelBone*)(file->jointData + boneByteOffset);
                 parent = bone->parent;
-                vx = bone->head[0];
-                vy = bone->head[1];
-                vz = bone->head[2];
-                len = sqrtf(vx * vx + vy * vy + vz * vz);
-                *(f32*)((u8*)tbl->jointLengths + off) = sc * len;
-                v = *(f32*)((u8*)tbl->jointLengths + off);
-                if (v == zero) {
-                    *(f32*)((u8*)tbl->jointLengths + off) = 0.1f;
+                x = bone->head[0];
+                y = bone->head[1];
+                z = bone->head[2];
+                length = sqrtf(x * x + y * y + z * z);
+                *(f32*)((u8*)bounds->jointLengths + valueByteOffset) = objectScale * length;
+                distance = *(f32*)((u8*)bounds->jointLengths + valueByteOffset);
+                if (distance == zero) {
+                    *(f32*)((u8*)bounds->jointLengths + valueByteOffset) = 0.1f;
                 }
-                w = *(f32*)(hdr->unk1C + off);
-                if (w >= 1.0f) {
-                    *(f32*)((u8*)tbl->jointLengths + off) *= w;
+                lengthScale = *(f32*)((u8*)file->jointCollisionLengthScales + valueByteOffset);
+                if (lengthScale >= 1.0f) {
+                    *(f32*)((u8*)bounds->jointLengths + valueByteOffset) *= lengthScale;
                 }
-                *sumP = sums[parent] + *(f32*)((u8*)tbl->jointLengths + off);
-                if (*srcP == zero) {
-                    *(f32*)((u8*)tbl->jointCullDistances + off) = *(f32*)((u8*)tbl->jointCullDistances + parent * 4);
+                *pathLength = pathLengths[parent] + *(f32*)((u8*)bounds->jointLengths + valueByteOffset);
+                if (*radius == zero) {
+                    *(f32*)((u8*)bounds->jointCullDistances + valueByteOffset) = bounds->jointCullDistances[parent];
                 } else {
-                    *(f32*)((u8*)tbl->jointCullDistances + off) = *sumP + *(f32*)((u8*)tbl->jointRadii + off);
-                    v = *(f32*)((u8*)tbl->jointCullDistances + off);
-                    pv = *(f32*)((u8*)tbl->jointCullDistances + parent * 4);
-                    *(f32*)((u8*)tbl->jointCullDistances + off) = (v > pv) ? v : pv;
+                    *(f32*)((u8*)bounds->jointCullDistances + valueByteOffset) =
+                        *pathLength + *(f32*)((u8*)bounds->jointRadii + valueByteOffset);
+                    distance = *(f32*)((u8*)bounds->jointCullDistances + valueByteOffset);
+                    parentDistance = bounds->jointCullDistances[parent];
+                    *(f32*)((u8*)bounds->jointCullDistances + valueByteOffset) =
+                        (distance > parentDistance) ? distance : parentDistance;
                 }
             }
         }
     }
 }
 
-int objGetTotalDataSize(void* tmpl, u8* def, s16* data, int flags) {
+int objGetTotalDataSize(void* tmpl, ObjDef* def, s16* data, int flags) {
     ObjModelInstance* modelDef;
     int size;
     int r;
     int extra;
+    ObjectGetExtraSizeCallback cb;
 
-    modelDef = (ObjModelInstance*)def;
-    size = modelDef->modelCount * sizeof(u8*) + sizeof(GameObject);
+    modelDef = def;
+    size = modelDef->modelCount * sizeof(ObjModel*) + sizeof(GameObject);
     switch (((GameObject*)tmpl)->anim.romDefNo) {
     case 0:
     case 0x1f:
         extra = sizeof(PlayerState);
         break;
     default:
-        if (((GameObject*)tmpl)->anim.dll != NULL && (*((GameObject*)tmpl)->anim.dll)->getExtraSize != NULL) {
-            extra = (*((GameObject*)tmpl)->anim.dll)->getExtraSize((GameObject*)tmpl);
+        if (((GameObject*)tmpl)->anim.dll != 0 && (cb = (*((GameObject*)tmpl)->anim.dll)->getExtraSize) != 0) {
+            extra = cb((GameObject*)tmpl);
         } else {
             extra = 0;
         }
         break;
     }
     size += extra;
-    if ((flags & 0x40) || (modelDef->flags & OBJDEF_FLAG_HAS_EVENT)) {
-        size = roundUpTo8(roundUpTo4(size) + sizeof(ObjAnimEventTable)) + 0x50;
+    if ((flags & OBJLOAD_FLAG_ANIM_EVENTS) || (modelDef->flags & OBJDEF_FLAG_HAS_EVENT)) {
+        size = roundUpTo8(roundUpTo4(size) + sizeof(ObjAnimEventTable)) + OBJ_MOVE_EVENT_BUFFER_BYTES;
     }
     if (flags & OBJLOAD_FLAG_WEAPON_DA) {
-        size = roundUpTo8(roundUpTo4(size) + sizeof(ObjWeaponDaTable)) + 0x800;
+        size = roundUpTo8(roundUpTo4(size) + sizeof(ObjWeaponDaTable)) + OBJ_WEAPON_DA_BUFFER_BYTES;
     }
-    if ((flags & 2) && modelDef->shadowType != OBJ_SHADOW_TYPE_NONE) {
+    if ((flags & OBJLOAD_FLAG_HAS_SHADOW) && modelDef->shadowType != OBJ_SHADOW_TYPE_NONE) {
         size = roundUpTo4(size) + sizeof(ObjModelState) + 4;
     }
     if (modelDef->hitboxStateCount != 0) {
@@ -1507,9 +1536,9 @@ int objGetTotalDataSize(void* tmpl, u8* def, s16* data, int flags) {
             size += sizeof(ObjHitboxTransformState);
         }
     }
-    if (modelDef->jointCount != 0) {
+    if (modelDef->jointBindingCount != 0) {
         r = roundUpTo4(size);
-        size = r + modelDef->jointCount * 0x12;
+        size = r + modelDef->jointBindingCount * sizeof(ObjJointPose);
     }
     if (modelDef->textureSlotCount != 0) {
         r = roundUpTo4(size);
@@ -1517,24 +1546,23 @@ int objGetTotalDataSize(void* tmpl, u8* def, s16* data, int flags) {
     }
     if (modelDef->hitVolumeCount != 0) {
         r = roundUpTo4(size);
-        size = r + modelDef->hitVolumeCount * 0x18;
+        size = r + modelDef->hitVolumeCount * sizeof(ObjHitVolumeRuntimeTransform);
     }
     if (modelDef->hitboxStateCount != 0 && modelDef->hitReactStateCount != 0) {
-        size = roundUpTo8(size) + 0x12c;
+        size = roundUpTo8(size) + OBJHITREACT_ENTRY_ARENA_BYTES;
     }
     if (modelDef->hitVolumeCount != 0) {
         r = roundUpTo4(size);
-        size = r + modelDef->hitVolumeCount * 5;
+        size = r + modelDef->hitVolumeCount * sizeof(ObjHitVolumeRuntimeBounds);
     }
     return roundUpTo32(size);
 }
 
 void Obj_RegisterObject(GameObject* obj, int flags) {
-    extern void Obj_RunInitCallback(GameObject * obj, void* cb, int flags);
     ObjAnimComponent* object;
     int id;
-    uintptr_t prev;
-    uintptr_t cur;
+    GameObject* prev;
+    GameObject* cur;
     int off;
 
     object = &obj->anim;
@@ -1579,14 +1607,14 @@ void Obj_RegisterObject(GameObject* obj, int flags) {
         obj->objectFlags |= OBJECT_FLAG_IN_UPDATE_LIST;
         gObjList[gObjCount++] = obj;
         if (obj->objectFlags & OBJECT_FLAG_IN_UPDATE_LIST) {
-            prev = 0;
+            prev = NULL;
             cur = gObjUpdateList.head;
             off = gObjUpdateList.nextOffset;
-            while (cur != 0 && object->activeHitboxMode < ((GameObject*)cur)->anim.activeHitboxMode) {
+            while ((ptrdiff_t)cur != 0 && object->activeHitboxMode < cur->anim.activeHitboxMode) {
                 prev = cur;
-                cur = *(uintptr_t*)(cur + off);
+                cur = *(void**)((u8*)cur + off);
             }
-            objListAdd(&gObjUpdateList, prev, (uintptr_t)obj);
+            objListAdd(&gObjUpdateList, prev, obj);
         }
     }
     if (object->modelInstance->group8RegistrationCount > 0) {
@@ -1597,40 +1625,37 @@ void Obj_RegisterObject(GameObject* obj, int flags) {
     }
 }
 
-void* loadCharacter(s16* data, int flags, int arg2, int arg3, void* parent, int unused) {
-    extern void ObjAnim_LoadMoveEvents(u8 * obj, int dummy, ObjAnimEventTable* eventTable, u32 moveId, u8 load);
+GameObject* loadCharacter(ObjPlacement* data, int flags, int mapLayer, int objectIndex, GameObject* parent,
+                          int unused) {
     int id;
     int offsets[20];
-    void* models[20];
+    ModelFileHeader* models[20];
     GameObject tmpl;
     GameObject* tp;
     s16 seq;
-    u8* modelPtr;
-    u8* def;
-    int fnFlags;
+    ObjDef* def;
+    int callbackFlags;
+    int (*getModelLoadFlags)(GameObject*);
+    int (*getExtraSize)(GameObject*);
     int loadFlags;
     int idx;
     int i;
     int count;
-    int total;
     ObjModelInstance* modelDef;
     GameObject* obj;
-    u8** modelTable;
-    int base;
+    size_t base; /* Sizing offset, then an address during arena layout. */
     int allocSize;
-    uintptr_t cursor;
+    size_t cursor; /* Model byte count, then the arena cursor. */
     u8 n;
     u16 modelFlags;
     u8 renderFlags;
-    f32 max;
     s16 seq2[1];
-    u32 cullScale;
     int size;
     int dllStateSize;
-    uintptr_t alignedCursor;
+    size_t alignedCursor;
     int j;
 
-    seq = *data;
+    seq = data->objectId;
     if (flags & 2) {
         id = seq;
     } else {
@@ -1640,43 +1665,43 @@ void* loadCharacter(s16* data, int flags, int arg2, int arg3, void* parent, int 
         }
         id = gObjSeqToObjIdTable[seq];
     }
-    memset(&tmpl, 0, sizeof(tmpl));
+    memset(&tmpl, 0, sizeof(GameObject));
     tp = &tmpl;
     def = loadObjectFile(id);
-    tmpl.anim.modelInstance = (ObjModelInstance*)def;
+    tmpl.anim.modelInstance = def;
     if (def == NULL || (intptr_t)def == -1) {
         fprintf(stderr, "[obj] def load failed id=%d seq=%d def=%p\n", id, seq, (void*)def);
         return NULL;
     }
-    modelDef = (ObjModelInstance*)def;
+    modelDef = def;
     tmpl.anim.classId = modelDef->category;
     tmpl.anim.rootMotionScale = modelDef->rootMotionScaleBase;
     tmpl.anim.flags = 2;
     if (modelDef->flags & OBJDEF_FLAG_TRANSLUCENT) {
-        tmpl.anim.flags = tmpl.anim.flags | 0x80;
+        tmpl.anim.flags |= 0x80;
     }
     if (modelDef->flags & OBJDEF_FLAG_FORCE_ALPHA_SORT) {
-        tmpl.objectFlags = tmpl.objectFlags | 0x80;
+        tmpl.objectFlags |= 0x80;
     }
     if (flags & 4) {
-        tmpl.anim.flags = tmpl.anim.flags | 0x2000;
+        tmpl.anim.flags |= 0x2000;
     }
-    tmpl.anim.localPosX = ((ObjPlacement*)data)->posX;
-    tmpl.anim.localPosY = ((ObjPlacement*)data)->posY;
-    tmpl.anim.localPosZ = ((ObjPlacement*)data)->posZ;
+    tmpl.anim.localPosX = data->posX;
+    tmpl.anim.localPosY = data->posY;
+    tmpl.anim.localPosZ = data->posZ;
     tmpl.anim.defId = id;
-    tmpl.anim.placementData = data;
+    tmpl.anim.placementData = (s16*)data;
     tmpl.anim.romDefNo = seq;
-    tmpl.romListBit = arg3;
-    tmpl.anim.mapEventSlot = arg2;
+    tmpl.romListBit = objectIndex;
+    tmpl.anim.mapEventSlot = mapLayer;
     tmpl.anim.activeMove = -1;
     tmpl.seqIndex = -1;
     tmpl.anim.alpha = 0xff;
     tmpl.msgQueue = NULL;
     tmpl.sphereMapIntensity = 0xff;
-    tmpl.anim.loadDistance = (f32)(int)(((ObjPlacement*)data)->loadRange << 3);
-    tmpl.anim.cullDistance2 = (f32)(int)(((ObjPlacement*)data)->unk07 << 3);
-    n = (((ObjPlacement*)data)->mapActFlagsHi & 0x18) >> 3;
+    tmpl.anim.loadDistance = objPlacementRangeToWorld(data->loadRange);
+    tmpl.anim.cullDistance2 = objPlacementRangeToWorld(data->unk07);
+    n = (data->mapActFlagsHi & 0x18) >> 3;
     tmpl.lightColorSlot = n;
     if (n == 0) {
         tmpl.lightColorSlot = tmpl.anim.modelInstance->defaultModelVariant;
@@ -1691,21 +1716,21 @@ void* loadCharacter(s16* data, int flags, int arg2, int arg3, void* parent, int 
     switch (tmpl.anim.romDefNo) {
     case OBJECT_SEQID_SABRE:
     case OBJECT_SEQID_KRYSTAL:
-        fnFlags = 0x1cb;
+        callbackFlags = 0x1cb;
         break;
     default:
-        if (tmpl.anim.dll != NULL && (intptr_t)(*tmpl.anim.dll)->getObjectTypeId != -1 &&
-            (*tmpl.anim.dll)->getObjectTypeId != NULL) {
-            fnFlags = (*tmpl.anim.dll)->getObjectTypeId(tp);
+        if (tmpl.anim.dll != NULL && (intptr_t)(getModelLoadFlags = (*tmpl.anim.dll)->getObjectTypeId) != -1 &&
+            getModelLoadFlags != NULL) {
+            callbackFlags = getModelLoadFlags(tp);
         } else {
-            fnFlags = 0;
+            callbackFlags = 0;
         }
         break;
     }
     if (modelDef->flags & OBJDEF_FLAG_RELATED_TO_MODELS) {
-        loadFlags = fnFlags & ~1;
+        loadFlags = callbackFlags & ~1;
     } else {
-        loadFlags = fnFlags | 1;
+        loadFlags = callbackFlags | 1;
     }
     if (modelDef->shadowType != OBJ_SHADOW_TYPE_NONE) {
         loadFlags |= OBJLOAD_FLAG_HAS_SHADOW;
@@ -1718,85 +1743,84 @@ void* loadCharacter(s16* data, int flags, int arg2, int arg3, void* parent, int 
     if (modelDef->flags & OBJDEF_FLAG_HAS_MODELS) {
         loadFlags |= OBJLOAD_FLAG_SINGLE_MODEL;
     }
-    total = 0;
+    cursor = 0;
     i = 0;
     count = modelDef->modelCount;
     if (loadFlags & OBJLOAD_FLAG_INDEXED_MODEL) {
-        i = (loadFlags >> 0xb) & 0xf;
+        i = (loadFlags >> 11) & 0xf;
         if (i < count) {
             models[i] = ObjModel_Load(-modelDef->modelFileIds[i], loadFlags, &size);
-            offsets[i] = total;
-            total += size;
+            offsets[i] = cursor;
+            cursor += size;
         }
     } else if (!(loadFlags & OBJLOAD_FLAG_SINGLE_MODEL)) {
         for (; i < count; i++) {
             models[i] = ObjModel_Load(-modelDef->modelFileIds[i], loadFlags, &size);
-            offsets[i] = total;
-            total += size;
+            offsets[i] = cursor;
+            cursor += size;
         }
     }
-    base = objGetTotalDataSize(tp, def, data, loadFlags);
-    allocSize = base + total;
+    base = objGetTotalDataSize(tp, def, (s16*)data, loadFlags);
+    allocSize = base + cursor;
     obj = mmAlloc(allocSize, 0xe, 0);
-    memcpy(obj, &tmpl, sizeof(tmpl));
+    memcpy(obj, &tmpl, sizeof(GameObject));
     memset((u8*)obj + sizeof(GameObject), 0, allocSize - sizeof(GameObject));
-    modelTable = (u8**)(obj + 1);
-    obj->anim.modelBanks = (ObjModel**)modelTable;
-    obj->anim.modelInstance->flags |= OBJDEF_FLAG_RUNTIME_BATCHABLE;
+    obj->anim.modelBanks = (ObjModel**)(obj + 1);
+    obj->anim.modelInstance->flags |= 0x800000;
     i = 0;
     obj->afterBonesCallback = NULL;
     if (loadFlags & OBJLOAD_FLAG_INDEXED_MODEL) {
-        idx = (loadFlags >> 0xb) & 0xf;
+        idx = (loadFlags >> 11) & 0xf;
         if (idx < count) {
-            modelTable[idx] = (u8*)obj + base + offsets[idx];
-            ObjModel_LoadAnimData(models[idx], loadFlags, modelTable[idx]);
-            if (!(((ObjModel*)modelTable[idx])->file->flags & 0x8000)) {
-                obj->anim.modelInstance->flags &= ~OBJDEF_FLAG_RUNTIME_BATCHABLE;
+            obj->anim.modelBanks[idx] = (ObjModel*)((u8*)obj + base + offsets[idx]);
+            ObjModel_LoadAnimData(models[idx], loadFlags, obj->anim.modelBanks[idx]);
+            if (!(obj->anim.modelBanks[idx]->file->flags & 0x8000)) {
+                obj->anim.modelInstance->flags &= ~0x800000;
             }
-            ObjModel_LoadRenderOpTextures(modelTable[idx], obj);
-            modelInitBones(obj->anim.rootMotionScale, modelTable[idx]);
+            ObjModel_LoadRenderOpTextures((u8*)obj->anim.modelBanks[idx], obj);
+            ObjModel_InitSkeletonCollisionBounds(obj->anim.rootMotionScale, obj->anim.modelBanks[idx]);
             if (obj->anim.modelInstance->flags & OBJDEF_FLAG_DEFERRED_RENDER) {
-                ObjModel_SetRenderCallback(modelTable[idx], objCausticReflectionRenderCb);
+                ObjModel_SetRenderCallback((u8*)obj->anim.modelBanks[idx], objCausticReflectionRenderCb);
             } else {
                 renderFlags = obj->anim.modelInstance->renderFlags;
                 if (renderFlags & 1) {
-                    ObjModel_SetRenderCallback(modelTable[idx], objModelNormalDiskRenderCb);
+                    ObjModel_SetRenderCallback((u8*)obj->anim.modelBanks[idx], objModelNormalDiskRenderCb);
                 } else if (renderFlags & 0x80) {
-                    ObjModel_SetRenderCallback(modelTable[idx], objModelProjectedIndirectRenderCb);
+                    ObjModel_SetRenderCallback((u8*)obj->anim.modelBanks[idx], objModelProjectedIndirectRenderCb);
                 }
             }
         }
     } else if (!(loadFlags & OBJLOAD_FLAG_SINGLE_MODEL)) {
         for (; i < count; i++) {
-            modelTable[i] = (u8*)obj + base + offsets[i];
-            ObjModel_LoadAnimData(models[i], loadFlags, modelTable[i]);
-            modelFlags = ((ObjModel*)modelTable[i])->file->flags;
+            obj->anim.modelBanks[i] = (ObjModel*)((u8*)obj + base + offsets[i]);
+            ObjModel_LoadAnimData(models[i], loadFlags, obj->anim.modelBanks[i]);
+            modelFlags = obj->anim.modelBanks[i]->file->flags;
             if (!(modelFlags & 0x8000) && !(modelFlags & 0x4000)) {
-                obj->anim.modelInstance->flags &= ~OBJDEF_FLAG_RUNTIME_BATCHABLE;
+                obj->anim.modelInstance->flags &= ~0x800000;
             }
-            ObjModel_LoadRenderOpTextures(modelTable[i], obj);
-            modelInitBones(obj->anim.rootMotionScale, modelTable[i]);
+            ObjModel_LoadRenderOpTextures((u8*)obj->anim.modelBanks[i], obj);
+            ObjModel_InitSkeletonCollisionBounds(obj->anim.rootMotionScale, obj->anim.modelBanks[i]);
             if (obj->anim.modelInstance->flags & OBJDEF_FLAG_DEFERRED_RENDER) {
-                ObjModel_SetRenderCallback(modelTable[i], objCausticReflectionRenderCb);
+                ObjModel_SetRenderCallback((u8*)obj->anim.modelBanks[i], objCausticReflectionRenderCb);
             } else {
                 renderFlags = obj->anim.modelInstance->renderFlags;
                 if (renderFlags & 1) {
-                    ObjModel_SetRenderCallback(modelTable[i], objModelNormalDiskRenderCb);
+                    ObjModel_SetRenderCallback((u8*)obj->anim.modelBanks[i], objModelNormalDiskRenderCb);
                 } else if (renderFlags & 0x80) {
-                    ObjModel_SetRenderCallback(modelTable[i], objModelProjectedIndirectRenderCb);
+                    ObjModel_SetRenderCallback((u8*)obj->anim.modelBanks[i], objModelProjectedIndirectRenderCb);
                 }
             }
         }
     }
-    cursor = ((uintptr_t)modelTable + modelDef->modelCount * sizeof(u8*) + 3) & ~(uintptr_t)3;
+    cursor = roundUpTo4((size_t)obj->anim.modelBanks + modelDef->modelCount * sizeof(ObjModel*));
     switch (obj->anim.romDefNo) {
     case OBJECT_SEQID_SABRE:
     case OBJECT_SEQID_KRYSTAL:
         dllStateSize = sizeof(PlayerState);
         break;
     default:
-        if (obj->anim.dll != NULL && (*obj->anim.dll)->getExtraSize != NULL) {
-            dllStateSize = (*obj->anim.dll)->getExtraSize(obj);
+        if (obj->anim.dll != NULL && (getExtraSize = (*obj->anim.dll)->getExtraSize) != NULL) {
+            dllStateSize = getExtraSize(obj);
         } else {
             dllStateSize = 0;
         }
@@ -1804,75 +1828,63 @@ void* loadCharacter(s16* data, int flags, int arg2, int arg3, void* parent, int 
     }
     if (dllStateSize != 0) {
         obj->extra = (void*)cursor;
-        cursor += dllStateSize;
+        base = cursor + dllStateSize;
     } else {
         obj->extra = NULL;
+        base = cursor;
     }
+    cursor = base;
     if ((loadFlags & OBJLOAD_FLAG_ANIM_EVENTS) || (obj->anim.modelInstance->flags & OBJDEF_FLAG_HAS_EVENT)) {
         seq2[0] = obj->anim.romDefNo;
-        alignedCursor = (cursor + 3) & ~(uintptr_t)3;
+        alignedCursor = roundUpTo4(cursor);
         obj->anim.eventTable = (ObjAnimEventTable*)alignedCursor;
-        cursor = (alignedCursor + sizeof(ObjAnimEventTable) + 7) & ~(uintptr_t)7;
+        cursor = roundUpTo8(alignedCursor + sizeof(ObjAnimEventTable));
         obj->anim.eventTable->entries = (s16*)cursor;
-        ObjAnim_LoadMoveEvents((u8*)obj, seq2[0], obj->anim.eventTable, 0, 1);
-        cursor += 0x50;
+        ObjAnim_LoadMoveEvents(obj, seq2[0], obj->anim.eventTable, 0, 1);
+        cursor += OBJ_MOVE_EVENT_BUFFER_BYTES;
     }
-    if (!(loadFlags & OBJLOAD_FLAG_WEAPON_DA) || modelTable[0] == NULL) {
+    if (!(loadFlags & OBJLOAD_FLAG_WEAPON_DA) || obj->anim.modelBanks[0] == NULL) {
         alignedCursor = cursor;
     } else {
-        alignedCursor = (cursor + 3) & ~(uintptr_t)3;
+        alignedCursor = roundUpTo4(cursor);
         obj->anim.weaponDaTable = (ObjWeaponDaTable*)alignedCursor;
-        alignedCursor = (alignedCursor + sizeof(ObjWeaponDaTable) + 7) & ~(uintptr_t)7;
+        alignedCursor = roundUpTo8(alignedCursor + sizeof(ObjWeaponDaTable));
         obj->anim.weaponDaTable->entries = (s16*)alignedCursor;
-        alignedCursor += 0x800;
+        alignedCursor += OBJ_WEAPON_DA_BUFFER_BYTES;
     }
     cursor = alignedCursor;
     if ((loadFlags & OBJLOAD_FLAG_HAS_SHADOW) && modelDef->shadowType != OBJ_SHADOW_TYPE_NONE) {
-        cursor = shadowInit(obj, cursor, 0);
+        cursor = (size_t)shadowInit(obj, (u8*)cursor, 0);
     }
-    max = 10.0f;
-    i = 0;
-    for (; i < obj->anim.modelInstance->modelCount; i++) {
-        modelPtr = modelTable[i];
-        if (modelPtr != NULL) {
-            if ((f32)modelFileHeaderGetCullDistance(*(ModelFileHeader**)modelPtr) > max) {
-                max = modelFileHeaderGetCullDistance(*(ModelFileHeader**)modelPtr);
-            }
-        }
-    }
-    cullScale = obj->anim.modelInstance->cullDistScale;
-    if (cullScale != 0) {
-        max = max * ((10.0f * cullScale) / 255.0f);
-    }
-    obj->anim.hitboxScale = max;
+    objInitCullScale(obj);
     if (modelDef->hitboxStateCount != 0) {
-        cursor = ObjHits_AllocObjectState(obj, cursor);
+        cursor = (size_t)ObjHits_AllocObjectState(obj, (u8*)cursor);
         if ((s8)modelDef->primaryHitboxShapeFlags & 8) {
-            cursor = ObjHitbox_AllocRotatedBounds((ObjHitbox*)obj, cursor);
+            cursor = (size_t)ObjHitbox_AllocRotatedBounds(&obj->anim, (u8*)cursor);
         }
     }
-    if (modelDef->jointCount != 0) {
-        alignedCursor = (cursor + 3) & ~(uintptr_t)3;
+    if (modelDef->jointBindingCount != 0) {
+        alignedCursor = roundUpTo4(cursor);
         obj->anim.jointPoseData = (u8*)alignedCursor;
-        cursor = alignedCursor + modelDef->jointCount * 0x12;
+        cursor = alignedCursor + modelDef->jointBindingCount * sizeof(ObjJointPose);
     }
     if (modelDef->textureSlotCount != 0) {
-        alignedCursor = (cursor + 3) & ~(uintptr_t)3;
+        alignedCursor = roundUpTo4(cursor);
         obj->anim.textureSlots = (ObjTextureRuntimeSlot*)alignedCursor;
         cursor = alignedCursor + modelDef->textureSlotCount * sizeof(ObjTextureRuntimeSlot);
     }
     if (modelDef->hitVolumeCount != 0) {
-        alignedCursor = (cursor + 3) & ~(uintptr_t)3;
+        alignedCursor = roundUpTo4(cursor);
         obj->anim.hitVolumeTransforms = (ObjHitVolumeRuntimeTransform*)alignedCursor;
-        cursor = alignedCursor + modelDef->hitVolumeCount * 0x18;
+        cursor = alignedCursor + modelDef->hitVolumeCount * sizeof(ObjHitVolumeRuntimeTransform);
     }
     if (modelDef->hitboxStateCount != 0 && modelDef->hitReactStateCount != 0) {
-        alignedCursor = (cursor + 3) & ~(uintptr_t)3;
-        cursor = ObjHitReact_InitState(obj->anim.romDefNo, (ObjModel*)modelTable[0], obj->anim.hitReactState,
-                                       alignedCursor, &obj->anim);
+        alignedCursor = roundUpTo4(cursor);
+        cursor = (size_t)ObjHitReact_InitState(obj->anim.romDefNo, (ObjAnimBank*)obj->anim.modelBanks[0],
+                                               obj->anim.hitReactState, (u8*)alignedCursor, &obj->anim);
     }
     if (modelDef->hitVolumeCount != 0) {
-        obj->anim.hitVolumeBounds = (ObjHitVolumeRuntimeBounds*)((cursor + 3) & ~(uintptr_t)3);
+        obj->anim.hitVolumeBounds = (ObjHitVolumeRuntimeBounds*)roundUpTo4(cursor);
         j = 0;
         for (; j < modelDef->hitVolumeCount; j++) {
             obj->anim.hitVolumeBounds[j].flags = modelDef->hitVolumes[j].flags;
@@ -1888,20 +1900,20 @@ void* loadCharacter(s16* data, int flags, int arg2, int arg3, void* parent, int 
 
 GameObject* objSetupObject(ObjPlacement* data, int flags, int mapLayer, int objIndex, void* parent) {
     GameObject* obj;
-    if (getLoadedFileFlags(0) & 0x100000) {
+    if (getLoadedFileFlags(0) & LOADED_FILE_FLAG_PI_LOCKED) {
         OSReport(sObjSetupObjectLoadingLockedWarning, objIndex);
         return NULL;
     }
-    obj = loadCharacter((s16*)data, flags, mapLayer, objIndex, parent, 0);
+    obj = loadCharacter(data, flags, mapLayer, objIndex, parent, 0);
     if (obj != NULL) {
         Obj_RegisterObject(obj, flags);
-        OSReport(sObjDebugStrings, obj->anim.modelInstance->name);
+        OSReport(sObjLoadedObjectMessage, obj->anim.modelInstance->name);
     }
     return obj;
 }
 
-u8 Obj_IsLoadingLocked(void) {
-    return (getLoadedFileFlags(0) & 0x100000) == 0;
+int Obj_CanSetupObject(void) {
+    return (getLoadedFileFlags(0) & LOADED_FILE_FLAG_PI_LOCKED) == 0;
 }
 void* getTablesBinEntry(int i) {
     if (i < 0 || i >= gObjTablesBinCount) {
@@ -2028,7 +2040,7 @@ void Obj_FlushDeferredFreeList(void) {
     for (i = 0; i < gObjDeferredFreeCount; i++) {
         void* p = gObjDeferredFreeList[i];
         if (p != NULL) {
-            objFreeObjdef(p, 0);
+            objFreeObjectInternal(p, 0);
             gObjDeferredFreeList[i] = NULL;
         }
     }
@@ -2063,7 +2075,7 @@ void Obj_UpdateModelBlendStates(void) {
                 if (m != 0) {
                     m->bufferFlags &= ~8;
                     if (m->file->morphTargetCount != 0) {
-                        ObjModel_AdvanceBlendChannels((u8*)m, timeDelta);
+                        ObjModel_AdvanceBlendChannels(m, timeDelta);
                     }
                 }
             }
@@ -2085,7 +2097,7 @@ void Obj_UpdateModelBlendStates(void) {
                                     bp = 0;
                                 }
                                 if (c0 == 0 || (bp != 0 && ((ObjSeqState*)bp)->movementState == 0)) {
-                                    ObjModel_AdvanceBlendChannels((u8*)m, timeDelta);
+                                    ObjModel_AdvanceBlendChannels(m, timeDelta);
                                 }
                             }
                         }
@@ -2100,14 +2112,14 @@ void Obj_UpdateAllObjects(u8 flags) {
     int updateFlags;
     int off;
     int timeStop;
-    u8* obj2;
-    uintptr_t child;
-    uintptr_t obj;
-    uintptr_t obj3;
+    u8* groupEntry;
+    GameObject* child;
+    GameObject* obj;
+    GameObject* hitObject;
     int count1;
     int count2;
     ObjHitsPriorityState* t;
-    ObjectHitDetectCallback cb;
+    void (*cb)(GameObject*);
 
     updateFlags = flags;
     gObjUpdateFlags = updateFlags;
@@ -2119,96 +2131,96 @@ void Obj_UpdateAllObjects(u8 flags) {
     Obj_UpdateModelBlendStates();
     ObjHitReact_ResetActiveObjects(gObjCount);
     obj = gObjUpdateList.head;
-    while (obj != 0 && ((ObjAnimComponent*)obj)->activeHitboxMode == 0x64) {
-        Obj_UpdateObject((GameObject*)obj);
-        obj = *(uintptr_t*)(obj + off);
+    while ((ptrdiff_t)obj != 0 && obj->anim.activeHitboxMode == 0x64) {
+        Obj_UpdateObject(obj);
+        obj = *(void**)((u8*)obj + off);
     }
-    while (obj != 0 && (((ObjAnimComponent*)obj)->modelInstance->flags & OBJDEF_FLAG_HITBOX_GROUP)) {
-        Obj_UpdateObject((GameObject*)obj);
-        ((GameObject*)obj)->anim.transformMatrixIndex = Obj_BuildTransformMatrixSlot((GameObject*)obj);
-        obj = *(uintptr_t*)(obj + off);
+    while ((ptrdiff_t)obj != 0 && (obj->anim.modelInstance->flags & OBJDEF_FLAG_HITBOX_GROUP)) {
+        Obj_UpdateObject(obj);
+        obj->anim.transformMatrixIndex = Obj_BuildTransformMatrixSlot(obj);
+        obj = *(void**)((u8*)obj + off);
     }
     if (timeStop == 0) {
         ObjHitReact_UpdateResetObjects();
     }
-    for (; obj != 0; obj = *(uintptr_t*)(obj + off)) {
-        t = (ObjHitsPriorityState*)((void*)((GameObject*)obj)->anim.hitReactState);
+    for (; (ptrdiff_t)obj != 0; obj = *(void**)((u8*)obj + off)) {
+        t = (ObjHitsPriorityState*)obj->anim.hitReactState;
         if (t != 0) {
             if ((t->shapeFlags & 8) == 0 || (t->flags & 1) == 0) {
-                Obj_UpdateObject((GameObject*)obj);
+                Obj_UpdateObject(obj);
             }
         } else {
-            Obj_UpdateObject((GameObject*)obj);
+            Obj_UpdateObject(obj);
         }
     }
-    obj2 = (u8*)objGetAllOfType(0, &count1);
+    groupEntry = (u8*)objGetAllOfType(0, &count1);
     if (count1 != 0) {
-        obj2 = *(u8**)obj2;
+        groupEntry = (u8*)*(GameObject**)groupEntry;
     } else {
-        obj2 = 0;
+        groupEntry = 0;
     }
-    if (obj2 != 0 && (child = (uintptr_t)((GameObject*)obj2)->childObjs[0]) != 0) {
-        ((GameObject*)child)->anim.parent = ((GameObject*)obj2)->anim.parent;
-        Obj_UpdateObject(((GameObject*)obj2)->childObjs[0]);
+    if (groupEntry != 0 && (child = ((GameObject*)groupEntry)->childObjs[0]) != NULL) {
+        child->anim.parent = ((GameObject*)groupEntry)->anim.parent;
+        Obj_UpdateObject(((GameObject*)groupEntry)->childObjs[0]);
     }
     if (timeStop == 0) {
         ObjHits_Update(gObjCount);
-        obj3 = gObjUpdateList.head;
-        for (; obj3 != 0; obj3 = *(uintptr_t*)(obj3 + off)) {
-            if ((((GameObject*)obj3)->objectFlags & OBJECT_OBJFLAG_HITDETECT_DISABLED) == 0) {
-                switch (((GameObject*)obj3)->anim.romDefNo) {
+        hitObject = gObjUpdateList.head;
+        for (; (ptrdiff_t)hitObject != 0; hitObject = *(void**)((u8*)hitObject + off)) {
+            if ((hitObject->objectFlags & OBJECT_OBJFLAG_HITDETECT_DISABLED) == 0) {
+                switch (hitObject->anim.romDefNo) {
                 case 0:
                 case 0x1f:
-                    playerDoHitDetection((GameObject*)obj3);
+                    playerDoHitDetection(hitObject);
                     break;
                 default:
-                    if (((GameObject*)obj3)->anim.dll == 0) {
+                    if (hitObject->anim.dll == 0) {
                         continue;
                     }
-                    cb = (*((GameObject*)obj3)->anim.dll)->hitDetect;
-                    if (cb == NULL) {
+                    cb = (void (*)(GameObject*))((ObjectInterface*)*hitObject->anim.dll)->hitDetect;
+                    if (cb == 0) {
                         continue;
                     }
-                    cb((GameObject*)obj3);
+                    cb(hitObject);
                     break;
                 }
-                Obj_GetWorldPosition((GameObject*)obj3, &((GameObject*)obj3)->anim.worldPosX,
-                                     &((GameObject*)obj3)->anim.worldPosY, &((GameObject*)obj3)->anim.worldPosZ);
+                Obj_GetWorldPosition(hitObject, &hitObject->anim.worldPosX, &hitObject->anim.worldPosY,
+                                     &hitObject->anim.worldPosZ);
             }
         }
-        obj2 = (u8*)objGetAllOfType(0, &count2);
-        obj2 = (count2 != 0) ? *(u8**)obj2 : 0;
-        if (obj2 != 0 && ((GameObject*)obj2)->childObjs[0] != 0) {
-            ((GameObject*)((GameObject*)obj2)->childObjs[0])->anim.parent = ((GameObject*)obj2)->anim.parent;
-            child = (uintptr_t)((GameObject*)obj2)->childObjs[0];
-            if ((((GameObject*)child)->objectFlags & OBJECT_OBJFLAG_HITDETECT_DISABLED) == 0) {
+        groupEntry = (u8*)objGetAllOfType(0, &count2);
+        groupEntry = (count2 != 0) ? (u8*)*(GameObject**)groupEntry : 0;
+        if (groupEntry != 0 && ((GameObject*)groupEntry)->childObjs[0] != 0) {
+            ((GameObject*)((GameObject*)groupEntry)->childObjs[0])->anim.parent =
+                ((GameObject*)groupEntry)->anim.parent;
+            child = ((GameObject*)groupEntry)->childObjs[0];
+            if ((child->objectFlags & OBJECT_OBJFLAG_HITDETECT_DISABLED) == 0) {
                 do {
-                    switch (((GameObject*)child)->anim.romDefNo) {
+                    switch (child->anim.romDefNo) {
                     case 0:
                     case 0x1f:
-                        playerDoHitDetection((GameObject*)child);
+                        playerDoHitDetection(child);
                         break;
                     default:
-                        if (((GameObject*)child)->anim.dll == 0) {
+                        if (child->anim.dll == 0) {
                             continue;
                         }
-                        cb = (*((GameObject*)child)->anim.dll)->hitDetect;
-                        if (cb == NULL) {
+                        cb = (void (*)(GameObject*))((ObjectInterface*)*child->anim.dll)->hitDetect;
+                        if (cb == 0) {
                             continue;
                         }
-                        cb((GameObject*)child);
+                        cb(child);
                         break;
                     }
-                    Obj_GetWorldPosition((GameObject*)child, &((GameObject*)child)->anim.worldPosX,
-                                         &((GameObject*)child)->anim.worldPosY, &((GameObject*)child)->anim.worldPosZ);
+                    Obj_GetWorldPosition(child, &child->anim.worldPosX, &child->anim.worldPosY, &child->anim.worldPosZ);
                 } while (0);
             }
         }
         (*gWaterfxInterface)->runFrame(framesThisStep);
     }
     if ((updateFlags & 2) == 0) {
-        (*gModgfxInterface)->updateActiveEffects();
-        (*gExpgfxInterface)->updateFrameState(0, framesThisStep);
+        (*gModgfxInterface)->updateActiveEffects(0, 0, 0);
+        (*gExpgfxInterface)->updateFrameState(0, framesThisStep, 0, 0);
     }
     if (timeStop == 0) {
         ObjHits_TickPriorityHitCooldowns();
@@ -2225,7 +2237,7 @@ void Obj_InitObjectSystem(void) {
 
     gObjDeferredFreeList = mmAlloc(OBJ_DEFERRED_FREE_CAPACITY * sizeof(*gObjDeferredFreeList), 0xe, 0);
     gObjPendingDefFreeList = mmAlloc(OBJ_PENDING_DEF_FREE_CAPACITY * sizeof(*gObjPendingDefFreeList), 0xe, 0);
-    lbl_803DCBC0 = mmAlloc(0x10, 0xe, 0);
+    gObjContNoBuf = mmAlloc(0x10, 0xe, 0);
     loadAssetFileById(&gObjSeqToObjIdTable, MLDF_FILEID_OBJINDEX_BIN);
     gObjSeqToObjIdMax = (getDataFileSize(MLDF_FILEID_OBJINDEX_BIN) >> 1) - 1;
     fhSwapU16Array(gObjSeqToObjIdTable, gObjSeqToObjIdMax + 1);

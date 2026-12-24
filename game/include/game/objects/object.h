@@ -28,8 +28,9 @@ enum ObjectSequenceIndexSentinel {
  *  - 0xE4/0xE5/0xE6/0xEB: object.c bookkeeping bytes
  *  - 0xF4/0xF8 s32: userData1/userData2, generic per-instance scratch
  *  - 0xFC/0x100/0x104 f32: object.c
- * The record extends past 0x10C; total size unverified - do not take
- * sizeof(GameObject) or index arrays of it.
+ * loadCharacter copies this fixed 0x10C-byte header, then lays out model
+ * pointers and optional state in the same allocation. sizeof(GameObject)
+ * describes the header, not the complete allocation.
  *
  * Width discipline (per CLAUDE.md recipe #77): the pointer fields here
  * are routinely null-tested through *(int *) in matched code (cmpwi).
@@ -101,6 +102,7 @@ struct GameObject {
 };
 
 STATIC_ASSERT(offsetof(GameObject, anim) == 0x00);
+STATIC_ASSERT(sizeof(GameObject) == 0x10C);
 STATIC_ASSERT(offsetof(GameObject, anim.worldPosX) == 0x18);
 STATIC_ASSERT(offsetof(GameObject, objectFlags) == 0xB0);
 
@@ -110,6 +112,8 @@ STATIC_ASSERT(offsetof(GameObject, objectFlags) == 0xB0);
  * *_OBJFLAG_* defines that name the identical bit across dozens of
  * consumers (SET-condition + READ-behavior agree on the meaning):
  *  - 0x40 FREED: object freed/pending-free marker.
+ *  - 0x100 INTERSECTION_LINES_DISABLED makes trackSweepCircleAgainstLines
+ *    skip this model's lines, including those on locked Walled City blocks.
  *  - 0x400 SHADOW_DISABLED: suppresses the object's projected shadow; set by
  *    DeathSeq and cleared when NW_mammoth enables its model shadow.
  *  - 0x800 RENDERED: set by the render path, cleared each frame
@@ -125,6 +129,7 @@ STATIC_ASSERT(offsetof(GameObject, objectFlags) == 0xB0);
  * Field is u16, so a bare int constant folds identically for |= / & / &~.
  */
 #define OBJECT_OBJFLAG_FREED              0x40
+#define OBJECT_OBJFLAG_INTERSECTION_LINES_DISABLED 0x100
 #define OBJECT_OBJFLAG_SHADOW_DISABLED    0x400
 #define OBJECT_OBJFLAG_RENDERED           0x800
 #define OBJECT_OBJFLAG_PARENT_SLACK       0x1000
@@ -154,5 +159,6 @@ STATIC_ASSERT(offsetof(GameObject, colorFadeBlue) == 0xEE);
 STATIC_ASSERT(offsetof(GameObject, lightColorSlot) == 0xF2);
 STATIC_ASSERT(offsetof(GameObject, userData1) == 0xF4);
 STATIC_ASSERT(offsetof(GameObject, externalVelZ) == 0x104);
+STATIC_ASSERT(offsetof(GameObject, afterBonesCallback) == 0x108);
 
 #endif /* GAME_OBJECTS_OBJECT_H_ */

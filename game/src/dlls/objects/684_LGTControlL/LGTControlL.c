@@ -9,10 +9,11 @@
  * last-seen bit is cached so the sweep only runs on a transition; lastBit
  * starts at CONTROLLIGHT_LAST_BIT_INVALID to force the first update.
  */
+#include "dlls/objects/684_LGTControlL.h"
+
 #include "main/gamebits.h"
 #include "main/objtype.h"
 #include "main/vecmath.h"
-#include "main/dll/LGT/dll_02AC_lgtcontrollight.h"
 #include "main/dll/LGT/dll_02A9_lgtpointlight.h"
 
 #define CONTROLLIGHT_MODE_DIRECT      0
@@ -51,10 +52,11 @@ void ControlLight_update(GameObject* obj) {
             f32 radius = state->radius;
             int count;
             int i;
-            GameObject** objs = objGetAllOfType(LGT_POINTLIGHT_GROUP, &count);
+            GameObject* lightObj;
+            GameObject** objs = (GameObject**)objGetAllOfType(LGT_POINTLIGHT_GROUP, &count);
             GameObject** lightIter;
             for (i = 0, lightIter = objs; i < count; i++) {
-                GameObject* lightObj = *lightIter;
+                lightObj = *lightIter;
                 if (Vec_distance(&self->anim.worldPosX, &lightObj->anim.worldPosX) < radius) {
                     pointlight_setEffectState(lightObj, newBit);
                 }
@@ -68,7 +70,7 @@ void ControlLight_update(GameObject* obj) {
             GameObject* lightObj;
             int i;
             int invBit;
-            GameObject** objs = objGetAllOfType(LGT_POINTLIGHT_GROUP, &count);
+            GameObject** objs = (GameObject**)objGetAllOfType(LGT_POINTLIGHT_GROUP, &count);
             GameObject** lightIter;
             i = 0, lightIter = objs;
             invBit = bit == 0;

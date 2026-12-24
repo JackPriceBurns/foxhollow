@@ -4,7 +4,7 @@
  */
 #include "dlls/objects/512.h"
 
-#include "dolphin/math.h"
+#include "MSL_C/PPCEABI/bare/H/math_api.h"
 #include "dolphin/pad.h"
 #include "game/objects/object.h"
 #include "main/audio/sfx_ids.h"
@@ -91,7 +91,7 @@ void dll_200_updateMapAct6(GameObject* obj) {
     if ((obj->anim.resetHitboxFlags & INTERACT_FLAG_DISABLED) != 0) {
         obj->anim.resetHitboxFlags ^= INTERACT_FLAG_DISABLED;
     }
-    if (mainGetBit(763) == 0) {
+    if (mainGetBit(GAMEBIT_WM_NpcIdleSuppressed02FB) == 0) {
         if (obj->anim.currentMove != 7) {
             ObjAnim_SetCurrentMove(obj, 7, 0.0f, 0);
         }
@@ -102,13 +102,14 @@ void dll_200_updateMapAct6(GameObject* obj) {
         }
         ObjAnim_AdvanceCurrentMove(obj, 0.005f, (f32)(u32)framesThisStep, NULL);
     }
-    if ((obj->anim.resetHitboxFlags & INTERACT_FLAG_ACTIVATED) != 0 && mainGetBit(763) == 0) {
-        mainSetBits(763, 1);
+    if ((obj->anim.resetHitboxFlags & INTERACT_FLAG_ACTIVATED) != 0 &&
+        mainGetBit(GAMEBIT_WM_NpcIdleSuppressed02FB) == 0) {
+        mainSetBits(GAMEBIT_WM_NpcIdleSuppressed02FB, 1);
         state->interactionCount = 0;
         buttonDisable(0, PAD_BUTTON_A);
     } else if ((obj->anim.resetHitboxFlags & INTERACT_FLAG_ACTIVATED) != 0) {
         if ((*gGameUIInterface)->isOneOfItemsBeingUsed(itemSet.itemIds, DLL200_ITEM_COUNT) > -1) {
-            mainSetBits(784, 1);
+            mainSetBits(GAMEBIT_WM_NpcItemUsed0310, 1);
             state->interactionCount += 1;
             buttonDisable(0, PAD_BUTTON_A);
         }
@@ -132,16 +133,16 @@ void dll_200_updateMapAct2(GameObject* obj) {
     itemSet = gDll200WanderItemSet;
     obj->anim.localPosY = state->homeY;
     if (mainGetBit(GAMEBIT_WM_FoundKrystal) != 0) {
-        obj->anim.resetHitboxFlags = obj->anim.resetHitboxFlags & ~INTERACT_FLAG_DISABLED;
+        obj->anim.resetHitboxFlags &= ~INTERACT_FLAG_DISABLED;
         if ((obj->anim.resetHitboxFlags & INTERACT_FLAG_ACTIVATED) != 0 &&
             (*gGameUIInterface)->isOneOfItemsBeingUsed(itemSet.itemIds, DLL200_ITEM_COUNT) > -1) {
-            mainSetBits(0x4d1, 1);
+            mainSetBits(GAMEBIT_WM_NpcItemUsed04D1, 1);
             state->interactionCount += 1;
-            mainSetBits(0x310, 1);
+            mainSetBits(GAMEBIT_WM_NpcItemUsed0310, 1);
             buttonDisable(0, PAD_BUTTON_A);
         }
     } else {
-        obj->anim.resetHitboxFlags = obj->anim.resetHitboxFlags | INTERACT_FLAG_DISABLED;
+        obj->anim.resetHitboxFlags |= INTERACT_FLAG_DISABLED;
         if (state->behaviorTimer <= 0) {
             switch (randomGetRange(1, 4)) {
             case 1:
@@ -191,8 +192,8 @@ void dll_200_updateMapAct2(GameObject* obj) {
             } else if (behaviorMode == DLL200_BEHAVIOR_MODE_PLAY_MOVE) {
                 if (ObjAnim_AdvanceCurrentMove(obj, state->animationStep, timeDelta, &animEvents) != 0) {
                     if ((f32)(int)obj->anim.currentMove == gDll200WanderTargets[state->previousBehaviorMode].moveId) {
-                        ObjAnim_SetCurrentMove(obj, gDll200WanderTargets[state->previousBehaviorMode].alternateMoveId,
-                                               0.0f, 0);
+                        ObjAnim_SetCurrentMove(
+                            obj, gDll200WanderTargets[state->previousBehaviorMode].alternateMoveId, 0.0f, 0);
                         state->animationStep = gDll200WanderTargets[state->previousBehaviorMode].animationStep;
                     }
                 }
@@ -214,7 +215,7 @@ void dll_200_updateMapAct2(GameObject* obj) {
                     speed = 0.25f;
                     obj->anim.velocityX = speed * (deltaX / distance);
                     obj->anim.velocityZ = speed * (deltaY / distance);
-                    ObjAnim_SampleRootCurvePhase(&obj->anim, speed, &state->animationStep);
+                    ObjAnim_SampleRootCurvePhase(obj, speed, &state->animationStep);
                 } else {
                     if (obj->anim.currentMove != 12) {
                         ObjAnim_SetCurrentMove(obj, 12, 0.0f, 0);
@@ -263,11 +264,13 @@ void dll_200_updateMapAct1(GameObject* obj) {
             GameObject* player = Obj_GetPlayerObject();
             if (playerGetCurMagic(player) > 0) {
                 state->sequenceMode = 2;
-                (*gObjectTriggerInterface)->runSequence(2, (void*)obj, -1);
+                (*gObjectTriggerInterface)->runSequence(2, obj, -1);
                 buttonDisable(0, PAD_BUTTON_A);
-            } else if (mainGetBit(177) == 0 || mainGetBit(178) == 0 || mainGetBit(179) == 0) {
+            } else if (mainGetBit(GAMEBIT_WM_NpcHintPrereq00B1) == 0 ||
+                       mainGetBit(GAMEBIT_WM_NpcHintPrereq00B2) == 0 ||
+                       mainGetBit(GAMEBIT_WM_NpcHintPrereq00B3) == 0) {
                 state->sequenceMode = 1;
-                (*gObjectTriggerInterface)->runSequence(1, (void*)obj, -1);
+                (*gObjectTriggerInterface)->runSequence(1, obj, -1);
                 buttonDisable(0, PAD_BUTTON_A);
             }
         }
@@ -281,7 +284,7 @@ int dll_200_processMapAct1Events(GameObject* obj, int unusedArg2, ObjSeqState* a
 
     player = Obj_GetPlayerObject();
     state = obj->extra;
-    obj->anim.resetHitboxFlags = obj->anim.resetHitboxFlags | INTERACT_FLAG_DISABLED;
+    obj->anim.resetHitboxFlags |= INTERACT_FLAG_DISABLED;
 
     for (eventIndex = 0; eventIndex < animUpdate->eventCount; eventIndex++) {
         u8 sequenceMode = state->sequenceMode;
@@ -318,18 +321,18 @@ int dll_200_sequenceCallback(GameObject* obj, int unusedArg2, ObjSeqState* animU
     case DLL200_MAP_ACT_WANDER:
         break;
     case DLL200_MAP_ACT_RENDER_GATED:
-        obj->anim.resetHitboxFlags = obj->anim.resetHitboxFlags | INTERACT_FLAG_DISABLED;
+        obj->anim.resetHitboxFlags |= INTERACT_FLAG_DISABLED;
         break;
     case DLL200_MAP_ACT_IDLE:
         state = obj->extra;
-        obj->anim.resetHitboxFlags = obj->anim.resetHitboxFlags | INTERACT_FLAG_DISABLED;
+        obj->anim.resetHitboxFlags |= INTERACT_FLAG_DISABLED;
         for (eventIndex = 0; eventIndex < animUpdate->eventCount; eventIndex++) {
             switch (animUpdate->eventIds[eventIndex]) {
             case 0:
                 break;
             case 1:
                 if (state->interactionCount >= 2) {
-                    mainSetBits(0x314, 1);
+                    mainSetBits(GAMEBIT_WM_NpcSecondItemUsed, 1);
                 }
                 break;
             }
@@ -357,7 +360,7 @@ void dll_200_render(GameObject* obj, int renderArg2, int renderArg3, int renderA
     }
     mapAct = (*gMapEventInterface)->getMapAct((int)obj->anim.mapEventSlot);
     if ((u8)mapAct == DLL200_MAP_ACT_RENDER_GATED) {
-        if (mainGetBit(0x2bd) == 0u) {
+        if (mainGetBit(GAMEBIT_WM_NpcRenderGate02BD) == 0u) {
             return;
         }
         objRenderModelAndHitVolumes(obj, renderArg2, renderArg3, renderArg4, renderArg5, DLL200_RENDER_SCALE);
@@ -392,7 +395,7 @@ void dll_200_update(GameObject* objectHandle) {
             dll_200_updateMapAct2(obj);
             break;
         case DLL200_MAP_ACT_RENDER_GATED:
-            obj->anim.resetHitboxFlags = obj->anim.resetHitboxFlags | INTERACT_FLAG_DISABLED;
+            obj->anim.resetHitboxFlags |= INTERACT_FLAG_DISABLED;
             if (obj->anim.currentMove != 2) {
                 ObjAnim_SetCurrentMove(objectHandle, 2, 0.0f, 0);
             }

@@ -51,7 +51,7 @@ static void pinponspike_impact(GameObject* obj, ObjHitsPriorityState* hitState) 
     obj->userData1 = 120;
     hitState->flags &= ~OBJHITS_PRIORITY_STATE_ENABLED;
     for (int particleIndex = 0; particleIndex < 25; particleIndex++) {
-        (*gPartfxInterface)->spawnObject(obj, 0x715, NULL, 1, -1, &particleIndex);
+        (*gPartfxInterface)->spawnEffect(obj, 0x715, NULL, 1, -1, &particleIndex);
     }
     Sfx_PlayFromObject(obj, SFXTRIG_lummy311);
 }
@@ -65,7 +65,7 @@ int pinponspike_getObjectTypeId(void) {
 }
 
 void pinponspike_free(GameObject* obj) {
-    (*gExpgfxInterface)->freeSource2((uintptr_t)obj);
+    (*gExpgfxInterface)->freeSource2(obj);
 }
 
 void pinponspike_render(GameObject* obj, int fwdArg2, int fwdArg3, int fwdArg4, int fwdArg5, s8 visible) {

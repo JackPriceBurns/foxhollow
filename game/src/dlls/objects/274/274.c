@@ -169,7 +169,7 @@ void SeqObject_update(GameObject* obj) {
             }
         }
     } else if ((state->flags & SEQ_OBJECT_STATE_RUN_OPEN_SEQUENCE) != 0) {
-        (*gObjectTriggerInterface)->preempt((uintptr_t)obj, preemptSequenceId);
+        (*gObjectTriggerInterface)->preempt(obj, preemptSequenceId);
         if ((placement->flags & SEQ_OBJECT_FLAG_USE_SEQUENCE_PARAM) != 0) {
             (*gObjectTriggerInterface)->runSequence(placement->sequenceId, obj, sequenceParam);
         } else {

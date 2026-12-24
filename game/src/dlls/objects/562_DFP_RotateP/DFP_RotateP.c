@@ -4,7 +4,7 @@
 #include "sys/objects.h"
 #include "main/mapEvent.h"
 #include "dlls/objects/562_DFP_RotateP.h"
-#include "main/dll/dll_02B1_cmbsrc.h"
+#include "dlls/objects/689_CmbSrc.h"
 #include "main/gamebits.h"
 #include "main/frame_timing.h"
 #include "main/vecmath.h"
@@ -17,18 +17,15 @@
 #define DFP_ROTATEP_MODE_SEQUENCE           2
 #define DFP_ROTATEP_RING_START_SFX          0x459
 #define DFP_ROTATEP_TIMEOUT_RESET_SFX       0x1CE
-#define DFP_ROTATEP_GAMEBIT_RING_ACTIVE     0xEDF
 #define DFP_ROTATEP_RING_VISUAL_SETUP_SIZE  0x2C
-#define DFP_ROTATEP_RING_VISUAL_OBJECT_ID   CMBSRC_SEQ_DEFAULT
 #define DFP_ROTATEP_RING_HIT_SETUP_SIZE     4
 #define DFP_ROTATEP_RING_HIT_OBJECT_ID      0x71C
 #define DFP_ROTATEP_RING_SETUP_MODE         5
 #define DFP_ROTATEP_EFFECT_RING_ROT_STEP    0x3FFF
 
 #define DFP_ROTATEP_COMPLETE_RING_COUNT     4
-#define DFP_ROTATEP_TIMER_ID                0x1D
-#define DFP_ROTATEP_TIMER_SHORT_FRAMES      0x96
-#define DFP_ROTATEP_TIMER_LONG_FRAMES       0xB4
+#define DFP_ROTATEP_TIMER_SHORT_SECONDS      0x96
+#define DFP_ROTATEP_TIMER_LONG_SECONDS       0xB4
 #define DFP_ROTATEP_MODE_SINGLE             1
 #define DFP_ROTATEP_GAMEBIT_SINGLE_COMPLETE 0x9F7
 #define DFP_ROTATEP_SFX_COMPLETE            0x7E
@@ -40,20 +37,21 @@ GameObject* gDFP_RotatePEffectHandles[8];
 
 static const s16 sDFPRotatePColorIndices[4] = {4, 5, 6, 11};
 
-static void DFP_RotateP_updateEffectHandlePosition(GameObject* handle, GameObject* obj, s16* rotation, int angleStep)
-{
-    if (handle != NULL)
-    {
-        handle->anim.localPosX = 0.0f;
-        handle->anim.localPosY = 60.0f;
-        handle->anim.localPosZ = 93.0f;
-        rotation[0] = (s16)(obj->anim.rotX + angleStep);
-        vecRotateZXY(rotation, &handle->anim.localPosX);
-        handle->anim.localPosX += obj->anim.localPosX;
-        handle->anim.localPosY += obj->anim.localPosY;
-        handle->anim.localPosZ += obj->anim.localPosZ;
-    }
-}
+#define DFP_ROTATEP_UPDATE_EFFECT_HANDLE_POS(handle, obj, rot, angleStep)                                          \
+    do                                                                                                                 \
+    {                                                                                                                  \
+        if ((handle) != NULL)                                                                                          \
+        {                                                                                                              \
+            (handle)->anim.localPosX = 0.0f;                                                                            \
+            (handle)->anim.localPosY = 60.0f;                                                                           \
+            (handle)->anim.localPosZ = 93.0f;                                                                           \
+            (rot)[0] = (s16)((obj)->anim.rotX + (angleStep));                                                          \
+            vecRotateZXY((rot), &(handle)->anim.localPosX);                                                            \
+            (handle)->anim.localPosX += (obj)->anim.localPosX;                                                          \
+            (handle)->anim.localPosY += (obj)->anim.localPosY;                                                          \
+            (handle)->anim.localPosZ += (obj)->anim.localPosZ;                                                          \
+        }                                                                                                              \
+    } while (0)
 
 void DFP_RotateP_updateEffectHandleRing(GameObject* obj)
 {
@@ -97,9 +95,9 @@ void DFP_RotateP_updateEffectHandleRing(GameObject* obj)
 
     for (i = 0; i < DFP_ROTATEP_EFFECT_RING_COUNT; i++)
     {
-        DFP_RotateP_updateEffectHandlePosition(handles[i * DFP_ROTATEP_EFFECT_HANDLES_PER_RING], obj, buf.rotation,
+        DFP_ROTATEP_UPDATE_EFFECT_HANDLE_POS(handles[i * DFP_ROTATEP_EFFECT_HANDLES_PER_RING], obj, buf.rotation,
                                                i * DFP_ROTATEP_EFFECT_RING_ROT_STEP);
-        DFP_RotateP_updateEffectHandlePosition(handles[i * DFP_ROTATEP_EFFECT_HANDLES_PER_RING + 1], obj, buf.rotation,
+        DFP_ROTATEP_UPDATE_EFFECT_HANDLE_POS(handles[i * DFP_ROTATEP_EFFECT_HANDLES_PER_RING + 1], obj, buf.rotation,
                                                i * DFP_ROTATEP_EFFECT_RING_ROT_STEP);
     }
 }
@@ -107,9 +105,11 @@ void DFP_RotateP_updateEffectHandleRing(GameObject* obj)
 int DFP_RotateP_ensureEffectHandlePair(GameObject* obj, u8 ringIndex)
 {
     GameObject** pair;
-    CmbSrcMapData* setup;
+    CmbSrcPlacement* setup;
+    u8 canSetupObject;
 
-    if (Obj_IsLoadingLocked() == 0)
+    canSetupObject = Obj_CanSetupObject();
+    if (canSetupObject == 0)
     {
         return 0;
     }
@@ -117,8 +117,8 @@ int DFP_RotateP_ensureEffectHandlePair(GameObject* obj, u8 ringIndex)
     pair = &gDFP_RotatePEffectHandles[(ringIndex & 0xff) * DFP_ROTATEP_EFFECT_HANDLES_PER_RING];
     if (pair[0] == NULL)
     {
-        setup = (CmbSrcMapData*)Obj_AllocObjectSetup(DFP_ROTATEP_RING_VISUAL_SETUP_SIZE,
-                                                     DFP_ROTATEP_RING_VISUAL_OBJECT_ID);
+        setup = (CmbSrcPlacement*)Obj_AllocObjectSetup(DFP_ROTATEP_RING_VISUAL_SETUP_SIZE,
+                                                     CMBSRC_OBJECT_ID);
         setup->base.color[2] = 0xff;
         setup->base.color[3] = 0xff;
         setup->base.color[0] = 2;
@@ -142,7 +142,7 @@ int DFP_RotateP_ensureEffectHandlePair(GameObject* obj, u8 ringIndex)
         setup->pulseSubMode = 0;
         setup->colorDistance = 0x64;
         setup->effectDistance = 0;
-        setup->pulseDistance = 0;
+        setup->modeParam.pulseDistance = 0;
         setup->radius = 0.5f;
         setup->flags = 0xd2;
         setup->behaviorFlags = 0;
@@ -152,7 +152,7 @@ int DFP_RotateP_ensureEffectHandlePair(GameObject* obj, u8 ringIndex)
 
     if (pair[1] == NULL)
     {
-        setup = (CmbSrcMapData*)Obj_AllocObjectSetup(DFP_ROTATEP_RING_HIT_SETUP_SIZE, DFP_ROTATEP_RING_HIT_OBJECT_ID);
+        setup = (CmbSrcPlacement*)Obj_AllocObjectSetup(DFP_ROTATEP_RING_HIT_SETUP_SIZE, DFP_ROTATEP_RING_HIT_OBJECT_ID);
         setup->base.color[2] = 0xff;
         setup->base.color[3] = 0xff;
         setup->base.color[0] = 2;
@@ -278,13 +278,17 @@ void DFP_RotateP_update(GameObject* obj)
                     mode = (*gMapEventInterface)->getMapAct(obj->anim.mapEventSlot);
                     if (mode == DFP_ROTATEP_MODE_SINGLE)
                     {
-                        gameTimerInit(DFP_ROTATEP_TIMER_ID, DFP_ROTATEP_TIMER_SHORT_FRAMES);
+                        gameTimerInit(GAME_TIMER_COUNT_DOWN | GAME_TIMER_LOOP_SOUND |
+                                      GAME_TIMER_END_SOUND | GAME_TIMER_DISPLAY,
+                                      DFP_ROTATEP_TIMER_SHORT_SECONDS);
                     }
                     else
                     {
-                        gameTimerInit(DFP_ROTATEP_TIMER_ID, DFP_ROTATEP_TIMER_LONG_FRAMES);
+                        gameTimerInit(GAME_TIMER_COUNT_DOWN | GAME_TIMER_LOOP_SOUND |
+                                      GAME_TIMER_END_SOUND | GAME_TIMER_DISPLAY,
+                                      DFP_ROTATEP_TIMER_LONG_SECONDS);
                     }
-                    timerSetToCountUp();
+                    gameTimerResume();
                 }
             }
             if (isGameTimerDisabled() != 0)
@@ -352,8 +356,8 @@ void DFP_RotateP_init(GameObject* obj, DFPRotatePPlacement* placement)
     obj->anim.rotX = (s16)(placement->rotXByte << 8);
     obj->animEventCallback = (void*)DFP_RotateP_activateEffectHandleRing;
     state->config19 = placement->unknown19;
-    state->eventId = ObjAnim_ReadPlacementS16(&obj->anim, &(placement->eventGameBit));
-    state->activationEventId = ObjAnim_ReadPlacementS16(&obj->anim, &(placement->activationGameBit));
+    state->eventId = ObjAnim_ReadPlacementS16(&obj->anim, &placement->eventGameBit);
+    state->activationEventId = ObjAnim_ReadPlacementS16(&obj->anim, &placement->activationGameBit);
     state->variantSfxTimer = 1;
     gDFP_RotatePEffectHandles[0] = 0;
     gDFP_RotatePEffectHandles[1] = 0;
@@ -368,7 +372,7 @@ void DFP_RotateP_init(GameObject* obj, DFPRotatePPlacement* placement)
     {
         state->flags.bit20 = 1;
     }
-    obj->objectFlags = obj->objectFlags | (OBJECT_OBJFLAG_HITDETECT_DISABLED | OBJECT_OBJFLAG_HIDDEN);
+    obj->objectFlags |= (OBJECT_OBJFLAG_HITDETECT_DISABLED | OBJECT_OBJFLAG_HIDDEN);
 }
 
 void DFP_RotateP_release(void)
